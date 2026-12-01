@@ -59,7 +59,7 @@ public sealed partial class VoiceOutput
             lock (Gate)
                 if (generation != _generation) return false;
             if (child.ExitCode != 0) _logger.LogWarning("macOS speech player exited with code {Code}", child.ExitCode);
-            return true;
+            return child.ExitCode == 0;
         }
         finally
         {

@@ -31,7 +31,7 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 - **HtmlAgilityPack** — MIT, ZZZ Projects and contributors (patch notes and wiki page parsing).
 - **ASP.NET Core (Kestrel)** — MIT, .NET Foundation (paired phone dashboard).
 - **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** — Apache-2.0, k2-fsa and contributors (offline speech synthesis). Its native binaries use **[eSpeak NG](https://github.com/espeak-ng/espeak-ng)** (GPL-3.0-or-later) for phonemization.
-- **[ONNX Runtime](https://github.com/microsoft/onnxruntime)** — MIT, Microsoft (neural inference, included with the sherpa-onnx native runtime).
+- **[ONNX Runtime](https://github.com/microsoft/onnxruntime)** — MIT, Microsoft (neural inference). Apple Silicon builds use the Microsoft 1.32.0 native library. Other builds use the library included with sherpa-onnx.
 - **[SharpZipLib](https://github.com/icsharpcode/SharpZipLib)** — MIT, SharpZipLib contributors (BZip2 decompression).
 
 ## Optional push

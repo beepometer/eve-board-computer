@@ -1,4 +1,5 @@
 using System.Formats.Tar;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -8,7 +9,7 @@ using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
 
-internal sealed class KokoroModel(string folder, IHttpClientFactory httpFactory, ILogger logger)
+internal sealed class KokoroModel(string folder, IHttpClientFactory httpFactory, ILogger logger, TimeProvider? time = null)
 {
     internal const string Name = "kokoro-int8-multi-lang-v1_0";
     internal const string Url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/" + Name + ".tar.bz2";
@@ -16,18 +17,22 @@ internal sealed class KokoroModel(string folder, IHttpClientFactory httpFactory,
     internal const long ArchiveSize = 132353410;
 
     private readonly string _voices = Path.Combine(folder, "voices");
-    private const string InstallName = Name + "-72c347230107";
+    private readonly ExtractionRetry _extraction = new(time ?? TimeProvider.System);
+    internal const string InstallName = Name + "-72c347230107";
+    internal readonly record struct ModelFile(string Path, long Size, string Hash);
+    private static readonly Lazy<ModelFile[]> Manifest = new(ReadManifest);
 
     internal async Task<string> EnsureAsync(CancellationToken ct)
     {
         var installed = Path.Combine(_voices, InstallName);
-        if (IsInstalled(installed)) return installed;
-
         DataPathOptions.CreatePrivateDirectory(_voices);
         // Keep the resumable download and installation single-writer across processes.
-        using var installLock = File.Open(Path.Combine(_voices, InstallName + ".lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
-        if (IsInstalled(installed)) return installed;
+        using var installLock = LockInstallation(_voices);
+        RemoveStagingDirectories(_voices, logger);
+        if (File.Exists(Path.Combine(installed, ".verified")) && VerifyFiles(installed, Manifest.Value, ct))
+            return installed;
 
+        _extraction.Check();
         var partial = Path.Combine(_voices, InstallName + ".tar.bz2.part");
         await DownloadAsync(partial, ct);
         string digest;
@@ -42,44 +47,128 @@ internal sealed class KokoroModel(string folder, IHttpClientFactory httpFactory,
         logger.LogInformation("Kokoro model archive verified. Extracting to {Folder}", _voices);
         // Stage on the same volume so the finished model can be published with a directory rename.
         var stage = Path.Combine(_voices, InstallName + "-" + Guid.NewGuid().ToString("N") + ".tmp");
+        _extraction.Run(() =>
+        {
+            try
+            {
+                DataPathOptions.CreatePrivateDirectory(stage);
+                using (var archive = File.OpenRead(partial))
+                using (var bzip = new BZip2InputStream(archive))
+                    Extract(bzip, stage, ct);
+
+                var model = Path.Combine(stage, Name);
+                if (!VerifyFiles(model, Manifest.Value, ct))
+                    throw new InvalidDataException("The extracted Kokoro model failed verification.");
+                File.WriteAllText(Path.Combine(model, ".verified"), Sha256);
+                ct.ThrowIfCancellationRequested();
+                if (Directory.Exists(installed)) Directory.Delete(installed, recursive: true);
+                Directory.Move(model, installed);
+            }
+            finally { RemoveStagingDirectory(stage, logger); }
+        });
+        File.Delete(partial);
+        logger.LogInformation("Kokoro model installed at {Folder}", installed);
+        return installed;
+    }
+
+    internal static void CleanOrphans(string folder, ILogger logger)
+    {
+        var voices = Path.Combine(folder, "voices");
         try
         {
-            DataPathOptions.CreatePrivateDirectory(stage);
-            using (var archive = File.OpenRead(partial))
-            using (var bzip = new BZip2InputStream(archive))
-                Extract(bzip, stage, ct);
-
-            var model = Path.Combine(stage, Name);
-            if (!HasModelFiles(model)) throw new InvalidDataException("The Kokoro archive is missing model files.");
-            File.WriteAllText(Path.Combine(model, ".verified"), Sha256);
-            ct.ThrowIfCancellationRequested();
-            if (Directory.Exists(installed)) Directory.Delete(installed, recursive: true);
-            Directory.Move(model, installed);
-            File.Delete(partial);
-            logger.LogInformation("Kokoro model installed at {Folder}", installed);
-            return installed;
+            if (!Directory.Exists(voices)) return;
+            using var installLock = LockInstallation(voices);
+            RemoveStagingDirectories(voices, logger);
         }
-        finally
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            try { Directory.Delete(stage, recursive: true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            logger.LogDebug(ex, "Could not clean Kokoro staging folders");
+        }
+    }
+
+    private static FileStream LockInstallation(string voices)
+        => File.Open(Path.Combine(voices, InstallName + ".lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+
+    private static void RemoveStagingDirectories(string voices, ILogger logger)
+    {
+        foreach (var path in Directory.EnumerateDirectories(voices, InstallName + "-*.tmp"))
+        {
+            var name = Path.GetFileName(path);
+            if (Guid.TryParseExact(name.AsSpan(InstallName.Length + 1, name.Length - InstallName.Length - 5), "N", out _))
+                RemoveStagingDirectory(path, logger);
+        }
+    }
+
+    private static void RemoveStagingDirectory(string path, ILogger logger)
+    {
+        try { Directory.Delete(path, recursive: true); }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug(ex, "Could not remove Kokoro staging folder {Folder}", path);
+        }
+    }
+
+    // Generated from the pinned archive, including all of the eSpeak data files.
+    private static ModelFile[] ReadManifest()
+    {
+        using var reader = new StreamReader(typeof(KokoroModel).Assembly.GetManifestResourceStream("kokoro-model-manifest.tsv")!);
+        var files = new List<ModelFile>();
+        while (reader.ReadLine() is { } line)
+        {
+            var fields = line.Split('\t');
+            files.Add(new ModelFile(fields[2], long.Parse(fields[1], CultureInfo.InvariantCulture), fields[0]));
+        }
+        return files.ToArray();
+    }
+
+    internal static bool VerifyFiles(string path, IReadOnlyList<ModelFile> files, CancellationToken ct)
+    {
+        try
+        {
+            foreach (var file in files)
             {
-                logger.LogDebug(ex, "Could not remove Kokoro staging folder {Folder}", stage);
+                ct.ThrowIfCancellationRequested();
+                using var stream = File.OpenRead(Path.Combine(path, file.Path));
+                if (stream.Length != file.Size || Convert.ToHexStringLower(SHA256.HashData(stream)) != file.Hash)
+                    return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    // The installer lock protects this state. A restart permits three more extraction attempts.
+    internal sealed class ExtractionRetry(TimeProvider time)
+    {
+        private const int MaxAttempts = 3;
+        private int _failures;
+        private long _lastFailure;
+
+        internal void Check()
+        {
+            if (_failures >= MaxAttempts)
+                throw new InvalidOperationException("Kokoro extraction retry limit reached for this session.");
+            if (_failures > 0 && time.GetElapsedTime(_lastFailure) < TimeSpan.FromSeconds(30 * _failures))
+                throw new InvalidOperationException("Kokoro extraction retry is waiting for backoff.");
+        }
+
+        internal void Run(Action extract)
+        {
+            Check();
+            try
+            {
+                extract();
+                _failures = 0;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _failures++;
+                _lastFailure = time.GetTimestamp();
+                throw;
             }
         }
     }
-
-    private static bool IsInstalled(string path)
-    {
-        var marker = Path.Combine(path, ".verified");
-        return File.Exists(marker) && File.ReadAllText(marker) == Sha256 && HasModelFiles(path);
-    }
-
-    private static bool HasModelFiles(string path)
-        => File.Exists(Path.Combine(path, "model.int8.onnx"))
-        && File.Exists(Path.Combine(path, "voices.bin"))
-        && File.Exists(Path.Combine(path, "tokens.txt"))
-        && File.Exists(Path.Combine(path, "espeak-ng-data", "phontab"));
 
     private async Task DownloadAsync(string path, CancellationToken ct)
     {

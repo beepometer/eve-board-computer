@@ -1,9 +1,11 @@
 using System.Formats.Tar;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -44,6 +46,80 @@ public sealed class KokoroModelTests : IDisposable
         Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7 }, File.ReadAllBytes(partial.FullName));
         await Assert.ThrowsAsync<IOException>(() => model.EnsureAsync(default));
         Assert.Equal(new byte[] { 8, 9 }, File.ReadAllBytes(partial.FullName));
+    }
+
+    [Fact]
+    public async Task AVerifiedMarkerDoesNotAllowTruncatedVoicesThroughTheInstaller()
+    {
+        var installed = Path.Combine(_folder.FullName, "voices", KokoroModel.InstallName);
+        Directory.CreateDirectory(Path.Combine(installed, "espeak-ng-data"));
+        File.WriteAllText(Path.Combine(installed, ".verified"), KokoroModel.Sha256);
+        foreach (var file in new[] { "voices.bin", "model.int8.onnx", "tokens.txt", "espeak-ng-data/phontab" })
+            File.WriteAllBytes(Path.Combine(installed, file), [1]);
+
+        using var transport = new DownloadStub(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        var model = new KokoroModel(_folder.FullName, transport, NullLogger.Instance);
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => model.EnsureAsync(default));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, error.StatusCode);
+    }
+
+    [Fact]
+    public void ManifestChecksEverySizeAndHashIncludingNestedFiles()
+    {
+        byte[] data = [1, 2, 3];
+        var hash = Convert.ToHexStringLower(SHA256.HashData(data));
+        var files = new KokoroModel.ModelFile[] { new("voices.bin", 3, hash), new("espeak-ng-data/phontab", 3, hash) };
+        Directory.CreateDirectory(Path.Combine(_folder.FullName, "espeak-ng-data"));
+        foreach (var file in files)
+            File.WriteAllBytes(Path.Combine(_folder.FullName, file.Path), data);
+        Assert.True(KokoroModel.VerifyFiles(_folder.FullName, files, default));
+
+        var phonemes = Path.Combine(_folder.FullName, files[1].Path);
+        File.WriteAllBytes(phonemes, [1, 2, 4]);
+        Assert.False(KokoroModel.VerifyFiles(_folder.FullName, files, default));
+        File.WriteAllBytes(phonemes, data);
+        File.WriteAllBytes(Path.Combine(_folder.FullName, files[0].Path), [1, 2]);
+        Assert.False(KokoroModel.VerifyFiles(_folder.FullName, files, default));
+    }
+
+    [Fact]
+    public void StartupRemovesOrphanStagesWhilePreservingAnActiveInstall()
+    {
+        var voices = Path.Combine(_folder.FullName, "voices");
+        var orphan = Directory.CreateDirectory(Path.Combine(voices, $"{KokoroModel.InstallName}-{Guid.NewGuid():N}.tmp"));
+        File.WriteAllText(Path.Combine(orphan.FullName, "voices.bin"), "partial");
+        var unrelated = Directory.CreateDirectory(Path.Combine(voices, $"{KokoroModel.InstallName}-other.tmp"));
+
+        using (File.Open(Path.Combine(voices, KokoroModel.InstallName + ".lock"), FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            KokoroModel.CleanOrphans(_folder.FullName, NullLogger.Instance);
+            Assert.True(Directory.Exists(orphan.FullName));
+        }
+        KokoroModel.CleanOrphans(_folder.FullName, NullLogger.Instance);
+        Assert.False(Directory.Exists(orphan.FullName));
+        Assert.True(Directory.Exists(unrelated.FullName));
+    }
+
+    [Fact]
+    public void ExtractionBacksOffAndStopsAfterThreeFailures()
+    {
+        var time = new FakeTimeProvider();
+        var retry = new KokoroModel.ExtractionRetry(time);
+        var attempts = 0;
+        void Extract() => retry.Run(() => { attempts++; throw new IOException("Disk full"); });
+
+        Assert.Throws<IOException>(Extract);
+        time.Advance(TimeSpan.FromSeconds(29));
+        Assert.Throws<InvalidOperationException>(Extract);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Throws<IOException>(Extract);
+        time.Advance(TimeSpan.FromSeconds(59));
+        Assert.Throws<InvalidOperationException>(Extract);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Throws<IOException>(Extract);
+        time.Advance(TimeSpan.FromHours(1));
+        Assert.Throws<InvalidOperationException>(Extract);
+        Assert.Equal(3, attempts);
     }
 
     [Theory]

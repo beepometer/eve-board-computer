@@ -219,8 +219,11 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// arrives; the other speaks whatever the arbiter says is due (see <see cref="SpeechArbiter"/>).
     /// </summary>
     public Task RunAsync(CancellationToken stop)
-        => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-            ? RunAudioAsync(RunSessionAsync, stop) : Task.CompletedTask;
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) return Task.CompletedTask;
+        if (_kokoro is not null) KokoroModel.CleanOrphans(_options.Folder, _logger);
+        return RunAudioAsync(RunSessionAsync, stop);
+    }
 
     internal sealed class AudioSession(CancellationToken stop) : IDisposable
     {
@@ -231,6 +234,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         public SemaphoreSlim Signal { get; } = new(0);
         public object Playback { get; } = new();
         public int PlayingPriority = -1;
+        public CancellationTokenSource? LineStop;
 
         public void Dispose()
         {
@@ -332,7 +336,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                 {
                     if (IsMuted) continue;
                     lock (session.Playback)
-                        if (session.Arbiter.Add(item, session.PlayingPriority)) VoiceOutput.Stop();
+                        if (session.Arbiter.Add(item, session.PlayingPriority)) StopPlaybackLocked(session);
                 }
                 session.Signal.Release();
             }
@@ -342,6 +346,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     {
         using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"), _kokoro);
         using var cut = stop.Register(() => StopPlayback(session));
+        voice.Prepare(_settings.Current.SpeechVoice);
         while (!stop.IsCancellationRequested)
         {
             await Cadence.WaitOrWake(session.Signal, session.Arbiter.WaitHint(Now), stop, _time);
@@ -351,6 +356,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             {
                 var config = _settings.Current;
                 if (!config.Voice || IsMuted || stop.IsCancellationRequested) return false;
+                using var lineStop = new CancellationTokenSource();
                 try
                 {
                     long generation;
@@ -359,9 +365,10 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                         if (stop.IsCancellationRequested || IsMuted || !_settings.Current.Voice) return false;
                         generation = VoiceOutput.Generation; // interrupts after this snapshot count
                         session.PlayingPriority = priority;
+                        session.LineStop = lineStop;
                     }
                     // Cut off by an urgent line: leave the rest of this batch, speak that one next
-                    return await Task.Run(() => voice.Speak(text, config.Volume, generation, config.SpeechVoice), stop);
+                    return await voice.SpeakAsync(text, config.Volume, generation, config.SpeechVoice, lineStop.Token);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -370,18 +377,25 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                 }
                 finally
                 {
-                    lock (session.Playback) session.PlayingPriority = -1;
+                    lock (session.Playback)
+                    {
+                        session.PlayingPriority = -1;
+                        session.LineStop = null;
+                    }
                 }
             }
         }
     }
 
-    private void StopPlayback(AudioSession session)
+    private static void StopPlayback(AudioSession session)
     {
-        lock (session.Playback)
-        {
-            VoiceOutput.Stop();
-        }
+        lock (session.Playback) StopPlaybackLocked(session);
+    }
+
+    private static void StopPlaybackLocked(AudioSession session)
+    {
+        try { VoiceOutput.Stop(); }
+        finally { session.LineStop?.Cancel(); }
     }
 
     internal static async Task PlayBatchAsync(List<SpeechArbiter.Line> lines, Func<string, int, Task<bool>> play)

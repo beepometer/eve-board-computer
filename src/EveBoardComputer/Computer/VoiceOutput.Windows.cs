@@ -138,7 +138,11 @@ public sealed partial class VoiceOutput
                 Release();
                 _buffer = Marshal.AllocHGlobal(wav.Length);
                 Marshal.Copy(wav, 0, _buffer, wav.Length);
-                PlaySound(_buffer, IntPtr.Zero, SndMemory | SndAsync | SndNoDefault);
+                if (!PlaySound(_buffer, IntPtr.Zero, SndMemory | SndAsync | SndNoDefault))
+                {
+                    Release();
+                    throw new InvalidOperationException("Windows could not start PCM playback.");
+                }
                 return true;
             }
         }

@@ -32,7 +32,7 @@ internal interface IKokoroSynthesizer
 {
     bool IsReady { get; }
     Task<bool> PrepareAsync();
-    short[]? Synthesize(string text, KokoroVoice voice, CancellationToken stop);
+    short[]? Synthesize(string text, KokoroVoice voice, Func<bool> interrupted);
 }
 
 /// <summary>One engine per host, with background model setup and serialized native inference.</summary>
@@ -42,6 +42,7 @@ internal sealed class KokoroSynthesizer(ComputerOptions options, IHttpClientFact
     private readonly object _setupGate = new();
     private readonly object _engine = new();
     private readonly CancellationTokenSource _stop = new();
+    private readonly KokoroModel _model = new(options.Folder, http, logger);
     private Task<bool>? _preparation;
     private long _retryAfter;
     private OfflineTts? _tts;
@@ -70,7 +71,7 @@ internal sealed class KokoroSynthesizer(ComputerOptions options, IHttpClientFact
                 throw new DllNotFoundException("Could not load the sherpa-onnx native runtime.");
             NativeLibrary.Free(native);
 
-            var folder = await new KokoroModel(options.Folder, http, logger).EnsureAsync(_stop.Token);
+            var folder = await _model.EnsureAsync(_stop.Token);
             _stop.Token.ThrowIfCancellationRequested();
             var started = Stopwatch.GetTimestamp();
             var config = new OfflineTtsConfig();
@@ -81,18 +82,30 @@ internal sealed class KokoroSynthesizer(ComputerOptions options, IHttpClientFact
             config.Model.Kokoro.DataDir = Path.Combine(folder, "espeak-ng-data");
             config.Model.Kokoro.Lang = KokoroVoice.George.EspeakVoice;
             var tts = new OfflineTts(config);
-            if (GetHandle(tts).Handle == IntPtr.Zero || tts.SampleRate != ShipVoiceEffect.InputRate || tts.NumSpeakers <= KokoroVoice.George.Id)
+            try
+            {
+                if (GetHandle(tts).Handle == IntPtr.Zero || tts.SampleRate != ShipVoiceEffect.InputRate ||
+                    tts.NumSpeakers <= KokoroVoice.George.Id)
+                    throw new InvalidDataException("The Kokoro engine could not open the expected model.");
+                logger.LogInformation("Kokoro initialized at {Rate} Hz in {ElapsedMs:0.0} ms", tts.SampleRate,
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+
+                started = Stopwatch.GetTimestamp();
+                _ = Render(KokoroVoice.George, () => _stop.IsCancellationRequested,
+                    (callback, interrupted) => Generate(tts, "Gate danger reported.", KokoroVoice.George, callback, interrupted));
+                _stop.Token.ThrowIfCancellationRequested();
+                logger.LogDebug("Kokoro warm-up took {ElapsedMs:0.0} ms", Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+            catch
             {
                 tts.Dispose();
-                throw new InvalidDataException("The Kokoro engine could not open the expected model.");
+                throw;
             }
-            logger.LogInformation("Kokoro initialized at {Rate} Hz in {ElapsedMs:0} ms", tts.SampleRate,
-                Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             Volatile.Write(ref _tts, tts);
             return true;
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return false; }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        catch (Exception ex)
         {
             _retryAfter = Environment.TickCount64 + 30_000;
             logger.LogWarning(ex, "Kokoro setup failed. Using system speech and retrying on a later alert");
@@ -105,44 +118,57 @@ internal sealed class KokoroSynthesizer(ComputerOptions options, IHttpClientFact
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_handle")]
     private static extern ref HandleRef GetHandle(OfflineTts tts);
 
-    public short[]? Synthesize(string text, KokoroVoice voice, CancellationToken stop)
+    public short[]? Synthesize(string text, KokoroVoice voice, Func<bool> interrupted)
+        => Render(voice, interrupted, (callback, canceled) => _tts is { } tts
+            ? Generate(tts, text, voice, callback, canceled) : null);
+
+    internal short[]? Render(KokoroVoice voice, Func<bool> interrupted,
+        Func<OfflineTtsCallbackProgressWithArg, Func<bool>, (float[] Samples, int Rate)?> generate)
     {
         var started = Stopwatch.GetTimestamp();
+        bool Canceled() => _stop.IsCancellationRequested || interrupted();
         try
         {
-            float[] samples;
-            int rate;
-            lock (_engine)
+            if (Canceled() || !Monitor.TryEnter(_engine, TimeSpan.FromMilliseconds(150))) return null;
+            (float[] Samples, int Rate)? audio;
+            try
             {
-                if (_tts is not { } tts || stop.IsCancellationRequested) return null;
-                var config = new OfflineTtsGenerationConfig { Sid = voice.Id, Speed = voice.Speed };
-                config.Extra["lang"] = voice.EspeakVoice;
-                var audio = tts.GenerateWithConfig(text, config, static (_, _, _, _) => 1);
-                try
-                {
-                    if (audio.Handle == IntPtr.Zero || audio.NumSamples <= 0)
-                        throw new InvalidDataException("Kokoro returned no audio.");
-                    samples = audio.Samples;
-                    rate = audio.SampleRate;
-                }
-                finally { audio.Dispose(); }
+                if (Canceled()) return null;
+                audio = generate((_, _, _, _) => Canceled() ? 0 : 1, Canceled);
             }
-            if (stop.IsCancellationRequested) return null;
-            var pcm = ShipVoiceEffect.Render(samples, rate, voice.HighPass, voice.DeEss);
-            if (Array.TrueForAll(pcm, sample => sample == 0))
+            finally { Monitor.Exit(_engine); }
+            if (Canceled() || audio is not { } generated) return null;
+            var pcm = ShipVoiceEffect.Render(generated.Samples, generated.Rate, voice.HighPass, voice.DeEss);
+            if (Array.TrueForAll(pcm, static sample => sample == 0))
                 throw new InvalidDataException("Kokoro returned silent audio.");
             return pcm;
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        catch (Exception ex)
         {
             logger.LogWarning(ex, "Kokoro {Voice} synthesis failed. Using system speech", voice.Name);
             return null;
         }
         finally
         {
-            logger.LogDebug("Kokoro {Voice} sentence synthesized in {ElapsedMs:0.0} ms",
+            logger.LogDebug("Kokoro {Voice} render attempt took {ElapsedMs:0.0} ms",
                 voice.Name, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
+    }
+
+    private static (float[] Samples, int Rate)? Generate(OfflineTts tts, string text, KokoroVoice voice,
+        OfflineTtsCallbackProgressWithArg callback, Func<bool> interrupted)
+    {
+        var config = new OfflineTtsGenerationConfig { Sid = voice.Id, Speed = voice.Speed };
+        config.Extra["lang"] = voice.EspeakVoice;
+        var audio = tts.GenerateWithConfig(text, config, callback);
+        try
+        {
+            if (interrupted()) return null;
+            if (audio.Handle == IntPtr.Zero || audio.NumSamples <= 0)
+                throw new InvalidDataException("Kokoro returned no audio.");
+            return (audio.Samples, audio.SampleRate);
+        }
+        finally { audio.Dispose(); }
     }
 
     public void Dispose()

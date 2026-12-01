@@ -443,18 +443,8 @@ internal sealed partial class MainWindow
         }));
         if (config.Voice)
         {
-            var voice = new ComboBox
-            {
-                AccessibleName = "Voice", DropDownStyle = ComboBoxStyle.DropDownList,
-                Width = 108, Margin = new Padding(0, 6, 8, 4)
-            };
-            voice.Items.AddRange([KokoroVoice.George.Name, KokoroVoice.Nicole.Name, KokoroVoice.System]);
-            voice.SelectedItem = config.SpeechVoice;
-            voice.SelectionChangeCommitted += (_, _) =>
-            {
-                if (!_updating && voice.SelectedItem is string selected && !Set(c => c.SpeechVoice = selected))
-                    voice.SelectedItem = config.SpeechVoice;
-            };
+            var voice = SpeechVoicePicker(() => _computer.Config.SpeechVoice,
+                selected => !_updating && Set(c => c.SpeechVoice = selected));
             speech.Controls.Add(Row(Field("Voice"), voice));
             var volume = new NumericUpDown
             {
@@ -487,6 +477,23 @@ internal sealed partial class MainWindow
         }
 
         static AwayAlerts Select(AwayAlerts selected, AwayAlerts flag, bool value) => value ? selected | flag : selected & ~flag;
+    }
+
+    internal static ComboBox SpeechVoicePicker(Func<string> activeVoice, Func<string, bool> save)
+    {
+        var voice = new ComboBox
+        {
+            AccessibleName = "Voice", DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 108, Margin = new Padding(0, 6, 8, 4)
+        };
+        voice.Items.AddRange([KokoroVoice.George.Name, KokoroVoice.Nicole.Name, KokoroVoice.System]);
+        voice.SelectedItem = activeVoice();
+        voice.SelectionChangeCommitted += (_, _) =>
+        {
+            if (voice.SelectedItem is string selected && !save(selected))
+                voice.SelectedItem = activeVoice();
+        };
+        return voice;
     }
 
     private Control PushTest(Func<string> destination, TextBox? url, params Button[] actions)
