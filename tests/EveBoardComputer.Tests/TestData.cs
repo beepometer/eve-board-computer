@@ -7,8 +7,34 @@ namespace EveBoardComputer.Tests;
 /// </summary>
 public static class TestData
 {
-    public static string SdeZip => Environment.GetEnvironmentVariable("EVEBC_SDE_ZIP") is { Length: > 0 } z
-        ? z : Path.Combine(DataPaths.Sde, "sde.zip");
+    private static string SourceSdeZip => Environment.GetEnvironmentVariable("EVEBC_SDE_ZIP") is { Length: > 0 } z
+        ? Path.GetFullPath(z) : Path.Combine(DataPaths.Sde, "sde.zip");
+
+    private static readonly Lazy<string> SdeFixture = new(() =>
+    {
+        var zip = SourceSdeZip;
+        if (!File.Exists(zip) || Path.GetFileName(zip).Equals("sde.zip", StringComparison.OrdinalIgnoreCase))
+            return zip;
+
+        var folder = Directory.CreateTempSubdirectory("evebc-sde-fixture-");
+        try { StageSde(zip, folder.FullName); }
+        catch
+        {
+            folder.Delete(recursive: true);
+            throw;
+        }
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { folder.Delete(recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        };
+        return Path.Combine(folder.FullName, "sde.zip");
+    });
+
+    public static string SdeZip => SdeFixture.Value;
+
+    internal static void StageSde(string archive, string folder)
+        => File.Copy(archive, Path.Combine(folder, "sde.zip"));
 
     public static string WormholesCsv => Environment.GetEnvironmentVariable("EVEBC_WORMHOLES_CSV") is { Length: > 0 } w
         ? w : Path.Combine(DataPaths.Wormholes, "system_static.csv");
@@ -17,7 +43,7 @@ public static class TestData
     public static string WormholesDir => Environment.GetEnvironmentVariable("EVEBC_WORMHOLES_DIR") is { Length: > 0 } d
         ? d : DataPaths.Wormholes;
 
-    public static bool HasSde => File.Exists(SdeZip);
+    public static bool HasSde => File.Exists(SourceSdeZip);
     public static bool HasWormholes => File.Exists(WormholesCsv);
     public static bool HasWormholeTables => global::EveBoardComputer.Sde.WormholeData.Files.All(f => File.Exists(Path.Combine(WormholesDir, f)));
 
@@ -25,7 +51,7 @@ public static class TestData
     internal static string? MissingData(bool sde, bool wormholes)
     {
         if (sde && !HasSde)
-            return $"CCP's static data not found at {SdeZip} (set EVEBC_SDE_ZIP).";
+            return $"CCP's static data not found at {SourceSdeZip} (set EVEBC_SDE_ZIP).";
         if (wormholes && !HasWormholes)
             return $"Wormhole statics not found at {WormholesCsv} (set EVEBC_WORMHOLES_CSV).";
         return null;

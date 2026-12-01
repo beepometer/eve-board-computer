@@ -21,7 +21,7 @@ public static class ContractTools
         SdeService sdeService,
         UniverseService universe,
         CharacterDataService me,
-        IHttpClientFactory httpFactory,
+        FuzzworkClient fuzzwork,
         [Description("Optional: comma-separated ships or items to look for, e.g. 'Confessor, Imperial Navy Heat Sink'")] string? want = null,
         [Description("Contracts within this many jumps of you (default 10)")] int jumps = 10,
         [Description("Trade hubs to include as well: comma list of jita, amarr, dodixie, rens, hek, or 'none' (default 'jita,amarr')")] string hubs = "jita,amarr",
@@ -38,7 +38,7 @@ public static class ContractTools
             var o = new ContractFinder.Options(want, Math.Clamp(jumps, 0, 30), hubs, minDiscount, minProfit, maxPrice, includeLowsec, priceHub,
                 Math.Clamp(top, 1, 40), TimeSpan.FromSeconds(30));
             var sde = await sdeService.GetAsync(ct);
-            var r = await ContractFinder.FindAsync(contracts, sde, universe, me, httpFactory, o, character, ct);
+            var r = await ContractFinder.FindAsync(contracts, sde, universe, me, fuzzwork, o, character, ct);
             return new
             {
                 from = r.From,

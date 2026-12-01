@@ -260,6 +260,30 @@ public sealed class SdeService
 
     internal int? LoadedBuild => _data?.Build;
 
+    internal int? ReadInstalledBuild()
+    {
+        try
+        {
+            using var file = OpenArchive(ZipPath);
+            using var zip = new ZipArchive(file, ZipArchiveMode.Read);
+            var entry = zip.GetEntry("_sde.jsonl");
+            if (entry is null) return null;
+            using var reader = new StreamReader(entry.Open());
+            while (reader.ReadLine() is { } line)
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                using var row = JsonDocument.Parse(line);
+                if (row.RootElement.TryGetProperty("buildNumber", out var build) && build.TryGetInt32(out var number))
+                    return number;
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
     public Task<SdeLite> GetAsync(CancellationToken ct = default) => GetAsync(ct, checkSource: false);
 
     internal Task<SdeLite> GetCurrentAsync(CancellationToken ct) => GetAsync(ct, checkSource: true);

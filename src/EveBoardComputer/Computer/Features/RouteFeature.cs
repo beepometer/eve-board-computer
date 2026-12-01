@@ -141,7 +141,11 @@ public sealed partial class RouteFeature : IBoardFeature
         internal bool[] Checked { get; init; } = [];
     }
 
-    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, int? WatchCrossing);
+    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, int? WatchCrossing, RouteControl? Control);
+    internal sealed record RouteControl(long PilotId, string Pilot, string Destination, Guid? StopRouteId, bool Stopped,
+        int? ExtraJumps = null);
+
+    internal RouteControl? PhoneRouteControl(PilotFix fix) => RouteFor(fix).PhoneRouteControl(fix);
 
     private sealed partial class PilotRoute
     {
@@ -340,7 +344,19 @@ public sealed partial class RouteFeature : IBoardFeature
                         crossing = i - route.Index + 1;
                         break;
                     }
-                return new(View(fix, phoneHorizon: Math.Max(4, crossing ?? 0)), RerouteViewLocked(fix), crossing);
+                return new(View(fix, phoneHorizon: Math.Max(4, crossing ?? 0)), RerouteViewLocked(fix), crossing, PhoneRouteControl(fix));
+            }
+        }
+
+        internal RouteControl? PhoneRouteControl(PilotFix fix)
+        {
+            lock (_routeGate)
+            {
+                if (fix.Who is not { } pilot || _managedRouteId is not { } id || Watch.Current is not { JumpsLeft: > 0 } route
+                    || !_autoStopped && (!OwnsWaypoints(fix) || _avoidedCamp is null && _routeChange?.StopRouteId != id)) return null;
+                var extraJumps = _routeChange is { StopRouteId: { } changedId } change && changedId == id ? change.ExtraJumps : null;
+                return new(pilot.CharacterId, pilot.Name, _destination ?? SystemName(fix, route.Destinations[^1]),
+                    _stopSaved ? null : id, _stopSaved, extraJumps);
             }
         }
 
@@ -570,7 +586,8 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             var now = Now;
             var end = camp.LastKill.AddMinutes(5);
-            if (camp.Probability < 0.7 || camp.LastKill > now || end <= now || fix.Who is not { } pilot)
+            if (camp.Probability < 0.7 || camp.LastKill > now || end <= now || !fix.HasCurrentPosition(now)
+                || fix.Who is not { } pilot || route.JumpsLeft == 0)
                 return null;
 
             var next = route.Systems[route.Index + 1];

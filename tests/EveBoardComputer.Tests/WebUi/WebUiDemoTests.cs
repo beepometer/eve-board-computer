@@ -28,22 +28,24 @@ public sealed class WebUiDemoTests
         Assert.True((bool?)combat["under-fire-critical"]!["Webbed"]);
         Assert.True((bool?)combat["under-fire-critical"]!["Neuted"]);
         Assert.Equal(5, (int?)states["reroute"]!["Cue"]!["ExtraJumps"]);
-        Assert.NotNull(states["reroute"]!["StopRouteId"]);
-        Assert.Null(states["stopped"]!["StopRouteId"]);
+        Assert.NotNull(states["reroute"]!["RouteControl"]!["StopRouteId"]);
+        Assert.Equal(5, (int?)states["reroute"]!["RouteControl"]!["ExtraJumps"]);
+        Assert.True((bool?)states["stopped"]!["RouteControl"]!["Stopped"]);
         var blocked = states["camp"]!;
         var gate = blocked["Route"]!["Gates"]![0]!;
         Assert.Equal("NEXT GATE", (string?)blocked["Cue"]!["Detail"]);
         Assert.Equal((string?)gate["System"], (string?)blocked["Cue"]!["Place"]);
         Assert.Equal("camp", (string?)gate["State"]);
-        Assert.Equal(7, (int?)gate["Camp"]!["Kills"]);
+        Assert.Equal(7, (int?)gate["Evidence"]!["Kills"]);
     }
 
     [Fact]
     public void Shots_CoverRouteStatesAndPairing()
     {
-        Assert.Equal(["web-docked", "web-position-unknown", "web-flight", "web-undock-no-charges", "web-reroute", "web-camp", "web-tackle", "web-alt-tackle", "web-alt-reroute", "web-pointed", "web-scrambled-fading",
-            "web-under-fire", "web-under-fire-critical", "web-reroute-failed",
-            "web-reroute-stopped", "web-event", "web-offline", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
+        Assert.Equal(["web-docked", "web-position-unknown", "web-flight", "web-muted", "web-undock-no-charges", "web-reroute", "web-reroute-tackle", "web-camp", "web-reported",
+            "web-tackle", "web-tackle-gate-kill", "web-alt-tackle", "web-alt-reroute", "web-alt-watch", "web-pointed", "web-scrambled-fading",
+            "web-under-fire", "web-under-fire-critical", "web-reroute-failed", "web-reroute-restored",
+            "web-reroute-stopped", "web-event", "web-event-tackle", "web-offline", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);
     }
 

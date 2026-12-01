@@ -39,14 +39,21 @@ dotnet test EveBoardComputer.sln --filter FullyQualifiedName~RerouteTests
 dotnet test EveBoardComputer.sln -c Release --filter FullyQualifiedName~ReleaseBuildHasNoCampFileHook
 ```
 
-For a live check, set `EVEBC_ROUTE_CAMP_FILE` before starting the Debug tray. With a managed route, write the pilot ID and crossing number (1–3) into that file. Use crossing 1 while docked. The engine consumes the file and checks the simulated camp against the usual coverage and waypoint guards.
+For a live check, set `EVEBC_ROUTE_CAMP_FILE` before starting the Debug tray.
 
 ```powershell
 $env:EVEBC_ROUTE_CAMP_FILE = Join-Path $env:TEMP 'evebc-route-camp.txt'
 Start-Process .\src\EveBoardComputer\bin\Debug\net10.0-windows\eve-board-computer.exe -ArgumentList '--tray'
+```
+
+Follow an online pilot, enable **Route → Auto reroute**, and use **Set destination & watch** on a route with a bypass. Write the pilot ID and crossing number (1–3) into the file from the same PowerShell session. Use crossing 1 while docked. The simulated camp goes through the usual coverage and waypoint checks.
+
+```powershell
 # Substitute the pilot's character ID.
 '90000001 1' | Set-Content -Encoding ascii $env:EVEBC_ROUTE_CAMP_FILE
 ```
+
+Compare the path and jump count in EVE with Route Watch. Tap **Stop** and restart the tray to verify that `eve_computer route` shows `stopped: true`.
 
 ## Code
 

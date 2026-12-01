@@ -17,7 +17,7 @@ internal sealed partial class MainWindow
     private bool _missionFilters;
     private string _missionFaction = "";
     private List<string> _missionTitles = [];
-    private MissionTools.Plan? _missionPreview;
+    private MissionPlan.Plan? _missionPreview;
     private long? _missionPilot;
 
     private Control ScansPage()
@@ -317,7 +317,7 @@ internal sealed partial class MainWindow
         if (_computer.Scans.Revision(DemoScanScope) == 0)
             foreach (var scan in WebUiDemo.ScanDetails(now)) _computer.Scans.RecordResult(DemoScanScope, scan);
         const string title = "The Blockade (Guristas Pirates) (Level 3)";
-        var plan = MissionTools.Parse(title, """
+        var plan = MissionPlan.Parse(title, """
             === Single Pocket ===
             {{NPCTableHead|Initial Group}}
             {{NPCTableRow|Destroyer|1|Pithior Renegade|trigger=Spawns reinforcement 1}}

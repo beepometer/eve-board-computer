@@ -133,7 +133,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// <summary>Combat seen in the gamelog within the last 30 seconds.</summary>
     private bool InCombat => Now - new DateTime(Interlocked.Read(ref _lastCombatTicks), DateTimeKind.Utc) < TimeSpan.FromSeconds(30);
 
-    internal async Task PushAlertAsync(Alert alert, string origin, CancellationToken stop, Func<bool>? away = null)
+    internal async Task PushAlertAsync(Alert alert, string? origin, CancellationToken stop, Func<bool>? away = null)
     {
         var c = _settings.Current;
         if (alert.Delivery is not { Away: not AwayAlerts.None } delivery || alert.Id is not { } eventId || !c.Enabled
@@ -161,7 +161,8 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             var when = deadline is { } due ? $"{EveTime.Stamp(due)} UTC" : EveTime.Age(delivery.Observed, Now);
             var text = string.Join(" · ", new[] { delivery.Pilot, delivery.Place, when }.OfType<string>());
             if (delivery.Source is { } source) text += $"\n{source}";
-            var payload = new PushPayload(delivery.Title, text, delivery.Live ? "high" : "default", $"{origin.TrimEnd('/')}/#event={eventId:N}");
+            var link = origin is null ? null : $"{origin.TrimEnd('/')}/#event={eventId:N}";
+            var payload = new PushPayload(delivery.Title, text, delivery.Live ? "high" : "default", link);
             var sent = await Ambient.PushAsync(url, payload, stop);
             if (sent && deadline is { } until)
                 lock (_pushLock)
@@ -333,7 +334,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         while (!stop.IsCancellationRequested)
         {
             await Cadence.WaitOrWake(session.Signal, session.Arbiter.WaitHint(Now), stop, _time);
-            await PlayBatchAsync(session.Arbiter.Take(Now, InCombat), PlayLine);
+            await PlayBatchAsync(session.Arbiter.TakeForPlayback(Now, InCombat), PlayLine);
 
             async Task<bool> PlayLine(string text, int priority)
             {
@@ -373,9 +374,9 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         }
     }
 
-    internal static async Task PlayBatchAsync(List<(string Text, int Priority)> lines, Func<string, int, Task<bool>> play)
+    internal static async Task PlayBatchAsync(List<SpeechArbiter.Line> lines, Func<string, int, Task<bool>> play)
     {
-        foreach (var (text, priority) in lines)
-            if (!await play(text, priority)) break;
+        foreach (var line in lines)
+            if (line.IsCurrent?.Invoke() != false && !await play(line.Text, line.Priority)) break;
     }
 }

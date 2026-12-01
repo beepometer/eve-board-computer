@@ -10,7 +10,6 @@ permissions:
   contents: read
 
 jobs:
-  # A syntax error stops the whole web page; no .NET test runs the script
   web-ui-script:
     runs-on: ubuntu-latest
 
@@ -29,6 +28,12 @@ jobs:
             echo "node --check $f"
             node --check "$f"
           done
+
+      - name: Run the phone page in Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/web-ui" --no-package-lock --no-save playwright@1.65.1
+          "$RUNNER_TEMP/web-ui/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/web-ui/node_modules" node --test tests/web-ui-smoke.cjs
 
   windows-tests:
     # Windows-only app (WinForms tray, System.Speech, DPAPI)
@@ -57,12 +62,17 @@ jobs:
       - name: Build
         run: dotnet build EveBoardComputer.sln --no-restore --configuration Release
 
-      # Tests needing CCP's static data skip without EVEBC_SDE_ZIP
+      - name: Provision real-data fixtures
+        run: ./.github/scripts/Get-TestData.ps1
+
       - name: Test
         run: >-
           dotnet test EveBoardComputer.sln --no-build --configuration Release --verbosity normal
           --collect:"XPlat Code Coverage" --results-directory TestResults --logger trx
           --blame-hang-timeout 5m --blame-hang-dump-type mini
+
+      - name: Verify real-data test coverage
+        run: ./.github/scripts/Assert-DataTests.ps1 -ResultsDirectory TestResults
 
       - name: Upload Windows test diagnostics
         if: failure()
@@ -97,24 +107,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Download pinned CCP static data
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'sde.zip'
-          $url = 'https://data.everef.net/ccp/sde/2026/eve-online-static-data-3754864-jsonl.zip'
-          curl.exe --fail --location --retry 3 --output $zip $url
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
-          try {
-            $reader = [IO.StreamReader]::new($archive.GetEntry('_sde.jsonl').Open())
-            try {
-              $builds = while ($null -ne ($line = $reader.ReadLine())) {
-                if ($line.Trim()) { ($line | ConvertFrom-Json).buildNumber }
-              }
-              if (3754864 -notin $builds) { throw 'Unexpected SDE build' }
-            } finally { $reader.Dispose() }
-          } finally { $archive.Dispose() }
-          "EVEBC_SDE_ZIP=$zip" >> $env:GITHUB_ENV
+        run: ./.github/scripts/Get-TestData.ps1 -SdeOnly
 
       - name: Run fitting reference cases
         shell: pwsh
@@ -132,13 +125,13 @@ jobs:
             throw 'Required fitting reference tests were skipped or missing'
           }
 
-  # Keep the existing build-and-test check as the gate for both Windows jobs.
+  # Keep the existing build-and-test check as the gate for all validation jobs.
   build-and-test:
     runs-on: ubuntu-latest
-    needs: [windows-tests, fitting-reference]
+    needs: [windows-tests, fitting-reference, web-ui-script]
     if: ${{ always() }}
     steps:
-      - name: Require both test jobs
+      - name: Require all test jobs
         env:
-          TEST_RESULTS: ${{ needs.windows-tests.result }} ${{ needs.fitting-reference.result }}
-        run: test "$TEST_RESULTS" = 'success success'
+          TEST_RESULTS: ${{ needs.windows-tests.result }} ${{ needs.fitting-reference.result }} ${{ needs.web-ui-script.result }}
+        run: test "$TEST_RESULTS" = 'success success success'

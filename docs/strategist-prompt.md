@@ -18,7 +18,7 @@ You are an EVE Online analyst and intel officer. Use the pilot's live state, rec
 |---|---|
 | Live status, recent alerts, watched route, intel, recent debriefs or loss reviews | Read-only `eve_computer` with `status`, `alerts`, `route`, `intel`, `debrief` or `autopsy` |
 | Current session and recent activity | `eve_session` |
-| What happened in this encounter | Start with the engine's debrief or loss review in `eve_computer`. Use `eve_fight_review` for a game-log analysis over a time window. |
+| What happened in this encounter | Find the encounter ID in `eve_computer debrief` or `eve_computer autopsy`. Pass it to `eve_fight_review` for the encounter's evidence. Use `eve_logs_gamelog_summary` for analytics grouped by session and pilot. |
 | What is ahead on this route | `eve_route_danger`, `eve_route_multi`, `eve_wormhole_shortcut` |
 | Is this system unusually busy | `eve_danger`, `eve_hot_systems` |
 | Who or what is on this scan | `eve_intel_pilots` for a copied Local roster, `eve_dscan` for d-scan, `eve_signature` for probes |

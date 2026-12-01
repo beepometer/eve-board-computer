@@ -1,6 +1,5 @@
 using System.Text.Json;
 using EveBoardComputer.Sde;
-using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Services;
 
@@ -24,7 +23,7 @@ public static class ContractFinder
     }
 
     public static async Task<Result> FindAsync(ContractService contracts, SdeLite sde, UniverseService universe, CharacterDataService me,
-        IHttpClientFactory httpFactory, Options o, string? character, CancellationToken ct)
+        FuzzworkClient fuzzwork, Options o, string? character, CancellationToken ct)
     {
         // Where the pilot is (if logged in)
         Auth.StoredCharacter? who = null;
@@ -63,7 +62,7 @@ public static class ContractFinder
             : scan.Contracts;
 
         var priceHub = TradeHubs.Resolve(o.PriceHub);
-        var (sell, buy) = await PricesAsync(httpFactory, priceHub.StationId, candidates.SelectMany(x => x.Items).Select(i => i.TypeId).Distinct().ToList(), ct);
+        var (sell, buy) = await PricesAsync(fuzzwork, priceHub.StationId, candidates.SelectMany(x => x.Items).Select(i => i.TypeId).Distinct().ToList(), ct);
 
         var appraised = candidates.Select(x => (x.Contract, A: ContractAppraiser.Appraise(x.Contract, x.Items, sde, sell, buy)))
             .Where(x => x.A.NeedsItems ? o.IncludeNeedsItems : wantedTypes.Count > 0
@@ -224,10 +223,9 @@ public static class ContractFinder
 
     /// <summary>Hub sell (5th percentile) and buy (95th percentile) prices from Fuzzwork, in bulk; types without a price are left out.</summary>
     public static async Task<(Dictionary<long, double> Sell, Dictionary<long, double> Buy)> PricesAsync(
-        IHttpClientFactory httpFactory, long station, List<long> types, CancellationToken ct)
+        FuzzworkClient fuzzwork, long station, List<long> types, CancellationToken ct)
     {
-        using var http = ThirdPartyHttp.Create(httpFactory);
-        var quotes = await FuzzworkClient.AggregatesAsync(http, station, types, ct);
+        var quotes = await fuzzwork.AggregatesAsync(station, types, ct);
         return (quotes.Where(q => q.Value.SellPrice > 0).ToDictionary(q => q.Key, q => q.Value.SellPrice),
                 quotes.Where(q => q.Value.BuyPrice > 0).ToDictionary(q => q.Key, q => q.Value.BuyPrice));
     }

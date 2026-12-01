@@ -124,7 +124,7 @@ public sealed class HistoryStore
         lock (_lock)
         {
             Directory.CreateDirectory(Dir);
-            File.AppendAllText(SessionPath(characterId), JsonSerializer.Serialize(report) + "\n");
+            JsonLineAppend.Write(SessionPath(characterId), JsonSerializer.Serialize(report));
         }
     }
 
@@ -162,7 +162,7 @@ public sealed class HistoryStore
             Directory.CreateDirectory(Dir);
             var path = SnapshotPath(s.CharacterId);
             var before = File.Exists(path) ? new FileInfo(path).Length : 0;
-            File.AppendAllText(path, JsonSerializer.Serialize(s) + "\n");
+            JsonLineAppend.Write(path, JsonSerializer.Serialize(s));
             // Keep the remembered time only if the file held nothing we have not seen.
             if (_lastSnapshot.TryGetValue(s.CharacterId, out var known) && known.Length == before)
                 _lastSnapshot[s.CharacterId] = (s.Time, new FileInfo(path).Length);

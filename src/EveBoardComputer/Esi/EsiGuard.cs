@@ -113,6 +113,9 @@ public sealed partial class EsiClient
     public IReadOnlyList<string> UnhealthyRoutes
         => _health is { } health && Now - health.Fetched < HealthTtl ? health.UnhealthyRoutes : [];
 
+    [GeneratedRegex(@"^(/killmails/[^/]+/)[^/]+", RegexOptions.IgnoreCase)]
+    private static partial Regex KillmailHash();
+
     [GeneratedRegex(@"/\d+(?=/|$)")]
     private static partial Regex IdSegment();
 
@@ -123,7 +126,7 @@ public sealed partial class EsiClient
     internal static string Template(string path)
     {
         var p = path.Split('?')[0].TrimEnd('/');
-        p = IdSegment().Replace(p, "/{}");
+        p = IdSegment().Replace(KillmailHash().Replace(p, "$1{}"), "/{}");
         return p.Length == 0 ? "/" : p;
     }
 

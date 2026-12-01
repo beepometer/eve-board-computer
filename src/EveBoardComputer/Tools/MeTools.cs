@@ -553,8 +553,8 @@ public static class MeTools
             var who = me.ResolveCharacter(character);
             var result = new Dictionary<string, object?>();
             const int cap = 40;
-            List<StrategyTools.Standing>? standings = null;
-            List<MarketAdvisorTools.LpBalance>? loyalty = null;
+            List<Standing>? standings = null;
+            List<LpBalance>? loyalty = null;
 
             foreach (var (key, suffix) in new[]
                      {
@@ -570,9 +570,9 @@ public static class MeTools
                 {
                     var data = (await me.GetPageAsync<JsonElement>(who, suffix, ct)).Data;
                     if (key == "standings" && data.ValueKind == JsonValueKind.Array)
-                        standings = data.Deserialize<List<StrategyTools.Standing>>();
+                        standings = data.Deserialize<List<Standing>>();
                     else if (key == "loyalty_points" && data.ValueKind == JsonValueKind.Array)
-                        loyalty = data.Deserialize<List<MarketAdvisorTools.LpBalance>>();
+                        loyalty = data.Deserialize<List<LpBalance>>();
                     else
                         result[key] = Trim(data, cap);
 

@@ -28,7 +28,7 @@ internal static partial class WebUiEndpoints
     internal static string? Reject(HttpContext http, IEnumerable<string> hosts)
     {
         var host = http.Request.Host.Host;
-        if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase) && !host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase))
+        if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
             return "unknown host";
         if (HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method)) return null;
         var origin = http.Request.Headers.Origin.ToString();
@@ -80,15 +80,14 @@ internal static partial class WebUiEndpoints
     {
         app.MapPost("/api/pair", async (HttpContext http) =>
         {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
+            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body, cancellationToken: http.RequestAborted);
             var pin = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("pin", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "";
-            if (WebUiAccess.Pair(pin, WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent)) is not { } session)
+            if (WebUiAccess.Pair(pin, WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent), http.Connection.RemoteIpAddress) is not { } session)
             {
-                await Task.Delay(1500); // slow guessing down
                 return Results.Unauthorized();
             }
             // The cookie holds this device's own session
-            http.Response.Cookies.Append(Cookie, session, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, MaxAge = TimeSpan.FromDays(180), IsEssential = true });
+            http.Response.Cookies.Append(Cookie, session, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, MaxAge = WebUiAccess.SessionLifetime, IsEssential = true });
             logger.LogInformation("Web control center: a device paired ({Device})", WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent));
             return Results.Ok(new { ok = true });
         });

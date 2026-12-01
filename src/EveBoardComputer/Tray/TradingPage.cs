@@ -40,7 +40,7 @@ internal sealed partial class MainWindow
     }
 
     private StoredCharacter? TradingPilot() => _computer.IsDemo ? Followed(Characters())
-        : _computer.Feature<Computer.PositionFeature>()?.PickCharacter();
+        : Computer.PositionFeature.PickCharacter(Characters(), _computer.Config);
 
     private IReadOnlyList<StoredCharacter> TradingDemoRoster() => Characters().FirstOrDefault() is { } primary
         ? [primary with { Scopes = [TradingOrderService.OrdersScope] },
@@ -127,7 +127,7 @@ internal sealed partial class MainWindow
             e.Handled = true;
         };
         var emptyLabel = Theme.Label("", Theme.Heading);
-        var connect = Action("Connect pilot", () => ShowSetting("Characters"));
+        var connect = Action("Connect EVE", LoginAsync);
         var empty = Column();
         empty.Controls.AddRange([emptyLabel, connect]);
         var list = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Theme.Panel };
@@ -383,10 +383,10 @@ internal sealed partial class MainWindow
             Math.Max(12, (list.Height - empty.Height) / 2));
 
         IReadOnlyList<StoredCharacter> TradingRoster() => _computer.IsDemo ? TradingDemoRoster()
-            : _computer.Feature<Computer.PositionFeature>()?.TradingPilots() ?? [];
+            : Computer.PositionFeature.TradingPilots(Characters(), _computer.Config);
 
         StoredCharacter? SelectedPilot(StoredCharacter? followed, IReadOnlyList<StoredCharacter> roster) => _tradingPilotId is { } id
-            ? roster.FirstOrDefault(c => c.CharacterId == id) ?? service.TradingCharacters.FirstOrDefault(c => c.CharacterId == id)
+            ? roster.FirstOrDefault(c => c.CharacterId == id) ?? Characters().FirstOrDefault(c => c.CharacterId == id && c.Scopes.Contains(TradingOrderService.OrdersScope))
             : followed;
 
         async Task Load()
@@ -764,7 +764,7 @@ internal sealed partial class MainWindow
         {
             if (Selected() is not { } row) return;
             if (_computer.IsDemo) return;
-            var pilot = _sso.Characters.FirstOrDefault(c => c.CharacterId == row.PilotId);
+            var pilot = Characters().FirstOrDefault(c => c.CharacterId == row.PilotId);
             if (pilot is null) { Feedback($"Reconnect {row.Pilot}", Theme.Warn); return; }
             open.Enabled = false;
             try
@@ -964,7 +964,9 @@ internal sealed partial class MainWindow
 
     internal void ShowTradingDemo(string state)
     {
+        _demoFirstRun = state == "signed-out";
         LoadTradingDemo(state);
+        if (_demoFirstRun) _tradingDemo = null;
         if (state == "alt") OpenTradingOrder(2, 6);
         else ShowPage("Trading");
     }

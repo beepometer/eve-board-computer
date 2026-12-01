@@ -24,6 +24,8 @@ public sealed class WebUiTests
     {
         string[] hosts = ["localhost", "127.0.0.1", "192.168.31.48"];
         Assert.Null(WebUiEndpoints.Reject(Request("GET", "192.168.31.48:8790"), hosts));
+        Assert.Equal("unknown host", WebUiEndpoints.Reject(Request("GET", "unconfigured.ts.net:8790"), hosts));
+        Assert.Null(WebUiEndpoints.Reject(Request("GET", "configured.ts.net:8790"), ["configured.ts.net"]));
         Assert.Equal("unknown host", WebUiEndpoints.Reject(Request("GET", "attacker.example:8790"), hosts));     // DNS rebinding
         Assert.Null(WebUiEndpoints.Reject(Request("POST", "localhost:8790", "http://localhost:8790", "application/json", "same-origin"), hosts));
         Assert.Equal("foreign origin", WebUiEndpoints.Reject(Request("POST", "localhost:8790", "http://localhost:3000", "application/json"), hosts));
@@ -86,6 +88,62 @@ public sealed class WebUiAccessTests : IDisposable
     }
 
     [Fact]
+    public void QrPairsOnceEvenWhenThatPeersManualPinLimitIsReached()
+    {
+        var pin = WebUiAccess.NewPin();
+        var qr = WebUiAccess.QrSecret(pin)!;
+        Assert.Matches("^[A-Za-z0-9_-]{43}$", qr);
+        var wrong = pin == "0000" ? "0001" : "0000";
+        for (var i = 0; i < 5; i++) Assert.Null(WebUiAccess.Pair(wrong, "Demo phone"));
+        Assert.Null(WebUiAccess.Pair(pin, "Demo phone"));
+        Assert.NotNull(WebUiAccess.Pair(qr, "Demo phone"));
+        Assert.Null(WebUiAccess.Pair(qr, "Demo phone"));
+        Assert.Null(WebUiAccess.QrSecret(pin));
+    }
+
+    [Fact]
+    public void SessionExpiresWhenIdleAndPrunesItsStoredHash()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Demo phone", time: clock)!;
+        var stream = WebUiAccess.StreamLifetime(session, clock)!.Value;
+        clock.Advance(WebUiAccess.IdleLifetime);
+
+        Assert.False(WebUiAccess.Valid(session, clock));
+        Assert.True(stream.Revoked.IsCancellationRequested);
+        Assert.Null(WebUiAccess.StreamLifetime(session, clock));
+        Assert.Equal("[]", File.ReadAllText(WebUiAccess.SessionsPath));
+    }
+
+    [Fact]
+    public void FrequentUseCannotExtendTheAbsoluteDeadline()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Demo phone", time: clock)!;
+        for (var day = 1; day < (int)WebUiAccess.SessionLifetime.TotalDays; day++)
+        {
+            clock.Advance(TimeSpan.FromDays(1));
+            Assert.True(WebUiAccess.Valid(session, clock));
+        }
+        Assert.Equal(TimeSpan.FromDays(1), WebUiAccess.StreamLifetime(session, clock)!.Value.ExpiresAt - clock.GetUtcNow().UtcDateTime);
+        clock.Advance(TimeSpan.FromDays(1));
+        Assert.False(WebUiAccess.Valid(session, clock));
+    }
+
+    [Fact]
+    public void StopSharingRevokesBothOutstandingCredentialsAndOpenSessions()
+    {
+        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Demo phone")!;
+        var pending = WebUiAccess.NewPin();
+        var qr = WebUiAccess.QrSecret(pending)!;
+        WebUiAccess.SignOutAll();
+
+        Assert.False(WebUiAccess.Valid(session));
+        Assert.Null(WebUiAccess.Pair(pending, "Demo phone"));
+        Assert.Null(WebUiAccess.Pair(qr, "Demo phone"));
+    }
+
+    [Fact]
     public void PairingPin_ExpiresAfterFifteenMinutes()
     {
         var clock = new FakeTimeProvider();
@@ -101,7 +159,7 @@ public sealed class WebUiAccessTests : IDisposable
     [Theory]
     [InlineData(4, true)]
     [InlineData(5, false)]
-    public async Task PairingPin_BurnsOnTheFifthWrongGuessEvenWhenAttemptsOverlap(int attempts, bool usable)
+    public async Task PairingPin_ThrottlesOnlyThePeerMakingWrongGuesses(int attempts, bool usable)
     {
         var pin = WebUiAccess.NewPin();
         var wrong = pin == "0000" ? "0001" : "0000";
@@ -114,6 +172,11 @@ public sealed class WebUiAccessTests : IDisposable
 
         start.SetResult();
         Assert.All(await Task.WhenAll(guesses), guess => Assert.Null(guess));
-        Assert.Equal(usable, WebUiAccess.Pair(pin, "phone") is not null);
+        if (usable) Assert.NotNull(WebUiAccess.Pair(pin, "Demo phone"));
+        else
+        {
+            Assert.Null(WebUiAccess.Pair(pin, "Demo phone"));
+            Assert.NotNull(WebUiAccess.Pair(pin, "Demo phone", System.Net.IPAddress.Parse("192.168.1.10")));
+        }
     }
 }

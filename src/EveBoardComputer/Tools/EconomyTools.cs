@@ -17,7 +17,7 @@ namespace EveBoardComputer.Tools;
 public static class EconomyTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-    private const long Reprocessing = 3385, ReprocessingEfficiency = 3389, ScrapmetalProcessing = 12196, Industry = 3380, AdvancedIndustry = 3388;
+    private const long ReprocessingSkill = 3385, ReprocessingEfficiency = 3389, ScrapmetalProcessing = 12196, Industry = 3380, AdvancedIndustry = 3388;
 
     private static async Task<SkillLevels?> SkillsOrNull(CharacterDataService me, string? character, CancellationToken ct)
     {
@@ -26,17 +26,6 @@ public static class EconomyTools
     }
 
     // ---- reprocess ----
-
-    internal static (long Leftover, List<(long TypeId, long Quantity)> Outputs) Refine(SdeLite sde, long typeId,
-        long quantity, double yield)
-    {
-        var portion = Math.Max(1, sde.PortionSizes.GetValueOrDefault(typeId, 1));
-        var portions = quantity / portion;
-        var outputs = (sde.TypeMaterials.GetValueOrDefault(typeId) ?? [])
-            .Select(x => (x.TypeId, Quantity: checked((long)Math.Floor((double)x.Quantity * portions * yield))))
-            .Where(x => x.Quantity > 0).ToList();
-        return (quantity % portion, outputs);
-    }
 
     [McpServerTool(Name = "eve_reprocess"), Description("Reprocess or sell? For items/ore/loot by name: value if sold as-is vs value of the reprocessed minerals at a hub (instant-sell prices), with the yield from the character's skills at an NPC station (or a yield you give).")]
     public static Task<string> Reprocess(
@@ -52,11 +41,11 @@ public static class EconomyTools
                 throw new ArgumentOutOfRangeException(nameof(yield), "Yield must be between 0 and 1.");
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
-            var input = MarketAdvisorTools.ParseItems(items, sde, fuzzy: false, requirePositiveQuantity: true);
+            var input = ItemList.ParseItems(items, sde, fuzzy: false, requirePositiveQuantity: true);
             var (lines, unknown, _) = input;
             var skills = await SkillsOrNull(me, character, ct);
             int Lvl(long s) => skills?.Active.GetValueOrDefault(s) ?? 0;
-            var oreYield = yield ?? 0.5 * (1 + 0.03 * Lvl(Reprocessing)) * (1 + 0.02 * Lvl(ReprocessingEfficiency));
+            var oreYield = yield ?? 0.5 * (1 + 0.03 * Lvl(ReprocessingSkill)) * (1 + 0.02 * Lvl(ReprocessingEfficiency));
             var scrapYield = yield ?? 0.5 * (1 + 0.02 * Lvl(ScrapmetalProcessing));
 
             var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).Take(40).ToList();
@@ -68,7 +57,7 @@ public static class EconomyTools
                 var y = IsOre(sde, m.Id) ? oreYield : scrapYield;
                 var hasRecipe = sde.TypeMaterials.GetValueOrDefault(m.Id) is { Count: > 0 };
                 var portion = Math.Max(1, sde.PortionSizes.GetValueOrDefault(m.Id, 1));
-                var (leftover, mats) = hasRecipe ? Refine(sde, m.Id, m.Qty, y) : (0L, []);
+                var (leftover, mats) = hasRecipe ? Reprocessing.Refine(sde, m.Id, m.Qty, y) : (0L, []);
                 var refiningStatus = !hasRecipe ? "no_recipe" : m.Qty < portion ? "insufficient_quantity"
                     : mats.Count == 0 ? "no_material_yield" : null;
                 var mineralValue = mats.Count == 0 ? null : CompleteValue(mats.Select(x => quotes[x.TypeId].BestBuy * x.Quantity));
@@ -128,7 +117,7 @@ public static class EconomyTools
             var ids = resolved.Where(x => x.Type is { } type && IsOre(sde, type.Id))
                 .Select(x => x.Type!.Value.Id).Distinct().ToArray();
             var skills = await SkillsOrNull(me, character, ct);
-            var y = 0.5 * (1 + 0.03 * (skills?.Active.GetValueOrDefault(Reprocessing) ?? 0)) * (1 + 0.02 * (skills?.Active.GetValueOrDefault(ReprocessingEfficiency) ?? 0));
+            var y = 0.5 * (1 + 0.03 * (skills?.Active.GetValueOrDefault(ReprocessingSkill) ?? 0)) * (1 + 0.02 * (skills?.Active.GetValueOrDefault(ReprocessingEfficiency) ?? 0));
             var quotes = await MarketQuotes.QuoteAsync(market, h, ids.Concat(ids.SelectMany(i => sde.TypeMaterials.GetValueOrDefault(i) ?? []).Select(m => m.TypeId)), ct);
 
             var rows = ids.Select(id =>

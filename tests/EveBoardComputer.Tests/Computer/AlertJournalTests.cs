@@ -216,6 +216,32 @@ public sealed class AlertJournalTests : IDisposable
     }
 
     [Fact]
+    public void ANewAlertSurvivesAnUnterminatedLineFromThePreviousRun()
+    {
+        var journal = new AlertJournal(_folder);
+        var now = DateTime.UtcNow;
+        journal.Append(new(now, 1, "status", "Before"));
+        File.AppendAllText(journal.Path!, "{broken");
+        new AlertJournal(_folder).Append(new(now.AddSeconds(1), 1, "status", "After"));
+
+        Assert.Equal(["Before", "After"], new AlertJournal(_folder).Recent(10).Select(a => a.Text));
+    }
+
+    [Fact]
+    public void TextLogKeepsOnlyOneRotatedGeneration()
+    {
+        var log = new AlertTextLog(new ComputerOptions { DataPath = _folder });
+        var previous = log.Path + ".1";
+        File.WriteAllText(previous, "old generation");
+        using (var stream = File.Create(log.Path)) stream.SetLength(AlertTextLog.RotateAt);
+        log.Write(new(DateTime.UtcNow, 1, "status", "Demo alert"));
+
+        Assert.Equal(AlertTextLog.RotateAt, new FileInfo(previous).Length);
+        Assert.Contains("Demo alert", Assert.Single(File.ReadAllLines(log.Path)));
+        Assert.Equal(2, Directory.GetFiles(_folder, "alerts.log*").Length);
+    }
+
+    [Fact]
     public void ControlCharacters_StayInsideTheirLine()
     {
         var bus = Bus(out var journal);

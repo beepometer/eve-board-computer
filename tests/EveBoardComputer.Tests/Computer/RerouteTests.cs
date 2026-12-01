@@ -214,13 +214,16 @@ public sealed class RerouteTests(ITestOutputHelper output)
         Assert.NotNull(followed?.StopRouteId);
         Assert.NotNull(alt?.StopRouteId);
         Assert.NotEqual(followed!.StopRouteId, alt!.StopRouteId);
-        var cues = WebUiEndpoints.PilotCues(board, board.FollowedPilot, null, test.View(), test.Route);
-        Assert.Contains(cues, cue => cue is { Tone: "reroute", Pilot: "Demo Scout" } && cue.StopRouteId == alt.StopRouteId);
+        board.UseDemoData();
+        var phone = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal(followed.StopRouteId, phone.RouteControl?.StopRouteId);
+        Assert.Equal(alt.StopRouteId, Assert.Single(phone.OtherRouteControls!).StopRouteId);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => test.Stop(followed.StopRouteId!.Value, scoutId));
         await test.Stop(alt.StopRouteId!.Value, scoutId);
         Assert.True(test.Route.View(engine.Pilot.FixFor(scoutId))?.AutoRerouteStopped);
         Assert.False(test.Route.View(engine.Pilot.Now)?.AutoRerouteStopped);
+        Assert.True(Assert.Single(WebUiEndpoints.StatusForPage(board).OtherRouteControls!).Stopped);
         Assert.Equal(6, test.Handler.Requests.Count(r => r.Method == HttpMethod.Post));
         Assert.Equal(shortFeedGap ? 1 : 0, test.Handler.Requests.Count(r => r.Method == HttpMethod.Get));
         var receipts = engine.Get<WriteReceipts>();
@@ -389,6 +392,9 @@ public sealed class RerouteTests(ITestOutputHelper output)
             Assert.Equal(before, await File.ReadAllTextAsync(file.FullName));
             Assert.True(test.Route.View(test.Engine.Pilot.Now)!.AutoRerouteStopped);
             Assert.Equal(routeId, test.View()?.Change?.StopRouteId);
+            var retry = Assert.IsType<RouteFeature.RouteControl>(test.Route.PhoneRouteControl(test.Engine.Pilot.Now));
+            Assert.Equal(routeId, retry.StopRouteId);
+            Assert.False(retry.Stopped);
             Assert.DoesNotContain(test.Engine.Get<WriteReceipts>().For(PilotId, "route_watch"), r => r.Outcome == "Auto reroute stopped");
 
             blocked.Delete();
@@ -396,6 +402,9 @@ public sealed class RerouteTests(ITestOutputHelper output)
             await test.Stop(routeId);
             using var saved = JsonDocument.Parse(await File.ReadAllTextAsync(file.FullName));
             Assert.True(saved.RootElement.GetProperty("Stopped").GetBoolean());
+            var stopped = Assert.IsType<RouteFeature.RouteControl>(test.Route.PhoneRouteControl(test.Engine.Pilot.Now));
+            Assert.Null(stopped.StopRouteId);
+            Assert.True(stopped.Stopped);
             Assert.Single(test.Engine.Get<WriteReceipts>().For(PilotId, "route_watch"), r => r.Outcome == "Auto reroute stopped");
             Assert.Equal(3, test.Writes().Length);
         }
@@ -596,6 +605,47 @@ public sealed class RerouteTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task PhoneStopSurvivesSamePilotCombatAndThenShowsTheStoppedWatch()
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+        test.Accept(2);
+        await test.Check();
+
+        var board = test.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        await test.CampAt(Start, CommittedGate);
+        await test.Check();
+        var warning = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal("Not rerouted", warning.Cue?.Title);
+        Assert.Equal(test.View()?.Change?.StopRouteId, warning.RouteControl?.StopRouteId);
+
+        var now = board.UtcNow;
+        var log = Path.Combine(test.Engine.GameLogs, $"{now:yyyyMMdd_HHmmss}_{PilotId}.txt");
+        await File.WriteAllTextAsync(log, "Listener: Test Pilot\r\n");
+        await test.Engine.GameLog.StepAsync(true, default);
+        await File.AppendAllLinesAsync(log,
+            [$"[ {now:yyyy.MM.dd HH:mm:ss} ] (combat) Warp scramble attempt from Demo Hostile[TEST](Demo Ship) to you!"]);
+        await test.Engine.GameLog.StepAsync(true, default);
+
+        var live = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal("Scrambled", live.Cue?.Title);
+        var stop = Assert.IsType<RouteFeature.RouteControl>(live.RouteControl);
+        Assert.Equal(PilotId, stop.PilotId);
+        Assert.Equal(1, stop.ExtraJumps);
+        await test.Stop(stop.StopRouteId!.Value);
+        var stopped = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal("Scrambled", stopped.Cue?.Title);
+        Assert.True(stopped.RouteControl?.Stopped);
+        Assert.Null(stopped.RouteControl?.StopRouteId);
+        Assert.Equal(live.Route?.Destination, stopped.Route?.Destination);
+        Assert.Equal("watching", stopped.Route?.State);
+        Assert.Equal([Station, Bypass, Station], test.Writes());
+    }
+
+    [Fact]
     public void PlannerKeepsNextHopAndStationAndPricesTheDetour()
     {
         var map = Map();
@@ -611,6 +661,25 @@ public sealed class RerouteTests(ITestOutputHelper output)
             new Dictionary<(long, long), int> { [(Next, Camp)] = 3, [(Bypass, Rejoin)] = 3 }, 2));
         Assert.Null(RouteService.Divert(map, path, [new(Station, End, "Station")],
             new Dictionary<(long, long), int> { [(Start, Next)] = 3 }, 1));
+    }
+
+    [Fact]
+    public async Task SettingTheSelectedDetourPinsAndWatchesItsExactCrossings()
+    {
+        var map = Map();
+        using var test = new Flight(map: map);
+        var target = new RouteService.Destination(Station, End, "Demo Station");
+        var detour = Assert.IsType<RouteService.Diversion>(RouteService.Divert(map, [Start, Next, Camp, End], [target],
+            new Dictionary<(long, long), int> { [(Camp, Next)] = 3 }, 2));
+        test.Accept(2);
+
+        await RouteService.SetAndWatchAsync(test.Engine.Get<CharacterDataService>(), test.Engine.Get<IBoardComputerView>(),
+            PilotId, target, default, path: detour.Path);
+
+        Assert.Equal([Bypass, Station], test.Writes());
+        var watch = Assert.IsType<RouteWatch.State>(test.Route.Watch.Current);
+        Assert.True(watch.Pinned);
+        Assert.Equal([Start, Next, Bypass, Rejoin, End], watch.Systems);
     }
 
     [Fact]
@@ -1166,6 +1235,12 @@ public sealed class RerouteTests(ITestOutputHelper output)
         Assert.Equal([true, true, false, true], test.Clears());
         Assert.Equal("Reroute failed", test.View()?.Change?.Title);
         Assert.Equal([Start, Next, Camp, End], test.Route.Watch.Current!.Systems);
+        var board = test.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        var phone = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal("Waypoints restored", phone.Cue?.Title);
+        Assert.Equal(test.View()?.Change?.Place, phone.Cue?.Place);
+        Assert.Equal("watching", phone.Route?.State);
         await test.Check();
         Assert.Equal(4, test.Writes().Length);
     }
@@ -1221,6 +1296,12 @@ public sealed class RerouteTests(ITestOutputHelper output)
         await test.Check();
         Assert.Equal("Waypoints unconfirmed", test.View()?.Change?.Detail);
         Assert.Null(test.Route.Watch.Current);
+        var board = test.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        var phone = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal("Waypoints unconfirmed", phone.Cue?.Title);
+        Assert.Equal(test.View()?.Change?.Place, phone.Cue?.Place);
+        Assert.Equal("Waypoints unconfirmed", phone.Route?.Issue);
 
         test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
         await test.Check();
@@ -1338,6 +1419,7 @@ public sealed class RerouteTests(ITestOutputHelper output)
             Assert.Equal(expectedWaypoints, persisted.RootElement.GetProperty("Waypoints").EnumerateArray()
                 .Select(point => point.GetProperty("Id").GetInt64()));
             Assert.Equal("End station", persisted.RootElement.GetProperty("Waypoints")[expectedWaypoints.Length - 1].GetProperty("Name").GetString());
+            Assert.Null(after.Route.PhoneRouteControl(after.Engine.Pilot.Now)?.StopRouteId);
             if (stopped)
                 Assert.Equal("13 / 12 gate", after.View()?.Warning?.Place);
             else

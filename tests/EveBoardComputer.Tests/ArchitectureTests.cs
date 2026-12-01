@@ -23,14 +23,16 @@ public sealed class ArchitectureTests
     /// </summary>
     private static readonly Dictionary<string, string> Allowed = new();
 
-    [Fact]
-    public void Engine_DoesNotReferenceTools()
+    [Theory]
+    [InlineData(Engine)]
+    [InlineData("EveBoardComputer.Services")]
+    public void LowerLayers_DoNotReferenceTools(string layer)
     {
-        var offending = References(typeof(BoardComputer).Assembly, Engine, Tools)
+        var offending = References(typeof(BoardComputer).Assembly, layer, Tools)
             .Where(r => !Allowed.ContainsKey(r.From))
             .Select(r => $"{r.From} -> {r.To}")
             .Distinct().Order().ToList();
-        Assert.True(offending.Count == 0, "The engine references tool types:\n" + string.Join("\n", offending));
+        Assert.True(offending.Count == 0, $"{layer} references tool types:\n" + string.Join("\n", offending));
     }
 
     [Fact]

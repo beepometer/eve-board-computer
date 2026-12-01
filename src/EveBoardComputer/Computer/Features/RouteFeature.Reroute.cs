@@ -480,8 +480,9 @@ public sealed partial class RouteFeature
             if (!_owner._settings.Current.AutoReroute || !_owner._settings.Current.Enabled || !_owner._settings.Current.Killfeed) return AutoOff;
             if (_autoStopped) return Stopped;
             if (IsWatchOnly(route)) return WatchOnly;
-            if (!fix.HasOnlineEvidence(now) || !fix.HasPositionEvidence(now)) return PositionUnknown;
+            if (!fix.HasOnlineEvidence(now)) return PositionUnknown;
             if (!fix.Online) return PilotOffline;
+            if (!fix.HasPositionEvidence(now)) return PositionUnknown;
             if (crossing == 1 && !fix.ConfirmedDocked(now)) return NextGate;
             if (_owner._characters is null || fix.Who?.Scopes.Contains(CharacterDataService.WaypointScope) != true
                 || _managedRouteId is null || !OwnsWaypoints(fix) || !route.Pinned || !QueueMatches(route, _waypoints)

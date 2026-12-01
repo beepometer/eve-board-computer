@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace EveBoardComputer.Tools;
+namespace EveBoardComputer.Services;
 
 /// <summary>
 /// One place for how numbers read in tool output and speech: ISK amounts, durations, Roman

@@ -163,7 +163,7 @@ public sealed class HaulPlannerTests
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
         var quoteIds = new HaulQuoteIds(new ComputerOptions { DataPath = data.Folder });
 
-        var text = await WorldTools.HaulPlanner(data.Service, market, me, replay, quoteIds, from: "amarr", to: "jita",
+        var text = await WorldTools.HaulPlanner(data.Service, market, me, new FuzzworkClient(replay), quoteIds, from: "amarr", to: "jita",
             cargo: cargo, budget: budget, minMargin: minMargin, minProfit: minProfit, top: top);
         return JsonDocument.Parse(text);
     }

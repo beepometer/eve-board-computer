@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,13 +15,20 @@ public static class WebUiAccess
 {
     private static readonly TimeSpan PinLifetime = TimeSpan.FromMinutes(15);
     private const int MaxWrongAttempts = 5;
+    private const int MaxPeers = 1024;
+    internal static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(180);
+    internal static readonly TimeSpan IdleLifetime = TimeSpan.FromDays(30);
 
     public sealed record Session(string Hash, string Device, DateTime Created, DateTime LastSeen);
-    private sealed record PairingPin(string Value, TimeProvider Clock, long IssuedAt, int WrongAttempts);
+    private sealed record PairingPin(string Value, string QrSecret, TimeProvider Clock, long IssuedAt)
+    {
+        internal Dictionary<IPAddress, int> Attempts { get; } = [];
+    }
 
     private static readonly object Gate = new();
     private static PairingPin? _pin;
     private static List<Session>? _sessions;
+    private static string? _loadedPath;
     private static readonly Dictionary<string, CancellationTokenSource> StreamRevocations = new();
 
     public static string SessionsPath => Path.Combine(DataPaths.Root, "webui-sessions.json");
@@ -34,7 +42,7 @@ public static class WebUiAccess
             string value;
             do { value = RandomNumberGenerator.GetInt32(10_000).ToString("D4", CultureInfo.InvariantCulture); }
             while (value == _pin?.Value);
-            _pin = new PairingPin(value, clock, clock.GetTimestamp(), 0);
+            _pin = new PairingPin(value, NewSecret(), clock, clock.GetTimestamp());
             return value;
         }
     }
@@ -55,10 +63,18 @@ public static class WebUiAccess
             if (_pin is { } current && SameSecret(pin, current.Value)) _pin = null;
     }
 
+    internal static string? QrSecret(string pin)
+    {
+        lock (Gate) return IsCurrentPin(pin) ? _pin?.QrSecret : null;
+    }
+
     private static string Hash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
 
-    /// <summary>A PIN is consumed by a successful pairing, five wrong guesses, or expiry.</summary>
-    public static string? Pair(string pin, string device)
+    private static string NewSecret() =>
+        Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+
+    /// <summary>Manual attempts are limited per peer, and either credential can pair one device.</summary>
+    internal static string? Pair(string credential, string device, IPAddress? peer = null, TimeProvider? time = null)
     {
         lock (Gate)
         {
@@ -68,59 +84,96 @@ public static class WebUiAccess
                 _pin = null;
                 return null;
             }
-            if (pin.Length != 4 || !SameSecret(pin, current.Value))
+            if (credential.Length != 43 || !SameSecret(credential, current.QrSecret))
             {
-                var attempts = current.WrongAttempts + 1;
-                _pin = attempts >= MaxWrongAttempts ? null : current with { WrongAttempts = attempts };
-                return null;
+                if (credential.Length != 4 || !credential.All(char.IsAsciiDigit)) return null;
+                peer ??= IPAddress.Loopback;
+                if (peer.IsIPv4MappedToIPv6) peer = peer.MapToIPv4();
+                if (!current.Attempts.TryGetValue(peer, out var attempts) && current.Attempts.Count >= MaxPeers
+                    || attempts >= MaxWrongAttempts)
+                    return null;
+                if (!SameSecret(credential, current.Value))
+                {
+                    current.Attempts[peer] = attempts + 1;
+                    return null;
+                }
             }
-            var secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-            var session = new Session(Hash(secret), device.Length > 80 ? device[..80] : device, DateTime.UtcNow, DateTime.UtcNow);
-            Save([.. Load(), session]);
+
+            var secret = NewSecret();
+            var now = (time ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+            var session = new Session(Hash(secret), device.Length > 80 ? device[..80] : device, now, now);
+            Save([.. LiveSessions(now), session]);
             _pin = null;
             return secret;
         }
     }
 
-    /// <summary>Is this a live session? (Constant-time over hashes.)</summary>
-    public static bool Valid(string? secret)
+    public static bool Valid(string? secret) => Valid(secret, TimeProvider.System);
+
+    internal static bool Valid(string? secret, TimeProvider time)
     {
-        lock (Gate) return FindSession(secret, touch: true) is not null;
+        lock (Gate) return FindSession(secret, time.GetUtcNow().UtcDateTime, touch: true) is not null;
     }
 
-    // Validation and registration share a lock with revocation so a request racing sign-out
-    // either receives a cancellable token or is rejected.
-    internal static CancellationToken? StreamLifetime(string? secret)
+    // Validation and registration share a lock with revocation.
+    internal static (CancellationToken Revoked, DateTime ExpiresAt, TimeSpan IdleRemaining)? StreamLifetime(string? secret, TimeProvider time)
     {
         lock (Gate)
         {
-            if (FindSession(secret, touch: false) is not { } session) return null;
+            var now = time.GetUtcNow().UtcDateTime;
+            if (FindSession(secret, now, touch: false) is not { } session) return null;
             if (!StreamRevocations.TryGetValue(session.Hash, out var revocation))
                 StreamRevocations[session.Hash] = revocation = new CancellationTokenSource();
-            return revocation.Token;
+            return (revocation.Token, session.Created + SessionLifetime, session.LastSeen + IdleLifetime - now);
         }
     }
 
-    private static Session? FindSession(string? secret, bool touch)
+    private static Session? FindSession(string? secret, DateTime now, bool touch)
     {
         if (string.IsNullOrEmpty(secret) || secret.Length > 100) return null;
         var hash = Hash(secret);
-        var list = Load();
+        var list = LiveSessions(now);
         var i = list.FindIndex(s => SameSecret(s.Hash, hash));
         if (i < 0) return null;
         var session = list[i];
-        if (touch && DateTime.UtcNow - session.LastSeen > TimeSpan.FromHours(1))
+        if (touch && now - session.LastSeen >= TimeSpan.FromMinutes(1))
         {
             var updated = list.ToList();
-            updated[i] = session = session with { LastSeen = DateTime.UtcNow };
+            updated[i] = session = session with { LastSeen = now };
             Save(updated);
         }
         return session;
     }
 
+    private static List<Session> LiveSessions(DateTime now)
+    {
+        var all = Load();
+        bool Expired(Session s) => now - s.Created >= SessionLifetime || now - s.LastSeen >= IdleLifetime;
+        if (!all.Exists(Expired)) return all;
+        var live = all.Where(s => !Expired(s)).ToList();
+        Save(live);
+        foreach (var expired in all.Except(live))
+            if (StreamRevocations.Remove(expired.Hash, out var stream)) _ = stream.CancelAsync();
+        return live;
+    }
+
     public static List<Session> Sessions()
     {
-        lock (Gate) return Load().ToList();
+        lock (Gate)
+        {
+            var now = DateTime.UtcNow;
+            return Load().Where(s => now - s.Created < SessionLifetime && now - s.LastSeen < IdleLifetime).ToList();
+        }
+    }
+
+    internal static void RefreshSessions()
+    {
+        lock (Gate)
+        {
+            // The tray may have shown the roster before taking over from another engine.
+            _sessions = null;
+            LiveSessions(DateTime.UtcNow);
+        }
     }
 
     public static void SignOut(string hash)
@@ -139,6 +192,7 @@ public static class WebUiAccess
         List<CancellationTokenSource> revocations;
         lock (Gate)
         {
+            _pin = null;
             Save([]);
             revocations = StreamRevocations.Values.ToList();
             StreamRevocations.Clear();
@@ -148,10 +202,11 @@ public static class WebUiAccess
 
     private static List<Session> Load()
     {
-        if (_sessions is not null) return _sessions;
+        if (_sessions is not null && _loadedPath == SessionsPath) return _sessions;
+        _loadedPath = SessionsPath;
         try
         {
-            _sessions = File.Exists(SessionsPath) ? JsonSerializer.Deserialize<List<Session>>(File.ReadAllText(SessionsPath)) ?? [] : [];
+            _sessions = File.Exists(_loadedPath) ? JsonSerializer.Deserialize<List<Session>>(File.ReadAllText(_loadedPath)) ?? [] : [];
         }
         catch (Exception ex) when (ex is IOException or JsonException)
         {
@@ -163,10 +218,11 @@ public static class WebUiAccess
     private static void Save(List<Session> list)
     {
         Directory.CreateDirectory(DataPaths.Root);
-        // Write-then-rename: a crash mid-write must not sign every device out
-        var tmp = $"{SessionsPath}.{Environment.ProcessId}.tmp";
+        var path = SessionsPath;
+        var tmp = $"{path}.{Environment.ProcessId}.tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(list));
-        File.Move(tmp, SessionsPath, overwrite: true);
+        File.Move(tmp, path, overwrite: true);
+        _loadedPath = path;
         _sessions = list;
     }
 

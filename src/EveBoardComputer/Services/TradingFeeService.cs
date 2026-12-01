@@ -1,6 +1,5 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Sde;
-using EveBoardComputer.Tools;
 using static EveBoardComputer.Services.CharacterDataService;
 
 namespace EveBoardComputer.Services;
@@ -21,7 +20,7 @@ public sealed class TradingFeeService(CharacterDataService me)
     {
         private readonly Dictionary<long, TradingFees?> _stations = [];
         private SdeLite? _sde;
-        private List<StrategyTools.Standing>? _standings;
+        private List<Standing>? _standings;
         private bool _loadedNpcInputs;
 
         public decimal SalesTax => SalesTaxRate(Level(skills, Accounting));
@@ -35,7 +34,7 @@ public sealed class TradingFeeService(CharacterDataService me)
             if (!_loadedNpcInputs)
             {
                 _sde = await TryReadAsync(() => me.Universe.LiteAsync(ct), ct);
-                var page = await TryReadAsync(() => me.GetPageAsync<List<StrategyTools.Standing>>(who, "standings", ct), ct);
+                var page = await TryReadAsync(() => me.GetPageAsync<List<Standing>>(who, "standings", ct), ct);
                 _standings = page is not null && IsFresh(page) ? page.Data : null;
                 _loadedNpcInputs = true;
             }

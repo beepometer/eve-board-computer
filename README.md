@@ -73,7 +73,7 @@ The three sampled fits have 26–30k EHP against the Confessor’s damage mix. O
 
 - See incoming player fire and warp tackle from your combat log alongside upcoming gates.
 - Check route progress, camp evidence and reroute decisions.
-- Pair over LAN or Tailscale under **Settings → Phone → Pair phone**. Scan the QR code and enter the four-digit PIN.
+- Choose **LAN** or **Tailscale** under **Settings → Phone**, then select **Pair phone**. Scan the QR code or open the address and enter the four-digit PIN.
 
 <img src="docs/images/phone-tackle.png" width="400" alt="Paired phone showing a logged scram attempt, the hostile ship and the watched route">
 

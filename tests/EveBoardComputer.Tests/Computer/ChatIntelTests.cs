@@ -54,6 +54,30 @@ public sealed class ChatIntelTests
         Assert.Equal(2, replay.Alerts.All.Count);
     }
 
+    [Fact]
+    public async Task AssistantAlertReadsReturnChatFactsWithoutTheObservedText()
+    {
+        using var replay = new ReplayEngine(Now, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        const string raw = "Tama +5 on gate. Demo chat text";
+        replay.Chat.HandleIntel("Demo Intel", $"[ 2026.11.29 19:00:00 ] Demo Pilot > {raw}");
+        Assert.Contains(raw, Assert.Single(replay.Alerts.All).Text);
+        var computer = replay.Get<IBoardComputerView>();
+
+        var tool = await EveBoardComputer.Tools.ComputerTools.Computer(computer, "alerts");
+        var resource = await EveBoardComputer.Tools.LiveResources.RecentAlerts(computer, default);
+        foreach (var result in new[] { tool, resource })
+        {
+            Assert.DoesNotContain(raw, result);
+            Assert.DoesNotContain("Demo Pilot", result);
+            Assert.DoesNotContain("Demo Intel", result);
+            Assert.Contains("chat_log", result);
+            Assert.Contains("intel.report", result);
+            Assert.Contains("Tama", result);
+            Assert.Contains("observed", result);
+        }
+    }
+
     private sealed class SwitchingPilot(PilotFix first, PilotFix second) : IPilotContext
     {
         private int _reads;

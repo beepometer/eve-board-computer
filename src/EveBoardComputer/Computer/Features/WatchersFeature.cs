@@ -25,9 +25,11 @@ public sealed partial class WatchersFeature : IBoardFeature
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
     private readonly SemaphoreSlim _wake = new(0);
+    private readonly SemaphoreSlim _deadlineWake = new(0);
     private DateTime _changelogChecked;
 
-    internal sealed record Deadline(string Kind, DateTime? At = null, int? Count = null, string? Subject = null);
+    internal sealed record Deadline(string Kind, DateTime? At = null, int? Count = null, string? Subject = null,
+        long? PlanetId = null);
     internal sealed record DeadlineCheck(string Source, [property: JsonIgnore] DateTime Attempted, DateTime? LastSuccess, string State,
         IReadOnlyList<Deadline> Items);
     internal sealed record PilotDeadlines(long PilotId, string Pilot, IReadOnlyList<DeadlineCheck> Checks);
@@ -59,11 +61,19 @@ public sealed partial class WatchersFeature : IBoardFeature
         var check = _deadlines.GetValueOrDefault((who.GrantId, source));
         if (check is null) return new(source, default, null, "pending", []);
         var state = check.State;
-        if (state is "ready" or "partial" && now - check.Attempted > Interval(source) + Cadence.WatchRound(false))
+        if (state is "ready" or "partial" && now - check.Attempted > Interval(source, who) + Cadence.WatchRound(false))
             state = "stale";
-        var items = state == "stale" ? [] : check.Items.Select(item => AtTime(item, now)).OfType<Deadline>().ToList();
+        var items = state == "stale" && source != "PI" ? []
+            : check.Items.Select(item => AtTime(item, now)).OfType<Deadline>().ToList();
         if (source == "Industry" && items.Any(x => x.Kind == "job_ready"))
             items.RemoveAll(x => x.Kind == "jobs_ready");
+        if (source == "PI")
+        {
+            var idle = items.Where(item => item.Kind == "extractor_idle").GroupBy(item => item.PlanetId)
+                .Select(planet => planet.MinBy(item => item.At)! with { Count = planet.Count() }).ToArray();
+            items.RemoveAll(item => item.Kind == "extractor_idle");
+            items.AddRange(idle);
+        }
         return check with { State = state, Items = items };
     }
 
@@ -75,6 +85,7 @@ public sealed partial class WatchersFeature : IBoardFeature
             "job_due" => item with { Kind = "job_ready", At = null },
             "contract_due" => item with { Kind = "courier_overdue" },
             "courier_overdue" => item,
+            "extractor" => item with { Kind = "extractor_idle" },
             "war_starts" => item with { Kind = "war_active", At = null },
             _ => null
         };
@@ -82,6 +93,8 @@ public sealed partial class WatchersFeature : IBoardFeature
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
     private bool InGame => _pilot.Now.Online || _client.Running(Now);
+    private TimeSpan DeadlineRound(StoredCharacter who) => Cadence.WatchRound(InGame
+        || _pilot is PilotTracker tracker && tracker.FixFor(who.CharacterId).Online);
 
     public WatchersFeature(CharacterDataService me, HistoryStore history, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
         PositionFeature position, GameLogFeature gamelog, EveClientProbe client, ComputerOptions options, ILogger<WatchersFeature> logger,
@@ -99,7 +112,11 @@ public sealed partial class WatchersFeature : IBoardFeature
         _client = client;
         _options = options;
         _logger = logger;
-        position.CameOnline += () => _wake.Release();
+        position.CameOnline += () =>
+        {
+            _wake.Release();
+            _deadlineWake.Release();
+        };
     }
 
     public string Name => "watchers";
@@ -107,27 +124,48 @@ public sealed partial class WatchersFeature : IBoardFeature
     public async Task RunAsync(CancellationToken stop)
     {
         await Task.Delay(TimeSpan.FromSeconds(20), _time, stop);
-        await Task.WhenAll(PollDeadlinesAsync(stop), PollTradingAsync(stop), MaintainPilotsAsync(stop));
+        await Task.WhenAll(RunWorkerAsync("Deadline", PollDeadlinesAsync, stop),
+            RunWorkerAsync("Order", PollTradingAsync, stop), RunWorkerAsync("Pilot maintenance", MaintainPilotsAsync, stop));
+    }
+
+    private async Task RunWorkerAsync(string name, Func<CancellationToken, Task> poll, CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            try
+            {
+                await poll(stop);
+                return;
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "{Worker} checks failed", name);
+                await Task.Delay(Cadence.PilotPollSpacing, _time, stop);
+            }
+        }
     }
 
     private async Task PollDeadlinesAsync(CancellationToken stop)
     {
-        var due = new Dictionary<Guid, DateTime>();
+        var attempted = new Dictionary<Guid, DateTime>();
         while (!stop.IsCancellationRequested)
         {
             var roster = _me.Characters;
             var grants = roster.Select(c => c.GrantId).ToHashSet();
             foreach (var key in _deadlines.Keys.Where(k => !grants.Contains(k.Grant))) _deadlines.TryRemove(key, out _);
-            foreach (var key in due.Keys.Where(k => !grants.Contains(k)).ToArray()) due.Remove(key);
+            foreach (var key in attempted.Keys.Where(k => !grants.Contains(k)).ToArray()) attempted.Remove(key);
             foreach (var key in _seenNotifications.Keys.Where(k => !grants.Contains(k)).ToArray()) _seenNotifications.Remove(key);
             if (_settings.Current is { Enabled: true, Watchers: true } &&
-                roster.MinBy(c => due.GetValueOrDefault(c.GrantId)) is { } who && due.GetValueOrDefault(who.GrantId) <= Now)
+                roster.MinBy(Due) is { } who && Due(who) <= Now)
             {
-                due[who.GrantId] = Now + Cadence.WatchRound(InGame);
+                attempted[who.GrantId] = Now;
                 await CheckDeadlinesAsync(who, stop);
             }
-            await Task.Delay(Cadence.PilotPollSpacing, _time, stop);
+            await Cadence.WaitOrWake(_deadlineWake, Cadence.PilotPollSpacing, stop, _time);
         }
+
+        DateTime Due(StoredCharacter who) => attempted.GetValueOrDefault(who.GrantId) + DeadlineRound(who);
     }
 
     private async Task MaintainPilotsAsync(CancellationToken stop)
@@ -207,19 +245,19 @@ public sealed partial class WatchersFeature : IBoardFeature
         }
     }
 
-    private TimeSpan Interval(string source) => source switch
+    private TimeSpan Interval(string source, StoredCharacter who) => source switch
     {
         "PI" => Cadence.PlanetsEvery,
         "Contracts" => Cadence.ContractsEvery,
         "War notices" => Cadence.NotificationsEvery,
-        _ => Cadence.WatchRound(InGame)
+        _ => DeadlineRound(who)
     };
 
     internal async Task CheckDeadlinesAsync(StoredCharacter who, CancellationToken stop)
     {
         await Check("Skills", () => SkillsAsync(who, stop));
         await Check("Industry", () => IndustryAsync(who, stop));
-        await Check("PI", () => PlanetsAsync(who, stop));
+        await Check("PI", () => PlanetsAsync(who, _deadlines.GetValueOrDefault((who.GrantId, "PI"))?.Items ?? [], stop));
         await Check("Contracts", () => ContractsAsync(who, stop));
         await Check("War notices", () => WarsAsync(who, stop));
 
@@ -233,7 +271,7 @@ public sealed partial class WatchersFeature : IBoardFeature
             }
             var previous = _deadlines.GetValueOrDefault(key);
             var now = Now;
-            if (previous is not null && !Cadence.JobDue(previous.Attempted, now, Interval(source))) return;
+            if (previous is not null && !Cadence.JobDue(previous.Attempted, now, Interval(source, who))) return;
             try
             {
                 if (await read() is { } result)
@@ -247,8 +285,9 @@ public sealed partial class WatchersFeature : IBoardFeature
             {
                 _logger.LogDebug(ex, "{Source} check for {Pilot} failed", source, who.CharacterId);
             }
+            var retained = source == "PI" ? previous?.Items ?? [] : [];
             _deadlines[key] = new(source, now, previous?.LastSuccess,
-                previous?.LastSuccess is null ? "unavailable" : "stale", []);
+                previous?.LastSuccess is null && retained.Count == 0 ? "unavailable" : "stale", retained);
         }
     }
 
@@ -290,7 +329,8 @@ public sealed partial class WatchersFeature : IBoardFeature
         return (items, true);
     }
 
-    private async Task<(IReadOnlyList<Deadline>, bool)?> PlanetsAsync(StoredCharacter who, CancellationToken stop)
+    private async Task<(IReadOnlyList<Deadline>, bool)?> PlanetsAsync(StoredCharacter who, IReadOnlyList<Deadline> previous,
+        CancellationToken stop)
     {
         var planets = await _me.GetAsync<List<PlanetRow>>(who, "planets", stop);
         if (planets is null) return null;
@@ -305,19 +345,41 @@ public sealed partial class WatchersFeature : IBoardFeature
                 _logger.LogDebug(ex, "PI check for {Pilot}/{Planet} failed", who.CharacterId, planet.PlanetId);
                 detail = null;
             }
-            if (detail is null) { complete = false; continue; }
-            var place = _pilot.Now.Sde?.Systems.GetValueOrDefault(planet.SolarSystemId)?.Name;
-            foreach (var pin in detail.Pins.DistinctBy(p => p.PinId))
-                if (pin.ExpiryTime is { } end && end > Now && end < Now.AddHours(2))
-                {
-                    var now = Now;
-                    items.Add(new("extractor", end, Subject: place));
-                    _alerts.Raise(1, "planets", $"{who.Name} · Extractor expires", facts: new AlertFacts("planets.extractor",
-                        Subject: place, Payload: new { planet_id = planet.PlanetId, pin_id = pin.PinId, expires = end }, CharacterId: who.CharacterId),
-                        delivery: DeadlineDelivery(who, $"extractor:{planet.PlanetId}:{pin.PinId}", "Extractor expires", end, now, place));
-                }
+            if (detail is null)
+            {
+                complete = false;
+                items.AddRange(previous.Where(item => item.PlanetId == planet.PlanetId));
+                continue;
+            }
+            var now = Now;
+            var pins = detail.Pins.Where(pin => pin.ExpiryTime is { } end && end < now.AddHours(2)).DistinctBy(pin => pin.PinId).ToArray();
+            if (pins.Length == 0) continue;
+            var place = await PlanetNameAsync(planet, stop);
+            foreach (var pin in pins)
+            {
+                var end = pin.ExpiryTime!.Value;
+                items.Add(new("extractor", end, Subject: place, PlanetId: planet.PlanetId));
+                if (end <= now) continue;
+                _alerts.Raise(1, "planets", $"{who.Name} · Extractor expires", facts: new AlertFacts("planets.extractor",
+                    Subject: place, Payload: new { planet_id = planet.PlanetId, pin_id = pin.PinId, expires = end }, CharacterId: who.CharacterId),
+                    delivery: DeadlineDelivery(who, $"extractor:{planet.PlanetId}:{pin.PinId}", "Extractor expires", end, now, place));
+            }
         }
         return (items, complete);
+    }
+
+    private async Task<string> PlanetNameAsync(PlanetRow planet, CancellationToken stop)
+    {
+        try
+        {
+            if (await _me.Universe.GetPlanetAsync(planet.PlanetId, stop) is { } found) return found.Name;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Planet {Planet} name unavailable", planet.PlanetId);
+        }
+        var system = _pilot.Now.Sde?.Systems.GetValueOrDefault(planet.SolarSystemId)?.Name;
+        return system is null ? $"Planet #{planet.PlanetId}" : $"{system} · Planet #{planet.PlanetId}";
     }
 
     private async Task<(IReadOnlyList<Deadline>, bool)?> ContractsAsync(StoredCharacter who, CancellationToken stop)

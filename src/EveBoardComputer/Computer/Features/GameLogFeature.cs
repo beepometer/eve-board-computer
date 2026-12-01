@@ -174,6 +174,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                 if (StringComparer.OrdinalIgnoreCase.Compare(previous, file.File.Name) > 0) continue;
                 live.Fight.ObserveLogCoverage(now, gap: true);
                 SealFight(live, null);
+                live.InvalidateProfile(now);
                 HandleSessionEvents(characterId, session.Close(), stop);
                 lock (_sessions) _sessions[characterId] = session = new PilotSession();
             }
@@ -187,10 +188,15 @@ public sealed partial class GameLogFeature : IBoardFeature
             {
                 var lineEvents = session.Feed(raw, listener);
                 events.AddRange(lineEvents);
+                if (live is not null && lineEvents.Any(e => e.Kind == "undocked") && session.Latest?.UndockedAt is { } undocked)
+                    live.InvalidateProfile(undocked);
                 if (live is not null && _settings.Current.CombatAlerts)
                     HandleCombat(live, fix, EveLogService.StripTags(raw), session.Latest, initialSystem, listener);
                 if (live is not null && lineEvents.FirstOrDefault(e => e.Kind is "jumped" or "docked") is { } boundary)
+                {
                     SealFight(live, boundary.DockedAt);
+                    if (boundary.DockedAt is { } docked) live.InvalidateProfile(docked);
+                }
             }
             if (events.Count > 0) HandleSessionEvents(characterId, events, stop);
         }
@@ -274,7 +280,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                     if (followed) _briefing.Undocked(characterId);
                     if (fix.Who is { } who)
                         _settings.TryStartEngineWork(ct => RefreshShipProfileAsync(ct, force: true, who,
-                            undockedAt: followed ? move.At : null), _logger);
+                            undockedAt: move.At), _logger);
                 }
                 break;
             case "docked" when (followed || fix.Who is not null) && e.DockedAt is { } dockedAt:

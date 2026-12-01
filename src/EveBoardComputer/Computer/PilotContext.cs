@@ -21,8 +21,10 @@ public sealed record PilotFix(StoredCharacter? Who, long SystemId, bool Online, 
     internal long PositionRevision { get; init; }
 
     internal bool HasOnlineEvidence(DateTime now) => OnlineUntil > now;
-    internal bool HasPositionEvidence(DateTime now) => SystemId != 0 && PositionAt is { } at
-        && at <= now && now - at <= TimeSpan.FromSeconds(30);
+    internal bool HasPositionEvidence(DateTime now, int maxAgeSeconds = 30) => SystemId > 0 && PositionAt is { } at
+        && at <= now && now - at <= TimeSpan.FromSeconds(maxAgeSeconds);
+
+    internal bool HasCurrentPosition(DateTime now) => Online && HasOnlineEvidence(now) && HasPositionEvidence(now, maxAgeSeconds: 45);
 
     internal bool ConfirmedDocked(DateTime now) => Online && HasOnlineEvidence(now) && HasPositionEvidence(now) && Docked == true
         && PhaseAt is { } at && now - at <= TimeSpan.FromSeconds(45);
@@ -105,9 +107,10 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
         else if (_fixes.ContainsKey(id.Value)) _fixes[id.Value] = fix;
     }
 
-    public int? JumpsTo(long systemId)
+    public int? JumpsTo(long systemId) => JumpsTo(Now, systemId);
+
+    internal int? JumpsTo(PilotFix fix, long systemId)
     {
-        var fix = Now;
         if (fix.Sde is not { } sde || fix.SystemId == 0) return null;
         var wide = _wide;
         var exit = fix.ZarzakhLock?.ExitSystem;
@@ -172,7 +175,7 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
     internal void SetOnline(bool online, DateTime? until, long? characterId, Guid? grant)
         => Change(characterId, grant, f => f.Online == online ? f with { OnlineUntil = until }
             : f with { Online = online, OnlineUntil = until, Docked = null, PhaseAt = null,
-                DockedLocationId = null, PositionRevision = f.PositionRevision + 1 });
+                DockedLocationId = null, PositionAt = null, PositionRevision = f.PositionRevision + 1 });
 
     /// <summary>The pilot is in this system now: the systems within <paramref name="radius"/> jumps are worked out again.</summary>
     public void MoveTo(long systemId, int radius, DateTime? at = null, long? fromLog = null)
@@ -197,12 +200,13 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
             }
             var now = _time.GetUtcNow().UtcDateTime;
             var position = docked ?? (old.SystemId == systemId ? old.Docked : null);
-            var phaseAt = docked is not null ? positionAt ?? now : old.SystemId == systemId ? old.PhaseAt : null;
+            var observedAt = positionAt ?? at ?? now;
+            var phaseAt = docked is not null ? observedAt : old.SystemId == systemId ? old.PhaseAt : null;
             var location = docked == true ? dockedLocation : position == true ? old.DockedLocationId : null;
             var from = fromLog ?? old.SystemId;
             var moved = old.SystemId != systemId || from != systemId || old.Docked != position || old.DockedLocationId != location;
             var updated = old with { ZarzakhLock = gate, Docked = position, PhaseAt = phaseAt,
-                DockedLocationId = location, PositionAt = positionAt ?? now, PositionRevision = old.PositionRevision + (moved ? 1 : 0) };
+                DockedLocationId = location, PositionAt = observedAt, PositionRevision = old.PositionRevision + (moved ? 1 : 0) };
             if (old.SystemId != systemId || old.Radius != radius || old.ZarzakhLock != gate)
                 updated = WithWatch(updated, systemId, radius);
             PutLocked(id, updated);

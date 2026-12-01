@@ -41,19 +41,26 @@ internal static class WebUiDemo
         new("web-docked", "docked"),
         new("web-position-unknown", "position-unknown"),
         new("web-flight"),
+        new("web-muted", "muted"),
         new("web-undock-no-charges", "undock-no-charges"),
         new("web-reroute", "reroute"),
+        new("web-reroute-tackle", "reroute-tackle"),
         new("web-camp", "camp"),
+        new("web-reported", "reported"),
         new("web-tackle", "tackle"),
+        new("web-tackle-gate-kill", "tackle-gate-kill"),
         new("web-alt-tackle", "alt-tackle"),
         new("web-alt-reroute", "alt-reroute"),
+        new("web-alt-watch", "alt-watch"),
         new("web-pointed", "pointed"),
         new("web-scrambled-fading", "scrambled-fading"),
         new("web-under-fire", "under-fire"),
         new("web-under-fire-critical", "under-fire-critical"),
         new("web-reroute-failed", "failed"),
+        new("web-reroute-restored", "restored"),
         new("web-reroute-stopped", "reroute-stopped"),
         new("web-event", "event"),
+        new("web-event-tackle", "event-tackle"),
         new("web-offline", "offline"),
         new("web-pair", "pair"),
     ];
@@ -82,7 +89,14 @@ internal static class WebUiDemo
         {
             var sample = demo["phone"]!.DeepClone();
             var states = demo["phone-states"]!.AsObject();
+            var reported = scenario == "reported";
+            var gateKill = scenario is "tackle" or "tackle-gate-kill";
             if (scenario == "reroute-stopped") scenario = "reroute";
+            if (scenario == "muted") sample["MutedUntil"] = "@900";
+            if (reported) scenario = "camp";
+            if (scenario == "tackle-gate-kill") scenario = "tackle";
+            if (scenario == "event-tackle") scenario = "reroute-tackle";
+            if (scenario == "reroute-tackle") Overlay(states["reroute"]!.AsObject());
             if (scenario is not null && states[scenario] is JsonObject changes)
                 Overlay(changes);
             else if (scenario is not null && demo["phone-combat-cues"]?[scenario] is JsonObject cue)
@@ -91,6 +105,8 @@ internal static class WebUiDemo
                 sample["Cue"] = cue.DeepClone();
             }
             if (stopped) Overlay(states["stopped"]!.AsObject());
+            if (reported) sample["Route"]!["Gates"]![1] = demo["phone-reported-gate"]!.DeepClone();
+            if (gateKill) sample["Route"]!["Gates"]![3] = demo["phone-kill-gate"]!.DeepClone();
             ResolveTimes(sample, sample["At"]!.GetValue<DateTime>());
             return Results.Json(sample.Deserialize<WebUiEndpoints.PhoneStatus>(WebUiEndpoints.Json), WebUiEndpoints.Json);
 
@@ -117,23 +133,29 @@ internal static class WebUiDemo
             _ => Results.Conflict()
         });
 
-        // Hold the load event until the status and optional Stop response have drawn.
+        // Hold the load event until the status and any sample interaction have drawn.
         app.MapGet("/", async (string? scenario) =>
         {
             await using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui/index.html")!;
             var html = await new StreamReader(stream).ReadToEndAsync();
-            if (scenario == "reroute-stopped")
+            var revealSelector = scenario switch
             {
-                html = html.Replace("</body>", """
+                "reroute-stopped" => ".stop",
+                "tackle-gate-kill" => ".strip .kill",
+                _ => null
+            };
+            if (revealSelector is not null)
+            {
+                html = html.Replace("</body>", $$"""
                     <script>
                     const reveal = new MutationObserver(() => {
-                      const control = document.querySelector(".stop");
+                      const control = document.querySelector("{{revealSelector}}");
                       if (control) {
                         reveal.disconnect();
                         control.click();
                       }
                     });
-                    reveal.observe(document.getElementById("board"), { childList: true, subtree: true });
+                    reveal.observe(document.querySelector("main"), { childList: true, subtree: true });
                     </script>
                     </body>
                     """, StringComparison.Ordinal);
@@ -148,7 +170,7 @@ internal static class WebUiDemo
         });
         app.MapGet("/demo-frame", (string? scenario) => Results.Content(
             "<!doctype html><html><body style=\"margin:0;background:#000\">" +
-            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}{(scenario == "event" ? $"#event={DemoEventId:N}" : "")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
+            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}{(scenario is "event" or "event-tackle" ? $"#event={DemoEventId:N}" : "")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
             "</body></html>", "text/html; charset=utf-8"));
         WebUiServer.MapPage(app);
     }

@@ -572,25 +572,12 @@ public static class AdvisorTools
             };
         });
 
-    // ---- SDE update ----
-
-    [McpServerTool(Name = "eve_sde_update"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Check CCP's static data export (SDE) for a newer build and download it if there is one (~100 MB), then rebuild the local cache. Run after big EVE patches.")]
-    public static Task<string> SdeUpdate(
-        SdeService sdeService,
-        Dogma.DogmaService dogma,
-        Setup.DataSetup setup,
-        [Description("Download even if the build number is unchanged")] bool force = false,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
+    [McpServerTool(Name = "eve_static_data_status"), ToolSafety(ToolSafety.ReadOnly),
+     Description("Read the installed CCP static data build and wormhole data readiness.")]
+    public static Task<string> StaticDataStatus(SdeService sde, Setup.DataSetup setup)
+        => ToolRunner.RunAsync<object>(() => Task.FromResult<object?>(new
         {
-            int? local = null;
-            try { local = (await sdeService.GetAsync(ct)).Build; } catch (ArgumentException) { /* none yet */ }
-            var latest = await setup.LatestSdeBuildAsync(ct);
-            if (!force && local == latest)
-                return new { status = "up to date", build = local };
-            await setup.UpdateAllAsync(ct);
-            dogma.Invalidate();
-            var fresh = await sdeService.GetAsync(ct);
-            return new { status = "updated", from_build = local, to_build = fresh.Build };
-        });
+            sde_build = sde.ReadInstalledBuild(),
+            wormholes_installed = setup.StaticsInstalled
+        }));
 }

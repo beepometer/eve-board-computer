@@ -74,7 +74,7 @@ public sealed class TradingOpportunitiesTests
         var sde = await data.Service.GetAsync();
         sde.PortionSizes[123] = 100;
         sde.TypeMaterials[123] = [new(34, 200)];
-        var result = EconomyTools.Refine(sde, 123, 289, 0.72);
+        var result = Reprocessing.Refine(sde, 123, 289, 0.72);
         Assert.Equal(89, result.Leftover);
         Assert.Equal((34L, 288L), Assert.Single(result.Outputs));
     }

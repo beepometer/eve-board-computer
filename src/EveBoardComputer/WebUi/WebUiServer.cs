@@ -20,8 +20,11 @@ public sealed class WebUiServer : BackgroundService
 {
     private readonly BoardComputer _computer;
     private readonly ILogger<WebUiServer> _logger;
-    private WebApplication? _app;
-    private (int Port, string Addresses)? _running;
+    private bool _enabled;
+    private readonly Dictionary<Uri, WebApplication> _apps = [];
+    private readonly Dictionary<Uri, (DateTimeOffset RetryAt, string Error)> _failed = [];
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+    internal Func<int, List<(string Url, string Kind)>> Discover { get; init; } = Addresses;
 
     public WebUiServer(BoardComputer computer, ILogger<WebUiServer> logger)
     {
@@ -47,8 +50,20 @@ public sealed class WebUiServer : BackgroundService
         return fresh;
     }
 
-    internal static string EventOrigin(int port) =>
-        Addresses(port).OrderByDescending(a => a.Kind == "Tailscale").FirstOrDefault().Url ?? $"http://127.0.0.1:{port}";
+    internal static string? EventOrigin(ComputerConfig config) => config.WebUi
+        ? Addresses(config.WebUiPort).FirstOrDefault(a => InScope(a.Kind, config.WebUiTailscale)).Url
+        : null;
+
+    internal static bool InScope(string kind, bool tailscale) => kind == (tailscale ? "Tailscale" : "local network");
+
+    internal static string? AddressKind(IPAddress address, bool tailscaleInterface)
+    {
+        var b = address.GetAddressBytes();
+        if (tailscaleInterface)
+            return b[0] == 100 && b[1] is >= 64 and < 128 ? "Tailscale" : null;
+        return b[0] == 192 && b[1] == 168 || b[0] == 10 || b[0] == 172 && b[1] is >= 16 and < 32
+            ? "local network" : null;
+    }
 
     private static List<(string Url, string Kind)> ScanAddresses(int port)
     {
@@ -56,15 +71,15 @@ public sealed class WebUiServer : BackgroundService
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback))
             foreach (var a in nic.GetIPProperties().UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork))
             {
-                var b = a.Address.GetAddressBytes();
-                var kind = b[0] == 100 && b[1] is >= 64 and < 128 ? "Tailscale"
-                    : b[0] == 192 && b[1] == 168 || b[0] == 10 || b[0] == 172 && b[1] is >= 16 and < 32 ? "local network" : null;
+                var kind = AddressKind(a.Address, nic.Name.Equals("Tailscale", StringComparison.OrdinalIgnoreCase)
+                    || nic.Description.Equals("Tailscale Tunnel", StringComparison.OrdinalIgnoreCase));
                 if (kind is not null) list.Add(($"http://{a.Address}:{port}", kind));
             }
         return list.OrderBy(x => x.Item2 == "Tailscale").ToList();
     }
 
-    public string? Problem { get; private set; }
+    public string? Problem => _problem;
+    private volatile string? _problem;
 
     internal sealed record Listener(int Port, IReadOnlyList<(string Url, string Kind)> PhoneAddresses);
     private volatile Listener? _listener;
@@ -78,7 +93,7 @@ public sealed class WebUiServer : BackgroundService
             {
                 var c = _computer.Config;
                 var port = Math.Clamp(c.WebUiPort, 1024, 65535);
-                await UpdateListenerAsync(c.WebUi && _computer.Summary.Active, port, stop);
+                await UpdateListenerAsync(c.WebUi && _computer.Summary.Active, port, stop, c.WebUiTailscale);
                 await Task.Delay(TimeSpan.FromSeconds(3), stop);
             }
         }
@@ -89,81 +104,84 @@ public sealed class WebUiServer : BackgroundService
         }
     }
 
-    internal async Task UpdateListenerAsync(bool enabled, int port, CancellationToken stop)
+    internal async Task UpdateListenerAsync(bool enabled, int port, CancellationToken stop, bool tailscale = false)
     {
         if (!enabled)
         {
             await StopAppAsync();
-            Problem = null;
+            _problem = null;
             return;
         }
 
-        var wanted = (port, string.Join(",", Addresses(port).Select(a => a.Url)));
-        if (_running is { } running && wanted == running) return;
-        await StopAppAsync();
-        if (await StartAppAsync(port, stop))
-            _running = wanted;
+        if (!_enabled) WebUiAccess.RefreshSessions();
+        _enabled = true;
+        var candidates = Discover(port).Where(a => InScope(a.Kind, tailscale))
+            .DistinctBy(a => a.Url).ToDictionary(a => new Uri(a.Url));
+        var loopback = new Uri($"http://127.0.0.1:{port}");
+        var wanted = candidates.Keys.Prepend(loopback).ToHashSet();
+        foreach (var retired in _apps.Keys.Where(a => !wanted.Contains(a)).ToArray())
+        {
+            _listener = null;
+            var app = _apps[retired];
+            _apps.Remove(retired);
+            await StopAsync(app);
+        }
+        foreach (var retired in _failed.Keys.Where(a => !wanted.Contains(a)).ToArray())
+            _failed.Remove(retired);
+
+        foreach (var address in wanted)
+        {
+            if (_apps.ContainsKey(address) || _failed.TryGetValue(address, out var failure) && Clock.GetUtcNow() < failure.RetryAt)
+                continue;
+            await StartAppAsync(address, stop);
+        }
+        var bound = candidates.Where(a => _apps.ContainsKey(a.Key)).Select(a => a.Value).ToArray();
+        _problem = string.Join(Environment.NewLine, _failed.Values.Select(f => f.Error)) is { Length: > 0 } problem ? problem : null;
+        _listener = _apps.Count == 0 ? null : new Listener(port, bound);
     }
 
     internal async Task StopAppAsync()
     {
         _listener = null;
-        _running = null;
-        var app = _app;
-        _app = null;
-        if (app is null) return;
+        foreach (var app in _apps.Values)
+            await StopAsync(app);
+        _apps.Clear();
+        _failed.Clear();
+        _enabled = false;
+    }
+
+    private async Task StopAsync(WebApplication app)
+    {
         try { await app.StopAsync(TimeSpan.FromSeconds(3)); } catch (Exception ex) { _logger.LogDebug(ex, "Web UI stop"); }
         await app.DisposeAsync();
     }
 
-    /// <summary>Can this address and port be bound right now? (An address can be listed before it is usable.)</summary>
-    private static bool Bindable(IPAddress address, int port)
-    {
-        try
-        {
-            var probe = new TcpListener(address, port);
-            probe.Start();
-            probe.Stop();
-            return true;
-        }
-        catch (SocketException)
-        {
-            return false;
-        }
-    }
-
-    private async Task<bool> StartAppAsync(int port, CancellationToken stop)
+    private async Task StartAppAsync(Uri address, CancellationToken stop)
     {
         WebApplication? candidate = null;
         try
         {
-            var bindable = Addresses(port).Where(a => Bindable(IPAddress.Parse(new Uri(a.Url).Host), port)).ToArray();
+            var ip = IPAddress.Parse(address.Host);
             var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
             builder.Logging.ClearProviders();
             builder.WebHost.ConfigureKestrel(k =>
             {
-                // Only this PC and the home-network / Tailscale addresses: never every interface
-                k.Listen(IPAddress.Loopback, port);
-                foreach (var address in bindable.Select(a => new Uri(a.Url).Host).Distinct())
-                    k.Listen(IPAddress.Parse(address), port);
+                k.Listen(ip, address.Port);
                 k.Limits.MaxRequestBodySize = 64 * 1024;
                 k.Limits.MaxConcurrentConnections = 64;
             });
             candidate = builder.Build();
-            Map(candidate, port);
+            Map(candidate, ip);
             await candidate.StartAsync(stop);
-            _app = candidate;
+            _apps.Add(address, candidate);
+            _failed.Remove(address);
             candidate = null;
-            Problem = null;
-            _listener = new Listener(port, bindable);
-            _logger.LogInformation("Web control center on port {Port}", port);
-            return true;
+            _logger.LogInformation("Web control center bound on port {Port}", address.Port);
         }
         catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException)
         {
-            Problem = $"Could not open port {port}: {ex.Message}";
-            _logger.LogWarning(ex, "Web UI failed to start");
-            return false;
+            _failed[address] = (Clock.GetUtcNow().AddSeconds(15), $"Could not open {address.Authority}: {ex.Message}");
+            _logger.LogWarning(ex, "Web UI failed to bind on port {Port}", address.Port);
         }
         finally
         {
@@ -175,13 +193,13 @@ public sealed class WebUiServer : BackgroundService
 
     private static readonly JsonSerializerOptions Json = WebUiEndpoints.Json;
     /// <summary>Every endpoint: the areas live in WebUiEndpoints.*.cs; the live stream and the page itself here.</summary>
-    private void Map(WebApplication app, int port)
+    private void Map(WebApplication app, IPAddress address)
     {
         // Security headers and device session checks
-        app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(port).Select(a => new Uri(a.Url).Host)));
+        var hosts = address.Equals(IPAddress.Loopback) ? new[] { "localhost", address.ToString() } : [address.ToString()];
+        app.UseWebUiGuard(() => hosts);
         app.MapPairingEndpoints(_logger);
         app.MapPhoneEndpoints(_computer);
-        app.MapAssistantEndpoints(_computer);
         MapEvents(app);
         MapPage(app);
     }
@@ -191,12 +209,17 @@ public sealed class WebUiServer : BackgroundService
     {
         app.MapGet("/api/events", async (HttpContext http) =>
         {
-            if (WebUiAccess.StreamLifetime(WebUiEndpoints.SessionSecret(http)) is not { } session)
+            var secret = WebUiEndpoints.SessionSecret(http);
+            if (WebUiAccess.StreamLifetime(secret, Clock) is not { } session)
             {
                 http.Response.StatusCode = 401;
                 return;
             }
-            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, session, app.Lifetime.ApplicationStopping);
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, session.Revoked, app.Lifetime.ApplicationStopping);
+            await using var expiry = Clock.CreateTimer(_ => lifetime.Cancel(), null, Deadline(session.IdleRemaining), Timeout.InfiniteTimeSpan);
+            TimeSpan Deadline(TimeSpan idle)
+                => TimeSpan.FromTicks(Math.Clamp((session.ExpiresAt - Clock.GetUtcNow().UtcDateTime).Ticks, 0,
+                    Math.Min(idle.Ticks, WebUiAccess.IdleLifetime.Ticks)));
             var ct = lifetime.Token;
             if (Interlocked.Increment(ref _streams) > 8)
             {
@@ -206,10 +229,6 @@ public sealed class WebUiServer : BackgroundService
             }
             http.Response.Headers.ContentType = "text/event-stream";
             http.Response.Headers.CacheControl = "no-cache";
-            var board = _computer.Feature<AssistantBoard>();
-            var boardChanged = board is null ? 0 : 1;
-            void OnBoardChanged() => Interlocked.Exchange(ref boardChanged, 1);
-            if (board is not null) board.Changed += OnBoardChanged;
             try
             {
                 await http.Response.WriteAsync("retry: 3000\n\n", ct);
@@ -217,17 +236,16 @@ public sealed class WebUiServer : BackgroundService
                 do
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (Interlocked.Exchange(ref boardChanged, 0) != 0)
-                        await http.Response.WriteAsync("event: assistant-board\ndata: {}\n\n", ct);
                     var snapshot = JsonSerializer.Serialize(WebUiEndpoints.StatusForPage(_computer), Json);
                     await http.Response.WriteAsync("event: status\ndata: " + snapshot + "\n\n", ct);
                     await http.Response.Body.FlushAsync(ct);
+                    if (!WebUiAccess.Valid(secret, Clock)) break;
+                    expiry.Change(Deadline(WebUiAccess.IdleLifetime), Timeout.InfiniteTimeSpan);
                 } while (await tick.WaitForNextTickAsync(ct));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             finally
             {
-                if (board is not null) board.Changed -= OnBoardChanged;
                 Interlocked.Decrement(ref _streams);
             }
         });

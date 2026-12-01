@@ -2,7 +2,6 @@ using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
-using EveBoardComputer.Tools;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace EveBoardComputer.Services;
@@ -15,7 +14,7 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
     internal async Task<List<string>> FindAsync(string name, int level, string? faction, CancellationToken ct)
         => (await FindPlansAsync(name, level, faction, ct)).Select(p => p.Page).ToList();
 
-    internal async Task<List<(string Page, MissionTools.Plan Plan)>> FindPlansAsync(
+    internal async Task<List<(string Page, MissionPlan.Plan Plan)>> FindPlansAsync(
         string name, int level, string? faction, CancellationToken ct)
     {
         name = name.Trim();
@@ -25,7 +24,7 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
             $"{WikiApi}?action=opensearch&search={Uri.EscapeDataString(name)}&limit=50&format=json", ct));
         var candidates = doc.RootElement[1].EnumerateArray().Select(t => t.GetString()).OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var matches = new List<(string Page, MissionTools.Plan Plan)>();
+        var matches = new List<(string Page, MissionPlan.Plan Plan)>();
         var resolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var title in candidates)
         {
@@ -39,7 +38,7 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
         return matches;
     }
 
-    internal async Task<MissionTools.Plan> PreviewAsync(string title, int level, string? faction, CancellationToken ct)
+    internal async Task<MissionPlan.Plan> PreviewAsync(string title, int level, string? faction, CancellationToken ct)
     {
         using var http = ThirdPartyHttp.Create(httpFactory);
         var plan = await ReadPlanAsync(http, title, ct);
@@ -47,7 +46,7 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
         return LabelVariant(plan!);
     }
 
-    private static async Task<MissionTools.Plan?> ReadPlanAsync(HttpClient http, string title, CancellationToken ct)
+    private static async Task<MissionPlan.Plan?> ReadPlanAsync(HttpClient http, string title, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(await http.GetStringAsync($"{WikiApi}?action=parse&page={Uri.EscapeDataString(title)}&prop=wikitext&redirects=1&format=json&formatversion=2", ct));
         if (!doc.RootElement.TryGetProperty("parse", out var page))
@@ -56,10 +55,10 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
                 error.TryGetProperty("code", out var code) && code.GetString() == "missingtitle") return null;
             throw new HttpRequestException("EVE University could not return the mission page.");
         }
-        return MissionTools.Parse(page.GetProperty("title").GetString()!, page.GetProperty("wikitext").GetString() ?? "");
+        return MissionPlan.Parse(page.GetProperty("title").GetString()!, page.GetProperty("wikitext").GetString() ?? "");
     }
 
-    private static string? PlanProblem(MissionTools.Plan? plan, int level, string? faction)
+    private static string? PlanProblem(MissionPlan.Plan? plan, int level, string? faction)
     {
         if (plan is null) return "Mission page unavailable.";
         if (plan.Waves.Count == 0) return "No NPC tables.";
@@ -72,7 +71,7 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
         return null;
     }
 
-    private static MissionTools.Plan LabelVariant(MissionTools.Plan plan)
+    private static MissionPlan.Plan LabelVariant(MissionPlan.Plan plan)
     {
         var variant = plan.Title;
         if (plan.Faction is { } confirmedFaction && !variant.Contains(confirmedFaction, StringComparison.OrdinalIgnoreCase))
@@ -98,22 +97,22 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
             };
         }
         var who = me.ResolveCharacter(character);
-        return await MissionTools.AnalyzeAsync(plan, dogma, sde, me, who, ct, services.GetService<NpcCatalogStore>());
+        return await MissionPlan.AnalyzeAsync(plan, dogma, sde, me, who, ct, services.GetService<NpcCatalogStore>());
     }
 
-    public static List<FightState.MissionWave> Waves(MissionTools.Plan plan)
+    public static List<FightState.MissionWave> Waves(MissionPlan.Plan plan)
         => plan.Waves.Select(w =>
         {
             var triggers = w.Rows.Where(r => r.Trigger is not null).Take(2).ToList();
             var trigger = triggers.Count == 1 ? triggers[0] : null;
             return new FightState.MissionWave(w.Title,
-                trigger is null ? null : string.Join("|", MissionTools.Variants(trigger.Name)),
+                trigger is null ? null : string.Join("|", MissionPlan.Variants(trigger.Name)),
                 string.Join(", ", w.Rows.Select(r => $"{r.CountText} {r.Name}")))
             {
                 Pocket = w.Pocket,
                 TriggerEffect = trigger?.Trigger,
                 Counts = w.Rows.Where(r => r.Expected.HasValue && r.CountQualifier is null)
-                    .SelectMany(r => MissionTools.Variants(r.Name).Select(v => (Name: v, Count: r.Expected!.Value)))
+                    .SelectMany(r => MissionPlan.Variants(r.Name).Select(v => (Name: v, Count: r.Expected!.Value)))
                     .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Count), StringComparer.OrdinalIgnoreCase)
             };
         }).ToList();

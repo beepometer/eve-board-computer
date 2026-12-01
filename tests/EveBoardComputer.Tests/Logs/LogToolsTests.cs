@@ -70,14 +70,14 @@ public sealed class LogToolsTests : IDisposable
         var result = await LogTools.SummarizeGamelog(_logs, null, 24, null);
 
         using var doc = JsonDocument.Parse(result);
-        var root = doc.RootElement;
+        var root = Assert.Single(doc.RootElement.GetProperty("sessions").EnumerateArray());
         Assert.Equal(33437.5, root.GetProperty("bounty").GetProperty("isk").GetDouble());
         Assert.Equal(100, root.GetProperty("damage_dealt").GetProperty("Total").GetInt64());
         Assert.Equal(2, root.GetProperty("damage_dealt").GetProperty("Hits").GetInt32());
         Assert.Equal(34, root.GetProperty("damage_taken").GetProperty("Total").GetInt64());
         Assert.Equal(1, root.GetProperty("damage_taken").GetProperty("Misses").GetInt32());
         Assert.Equal(1233, root.GetProperty("mined_units").GetProperty("Veldspar").GetInt64());
-        Assert.Equal("Test Pilot", root.GetProperty("characters")[0].GetString());
+        Assert.Equal("Test Pilot", root.GetProperty("pilot").GetString());
         Assert.Contains("Clone State Omega", root.GetProperty("notable_messages")[0].GetString());
     }
 
@@ -89,14 +89,18 @@ public sealed class LogToolsTests : IDisposable
         WriteSession("early.txt", "Pilot", At(80),
             $"[ {At(70)} ] (bounty) 1,000 ISK added",
             $"[ {At(10)} ] (combat) 42 to Latest Target - Hits");
-        WriteSession("late.txt", "Pilot", At(50), $"[ {At(30)} ] (info) Older event");
+        WriteSession("late.txt", "Pilot", At(50), $"[ {At(30)} ] (combat) 66 from Demo Pilot - Hits");
+        WriteSession("alt.txt", "Demo Pilot 2", At(45), $"[ {At(25)} ] (combat) 91 from Demo Pilot - Hits");
 
         using var latest = JsonDocument.Parse(await LogTools.ReadGamelog(_logs, last: 1));
-        Assert.Equal("42 to Latest Target - Hits", latest.RootElement.GetProperty("lines")[0].GetProperty("text").GetString());
+        Assert.Equal("42 to Latest Target - Hits", latest.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
         using var summary = JsonDocument.Parse(await LogTools.SummarizeGamelog(_logs));
-        Assert.Equal(now.AddMinutes(-10).Ticks / TimeSpan.TicksPerSecond,
-            summary.RootElement.GetProperty("to").GetDateTime().Ticks / TimeSpan.TicksPerSecond);
-        Assert.Equal(1000, summary.RootElement.GetProperty("bounty").GetProperty("isk_per_hour").GetDouble());
+        var sessions = summary.RootElement.GetProperty("sessions").EnumerateArray().ToArray();
+        Assert.Equal(["early.txt", "late.txt", "alt.txt"], sessions.Select(session => session.GetProperty("file").GetString()));
+        Assert.Equal(1000, sessions[0].GetProperty("bounty").GetProperty("isk_per_hour").GetDouble());
+        Assert.Equal([42, 0, 0], sessions.Select(session => session.GetProperty("damage_dealt").GetProperty("Total").GetInt32()));
+        Assert.Equal([0, 66, 91], sessions.Select(session => session.GetProperty("damage_taken").GetProperty("Total").GetInt32()));
+        Assert.Equal("Demo Pilot 2", sessions[2].GetProperty("pilot").GetString());
     }
 
     [Fact]
@@ -109,7 +113,7 @@ public sealed class LogToolsTests : IDisposable
             "[ 2026.03.01 10:00:00 ] (combat) 42 to Target - Hits");
 
         using var summary = JsonDocument.Parse(await LogTools.SummarizeGamelog(_logs, file));
-        var result = summary.RootElement;
+        var result = Assert.Single(summary.RootElement.GetProperty("sessions").EnumerateArray());
         Assert.Equal(new DateTime(2026, 3, 1, 9, 0, 0, DateTimeKind.Utc), result.GetProperty("from").GetDateTime());
         Assert.Equal(2, result.GetProperty("lines").GetInt32());
         Assert.Equal(42, result.GetProperty("damage_dealt").GetProperty("Total").GetInt64());

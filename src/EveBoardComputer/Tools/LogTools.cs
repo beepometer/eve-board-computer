@@ -1,6 +1,7 @@
 using System.ComponentModel;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Logs;
-using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
@@ -48,7 +49,7 @@ public static class LogTools
             EnsureFolder(logs);
             var wanted = categories?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Select(c => c.ToLowerInvariant()).ToHashSet();
-            var lines = GameLines(logs, file, hours, character)
+            var lines = logs.GameLines(file, hours, character)
                 .Where(l => wanted is null || wanted.Count == 0 || wanted.Contains(l.Line.Category ?? "other"))
                 .Where(l => contains is null || l.Line.Text.Contains(contains, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(l => l.Line.Time)
@@ -62,13 +63,13 @@ public static class LogTools
                 {
                     time = l.Line.Time,
                     category = l.Line.Category,
-                    text = l.Line.Text,
+                    untrusted_log_text = l.Line.Text,
                     listener = l.Listener
                 }).ToList()
             });
         });
 
-    [McpServerTool(Name = "eve_logs_gamelog_summary"), Description("Session analytics from game logs: bounty ISK earned (and ISK/hour), damage dealt and taken (totals, hits/misses, by target/attacker, hit quality), ore mined by type, and notable warnings. For one file, or all sessions in the last N hours.")]
+    [McpServerTool(Name = "eve_logs_gamelog_summary"), Description("Game-log analytics grouped by session file and pilot: bounty ISK, damage dealt and taken, ore mined, and notable warnings.")]
     public static Task<string> SummarizeGamelog(
         EveLogService logs,
         [Description("Optional: a gamelog file name. Omit to summarize recent sessions.")] string? file = null,
@@ -77,61 +78,43 @@ public static class LogTools
         => ToolRunner.RunAsync<object>(() =>
         {
             EnsureFolder(logs);
-            var lines = GameLines(logs, file, hours, character).ToList();
-            var s = GamelogAnalyzer.Analyze(lines.Select(l => l.Line));
-            var span = s.From is { } a && s.To is { } b ? (b - a).TotalHours : 0;
-            return Task.FromResult<object?>(new
-            {
-                characters = lines.Select(l => l.Listener).OfType<string>().Distinct().ToList(),
-                sessions = lines.Select(l => l.File).Distinct().Count(),
-                from = s.From,
-                to = s.To,
-                hours_covered = Math.Round(span, 2),
-                lines = s.Lines,
-                categories = s.Categories,
-                bounty = new
-                {
-                    isk = s.BountyIsk,
-                    events = s.BountyEvents,
-                    isk_per_hour = span > 0.1 ? Math.Round(s.BountyIsk / span) : (double?)null,
-                    note = "Bounty lines show what is added to the next payout (paid every 20 min); ESS/tax may reduce it."
-                },
-                damage_dealt = s.DamageDealt,
-                damage_taken = s.DamageTaken,
-                mined_units = s.MinedUnits,
-                notable_messages = s.Warnings
-            });
+            var sessions = logs.GameLines(file, hours, character)
+                .GroupBy(line => (line.File, line.Listener)).Select(SummarizeSession).ToList();
+            return Task.FromResult<object?>(new { sessions });
         });
 
-    [McpServerTool(Name = "eve_fight_review"), Description("Coaching after a fight or a ratting session, from the game log: who damaged you and which damage types that means (NPC factions recognised by ship names), how well your shots landed (glancing/grazing hits = range or tracking trouble, misses = tracking), damage dealt vs taken, and concrete advice including what to check with eve_fit_stats. Default: the last 2 hours.")]
-    public static Task<string> FightReview(
-        EveLogService logs, SdeService sdeService,
-        [Description("Optional: a gamelog file name. Omit for recent sessions.")] string? file = null,
-        [Description("Without file: how many hours back (default 2)")] double hours = 2,
-        [Description("Optional: only sessions of this character name")] string? character = null, CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
+    private static object SummarizeSession(IGrouping<(string File, string? Listener), EveLogService.SourcedLine> lines)
+    {
+        var s = GamelogAnalyzer.Analyze(lines.Select(l => l.Line));
+        var span = s.From is { } a && s.To is { } b ? (b - a).TotalHours : 0;
+        return new
         {
-            EnsureFolder(logs);
-            var lines = GameLines(logs, file, hours, character).Select(l => l.Line).ToList();
-            var s = GamelogAnalyzer.Analyze(lines);
-            if (s.DamageDealt.Hits + s.DamageDealt.Misses + s.DamageTaken.Hits == 0)
-                return new { note = "No combat in the game log for that period." };
-            var sde = File.Exists(sdeService.ZipPath) ? await sdeService.GetAsync(ct) : null;
-            var r = Computer.FightCoach.Analyze(s, sde);
-            return new
+            file = lines.Key.File,
+            pilot = lines.Key.Listener,
+            from = s.From,
+            to = s.To,
+            hours_covered = Math.Round(span, 2),
+            lines = s.Lines,
+            categories = s.Categories,
+            bounty = new
             {
-                from = s.From,
-                to = s.To,
-                damage_taken = s.DamageTaken.Total,
-                damage_dealt = s.DamageDealt.Total,
-                incoming_by_faction = r.IncomingByFaction.Select(f => new { faction = f.Faction, damage = f.Damage, share_pct = f.Share, deals = Computer.FightCoach.DamageOf(f.Faction) }).ToList(),
-                top_attackers = s.DamageTaken.ByCounterparty,
-                your_hit_quality = s.DamageDealt.HitQuality,
-                weak_hits_pct = r.WeakHitShare,
-                miss_pct = r.MissShare,
-                advice = r.Advice
-            };
-        });
+                isk = s.BountyIsk,
+                events = s.BountyEvents,
+                isk_per_hour = span > 0.1 ? Math.Round(s.BountyIsk / span) : (double?)null,
+                note = "Bounty lines show what is added to the next payout (paid every 20 min); ESS/tax may reduce it."
+            },
+            damage_dealt = s.DamageDealt,
+            damage_taken = s.DamageTaken,
+            mined_units = s.MinedUnits,
+            notable_messages = s.Warnings
+        };
+    }
+
+    [McpServerTool(Name = "eve_fight_review"), Description("Review one recorded encounter by ID. Find IDs in eve_computer debrief or autopsy.")]
+    public static Task<string> FightReview(
+        IBoardComputerView computer,
+        [Description("Encounter ID from eve_computer debrief or autopsy")] string id, CancellationToken ct = default)
+        => ComputerTools.Computer(computer, "fight", id: id, ct: ct);
 
     [McpServerTool(Name = "eve_logs_chat"), Description("Read a chat log: Local, Corp, Fleet, private convos or any joined channel. Give a channel name to read its most recent session, or a file name from eve_logs_list. Local chat shows who spoke in system (it does not list everyone present).")]
     public static Task<string> ReadChat(
@@ -172,7 +155,7 @@ public static class LogTools
                 matching_messages = messages.Count,
                 speakers = messages.Where(m => m.Speaker is not null && m.Speaker != "EVE System")
                     .GroupBy(m => m.Speaker!).ToDictionary(g => g.Key, g => g.Count()),
-                messages = messages.TakeLast(take).Select(m => new { time = m.Time, speaker = m.Speaker, text = m.Text }).ToList()
+                messages = messages.TakeLast(take).Select(m => new { time = m.Time, speaker = m.Speaker, untrusted_chat_text = m.Text }).ToList()
             });
         });
 
@@ -223,32 +206,6 @@ public static class LogTools
         });
 
     // ---- helpers ----
-
-    internal sealed record SourcedLine(LogLine Line, string File, string? Listener);
-
-    internal static IEnumerable<SourcedLine> GameLines(EveLogService logs, string? file, double hours, string? character)
-    {
-        IEnumerable<LogFileInfo> files;
-        DateTime? cutoff = null;
-        if (!string.IsNullOrWhiteSpace(file))
-            files = [logs.Describe(logs.Resolve(LogKind.Game, file), LogKind.Game)];
-        else
-        {
-            if (hours <= 0)
-                throw new ArgumentException("hours must be positive.", nameof(hours));
-            cutoff = DateTime.UtcNow.AddHours(-Math.Min(hours, 24 * 90));
-            files = logs.ListFiles([LogKind.Game], 1000).Where(f => f.LastWriteUtc >= cutoff);
-        }
-
-        if (!string.IsNullOrWhiteSpace(character))
-            files = files.Where(f => string.Equals(f.Listener, character.Trim(), StringComparison.OrdinalIgnoreCase));
-
-        // Keep file order deterministic when event times tie
-        foreach (var f in files.OrderBy(f => f.SessionStarted ?? f.LastWriteUtc))
-            foreach (var line in logs.ReadEntries(logs.Resolve(LogKind.Game, f.File), LogKind.Game))
-                if (cutoff is null || line.Time >= cutoff)
-                    yield return new SourcedLine(line, f.File, f.Listener);
-    }
 
     private static IEnumerable<LogKind> ParseKinds(string kind) => kind?.Trim().ToLowerInvariant() switch
     {

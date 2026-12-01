@@ -48,7 +48,7 @@ public sealed class ContractFinderTests : IDisposable
         var service = new ContractService(esi, NullLogger<ContractService>.Instance, data.Folder);
 
         using var response = JsonDocument.Parse(await ContractTools.ContractDeals(service, data.Service, universe,
-            me, new Factory(http), want: want, hubs: "jita", top: 1));
+            me, new FuzzworkClient(new Factory(http)), want: want, hubs: "jita", top: 1));
 
         var ranked = Assert.Single(response.RootElement.GetProperty("results").EnumerateArray());
         Assert.Equal(2, ranked.GetProperty("contract_id").GetInt64());

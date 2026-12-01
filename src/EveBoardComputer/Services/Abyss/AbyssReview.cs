@@ -1,5 +1,4 @@
 using EveBoardComputer.Logs;
-using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Services.Abyss;
 
@@ -30,7 +29,7 @@ internal static class AbyssReview
         if (!logs.Exists) return new { status = "logs_unavailable" };
         try
         {
-            var full = LogTools.GameLines(logs, input.File, 1, input.Listener)
+            var full = logs.GameLines(input.File, 1, input.Listener)
                 .Select(l => l.Line).Where(l => l.Time >= input.Entry.UtcDateTime && l.Time <= input.Exit.UtcDateTime).ToArray();
             if (full.Length == 0) return new { status = "no_matching_log_evidence" };
             var expectedPlan = gates.Length == 2 ? AbyssPlan.Repeat : AbyssPlan.Fresh;

@@ -287,6 +287,32 @@ public sealed partial class EveLogService
 
     [GeneratedRegex(@"^(.+?)-(.+)-(\d{4}\.\d\d\.\d\d \d{6})\.txt$")]
     private static partial Regex MarketFileName();
+
+    internal sealed record SourcedLine(LogLine Line, string File, string? Listener);
+
+    internal IEnumerable<SourcedLine> GameLines(string? file, double hours, string? character)
+    {
+        IEnumerable<LogFileInfo> files;
+        DateTime? cutoff = null;
+        if (!string.IsNullOrWhiteSpace(file))
+            files = [Describe(Resolve(LogKind.Game, file), LogKind.Game)];
+        else
+        {
+            if (hours <= 0)
+                throw new ArgumentException("hours must be positive.", nameof(hours));
+            cutoff = DateTime.UtcNow.AddHours(-Math.Min(hours, 24 * 90));
+            files = ListFiles([LogKind.Game], 1000).Where(f => f.LastWriteUtc >= cutoff);
+        }
+
+        if (!string.IsNullOrWhiteSpace(character))
+            files = files.Where(f => string.Equals(f.Listener, character.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        // Keep file order deterministic when event times tie
+        foreach (var f in files.OrderBy(f => f.SessionStarted ?? f.LastWriteUtc))
+            foreach (var line in ReadEntries(Resolve(LogKind.Game, f.File), LogKind.Game))
+                if (cutoff is null || line.Time >= cutoff)
+                    yield return new SourcedLine(line, f.File, f.Listener);
+    }
 }
 
 public sealed record MarketExportRow(

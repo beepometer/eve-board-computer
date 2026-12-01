@@ -5,7 +5,7 @@ namespace EveBoardComputer.Computer;
 public sealed record WatchRuleDraft(long PilotId, Guid TripId, string Trigger, int MaxJumps, string Delivery, DateTimeOffset? ExpiresAt);
 
 public sealed record WatchMatch(string Title, string Place, string Source, int Jumps, DateTime EvidenceAt,
-    DateTime FiredAt, long System, long Other);
+    long System, long Other);
 
 public sealed record WatchRuleView(Guid Id, long PilotId, string Pilot, Guid TripId, string Destination,
     string Trigger, int MaxJumps, string Delivery, DateTime ExpiresAt, string Actor, string State, WatchMatch? LastMatch)
@@ -26,7 +26,7 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
     private List<Rule>? _rules;
 
     private sealed record Rule(Guid Id, WatchRuleDraft Draft, DateTime ExpiresAt,
-        string Actor, string State, WatchMatch? LastMatch = null, Dictionary<string, DateTime>? NotifiedUntil = null);
+        string Actor, string State, Dictionary<string, DateTime>? NotifiedUntil = null);
     private sealed record Signal(long System, long Other, string Title, string Source, DateTime At, double? Confidence = null);
     private readonly record struct Crossing(long From, long To, int Jumps)
     {
@@ -59,7 +59,7 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
                 throw new ArgumentException("Expiry must be within the next 24 hours.");
 
             var existing = ForTrip(draft.PilotId, trip, now).ToList();
-            if (existing.Find(rule => rule.Draft == draft) is { } previous) return View(previous, fix, trip);
+            if (existing.Find(rule => rule.Draft == draft) is { } previous) return CurrentViews([previous], fix, trip, now).Single();
             if (existing.Count >= 6) throw new InvalidOperationException("Six watches on this trip.");
             var rule = new Rule(Guid.NewGuid(), draft, expires,
                 WriteReceipt.AssistantActor(WriteSource.Assistant, actor)!, "proposed");
@@ -92,21 +92,27 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
     }
 
     internal WatchRuleView[] Views(long pilotId) => routes.ForWatchTrip(pilotId, refresh: false, (fix, trip) =>
-        trip is null || fix.Who?.CharacterId != pilotId ? []
-            : ForTrip(pilotId, trip, Now).Select(rule => View(rule, fix, trip)).ToArray());
+    {
+        var now = Now;
+        return trip is null || fix.Who?.CharacterId != pilotId ? []
+            : CurrentViews(ForTrip(pilotId, trip, now), fix, trip, now).ToArray();
+    });
 
     internal WatchRuleView? CurrentAlert(long pilotId, bool phone, Guid? id = null)
+        => Views(pilotId).Where(view => (id is null || view.Id == id) && (phone ? view.Phone : view.Desktop)
+            && view.LastMatch is not null).MaxBy(view => view.LastMatch!.EvidenceAt);
+
+    internal WatchRuleView? DesktopAlert(long pilotId, Guid id, string? place, DateTime evidenceAt)
         => routes.ForWatchTrip(pilotId, refresh: false, (fix, trip) =>
         {
             if (trip is null || fix.Who?.CharacterId != pilotId || !CanMatch(fix, trip)) return null;
             var now = Now;
-            return ForTrip(pilotId, trip, now)
-                .Where(rule => rule.State == "armed" && (id is null || rule.Id == id))
-                .Select(rule => View(rule, fix, trip))
-                .Where(view => (phone ? view.Phone : view.Desktop)
-                    && view.LastMatch is { } hit && Fresh(hit.EvidenceAt, now)
-                    && Crossings(trip.Route, view.MaxJumps).Any(gate => gate.Matches(hit.System, hit.Other)))
-                .MaxBy(view => view.LastMatch!.FiredAt);
+            var rule = ForTrip(pilotId, trip, now).FirstOrDefault(rule =>
+                rule.Id == id && rule.State == "armed" && rule.Draft.Delivery is "desktop" or "both");
+            if (rule is null) return null;
+            var hit = Matches(rule, fix, trip, CurrentSignals(fix, now)).Select(match => match.Hit)
+                .FirstOrDefault(hit => hit.EvidenceAt == evidenceAt && hit.Place == place);
+            return hit is null ? null : View(rule, fix, trip, hit);
         });
 
     public async Task RunAsync(CancellationToken stop)
@@ -126,37 +132,58 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
         var armed = ForTrip(pilot.CharacterId, trip, now).Where(rule => rule.State == "armed").ToList();
         if (armed.Count == 0) return;
 
-        var signals = Signals(fix, now).OrderByDescending(signal => signal.At).ToArray();
+        var signals = CurrentSignals(fix, now);
         foreach (var rule in armed)
         {
             var notified = rule.NotifiedUntil?.Where(entry => entry.Value > now).ToDictionary() ?? [];
             var changed = false;
             var matches = new List<(WatchMatch Hit, double? Confidence)>();
-            // If several gates match at once, retain the nearest one on the board.
-            foreach (var crossing in Crossings(trip.Route, rule.Draft.MaxJumps).Reverse())
+            foreach (var (crossing, hit, confidence) in Matches(rule, fix, trip, signals).Reverse())
             {
-                var signal = signals.FirstOrDefault(evidence => crossing.Matches(evidence.System, evidence.Other));
-                if (signal is null) continue;
                 var previous = notified.GetValueOrDefault(crossing.Key);
-                var until = signal.At + Quiet;
+                var until = hit.EvidenceAt + Quiet;
                 if (until <= previous) continue;
                 notified[crossing.Key] = until;
                 changed = true;
                 if (previous > now) continue;
 
-                var place = $"{fix.Sde!.Systems[signal.System].Name} / {fix.Sde.Systems[signal.Other].Name} gate";
-                matches.Add((new(signal.Title, place, signal.Source, crossing.Jumps, signal.At, now,
-                    signal.System, signal.Other), signal.Confidence));
+                matches.Add((hit, confidence));
             }
             if (!changed) continue;
-            var updated = rule with { NotifiedUntil = notified, LastMatch = matches.Count == 0 ? rule.LastMatch : matches[^1].Hit };
+            var updated = rule with { NotifiedUntil = notified };
             Save(Rules.Select(row => row.Id == rule.Id ? updated : row), now);
             foreach (var (hit, confidence) in matches)
                 alerts.Raise(2, "intel", $"{hit.Title} · {hit.Place} · {JumpLabel(hit.Jumps)} · {hit.Source} · {pilot.Name} · {rule.Actor} watch",
                     facts: new AlertFacts(AlertRule, confidence, hit.System, hit.Place,
-                        new { WatchId = rule.Id, rule.Draft.TripId, hit.Jumps, hit.Source, hit.EvidenceAt, hit.FiredAt }, pilot.CharacterId));
+                        new { WatchId = rule.Id, rule.Draft.TripId, hit.Jumps, hit.Source, hit.EvidenceAt }, pilot.CharacterId));
         }
     });
+
+    private Signal[] CurrentSignals(PilotFix fix, DateTime now) => Signals(fix, now).OrderByDescending(signal => signal.At).ToArray();
+
+    private static IEnumerable<(Crossing Crossing, WatchMatch Hit, double? Confidence)> Matches(Rule rule, PilotFix fix,
+        RouteFeature.WatchTrip trip, Signal[] signals)
+    {
+        foreach (var crossing in Crossings(trip.Route, rule.Draft.MaxJumps))
+        {
+            var signal = signals.FirstOrDefault(evidence => crossing.Matches(evidence.System, evidence.Other));
+            if (signal is null) continue;
+            var place = $"{fix.Sde!.Systems[signal.System].Name} / {fix.Sde.Systems[signal.Other].Name} gate";
+            yield return (crossing, new(signal.Title, place, signal.Source, crossing.Jumps, signal.At, signal.System, signal.Other),
+                signal.Confidence);
+        }
+    }
+
+    private IEnumerable<WatchRuleView> CurrentViews(IEnumerable<Rule> rules, PilotFix fix, RouteFeature.WatchTrip trip, DateTime now)
+    {
+        Signal[]? signals = null;
+        foreach (var rule in rules)
+        {
+            var hit = rule.State == "armed" && CanMatch(fix, trip)
+                ? Matches(rule, fix, trip, signals ??= CurrentSignals(fix, now)).FirstOrDefault().Hit : null;
+            yield return View(rule, fix, trip, hit);
+        }
+    }
 
     private IEnumerable<Signal> Signals(PilotFix fix, DateTime now)
     {
@@ -185,10 +212,10 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
 
     internal static string JumpLabel(int jumps) => jumps == 1 ? "1 jump" : $"{jumps} jumps";
 
-    private WatchRuleView View(Rule rule, PilotFix fix, RouteFeature.WatchTrip trip)
+    private WatchRuleView View(Rule rule, PilotFix fix, RouteFeature.WatchTrip trip, WatchMatch? match = null)
         => new(rule.Id, rule.Draft.PilotId, fix.Who!.Name, trip.Id, trip.Destination, rule.Draft.Trigger,
             rule.Draft.MaxJumps, rule.Draft.Delivery, rule.ExpiresAt, rule.Actor,
-            rule.State == "armed" && !CanMatch(fix, trip) ? "waiting" : rule.State, rule.LastMatch);
+            rule.State == "armed" && !CanMatch(fix, trip) ? "waiting" : rule.State, match);
 
     private IEnumerable<Rule> ForTrip(long pilot, RouteFeature.WatchTrip trip, DateTime now)
         => Rules.Where(rule => rule.ExpiresAt > now && rule.Draft.PilotId == pilot && rule.Draft.TripId == trip.Id);

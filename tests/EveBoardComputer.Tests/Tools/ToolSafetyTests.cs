@@ -21,7 +21,7 @@ public sealed class ToolSafetyTests
     [Fact]
     public void Blocked_AreTheToolsThatActInThePilotsNameOrHaveTheirOwnPages()
         => Assert.Equal(
-            new HashSet<string> { "eve_send_mail", "eve_set_contact", "eve_fleet_write", "eve_calendar_respond", "eve_auth_login", "eve_auth_logout", "eve_sde_update", "eve_computer_write" },
+            new HashSet<string> { "eve_send_mail", "eve_set_contact", "eve_fleet_write", "eve_calendar_respond", "eve_auth_login", "eve_auth_logout", "eve_computer_write" },
             With(ToolSafety.Blocked));
 
     [Fact]
