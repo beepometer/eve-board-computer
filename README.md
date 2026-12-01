@@ -39,6 +39,8 @@ flowchart TD
 
 **Keep the Confessor.** Spend 3.56M ISK on Heat Sink II, 200mm Steel Plates II, Small Armor Repairer II and 1MN Afterburner II. Keep 50 of your 492 nanite paste aboard. Sharpshooter DPS goes from 449 to 439, Defense EHP from 11.1k to 10.9k, and cap is stable at 39%. Rep drops from 94 to 76 EHP/s and Propulsion speed from 943 to 835 m/s. Amarr buy orders quote 149.8M ISK before tax for the four takeoffs.
 
+For other owned ships, `eve_me_ships(view="eligibility")` checks hull and module requirements. Use `view="inventory"` with `itemId` and `detail="eft"` to export a fit.
+
 ### Compare VNI fits
 
 > How does my Confessor compare with recent Vexor Navy Issue fits?

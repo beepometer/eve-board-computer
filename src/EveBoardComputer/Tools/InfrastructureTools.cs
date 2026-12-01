@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json.Serialization;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
 
@@ -12,38 +13,53 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class InfrastructureTools
 {
-    [McpServerTool(Name = "eve_get_industry_facilities"), Description("Public (NPC station) industry facilities in a region or in given solar systems.")]
-    public static Task<string> GetIndustryFacilities(
-        InfrastructureService svc,
-        [Description("Optional: region ID")] long? regionId = null,
-        [Description("Optional: comma-separated solar system IDs, max 100")] string? systemIds = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(async () =>
-        {
-            var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 100);
-            if (ids.Count == 0 && regionId is null)
-                throw new ArgumentException("Give regionId and/or systemIds (the full list is ~250 KB).");
-            var wanted = ids.ToHashSet();
-            return (await svc.GetIndustryFacilitiesAsync(ct) ?? [])
-                .Where(f => (regionId is null || f.RegionId == regionId)
-                            && (wanted.Count == 0 || wanted.Contains(f.SolarSystemId)))
-                .Take(300)
-                .ToList();
-        });
+    [JsonConverter(typeof(JsonStringEnumConverter<IndustrySitesView>))]
+    public enum IndustrySitesView
+    {
+        [JsonStringEnumMemberName("facilities")] Facilities,
+        [JsonStringEnumMemberName("indices")] Indices
+    }
 
-    [McpServerTool(Name = "eve_get_industry_systems"), Description("Industry cost indices (job cost multiplier per activity: manufacturing, research, copying, invention, reaction) for the given solar systems.")]
-    public static Task<string> GetIndustrySystems(
+    [McpServerTool(Name = "eve_industry_sites"), Description("List public industry facilities or per-activity job cost indices.")]
+    public static Task<string> IndustrySites(
         InfrastructureService svc,
-        [Description("Comma-separated solar system IDs, max 100")] string systemIds,
+        [Description("Public facilities or system cost indices.")] IndustrySitesView view,
+        [Description("Facilities only. Region ID.")] long? regionId = null,
+        [Description("Comma-separated system IDs (max 100). Required for indices.")] string? systemIds = null,
+        [Description("Rows per page (max 100).")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 100);
-            if (ids.Count == 0)
-                throw new ArgumentException("systemIds is required (the full list is ~2 MB).", nameof(systemIds));
+            var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 100).Order().ToArray();
+            if (ids.Any(id => id <= 0))
+                throw new ArgumentException("Give positive system IDs.", nameof(systemIds));
+            if (view == IndustrySitesView.Indices && (ids.Length == 0 || regionId is not null))
+                throw new ArgumentException("Indices require systemIds. regionId is for facilities.");
+            if (view == IndustrySitesView.Facilities && (regionId is <= 0 || regionId is null && ids.Length == 0))
+                throw new ArgumentException("Give a positive regionId and/or systemIds.");
+
+            var page = new ReferencePage(new { tool = "eve_industry_sites", view, regionId, ids }, limit, cursor, ct);
             var wanted = ids.ToHashSet();
-            return (await svc.GetIndustrySystemsAsync(ct) ?? []).Where(s => wanted.Contains(s.SolarSystemId)).ToList();
-        });
+            if (view == IndustrySitesView.Indices)
+            {
+                var systems = await svc.GetIndustrySystemsAsync(ct);
+                var indices = (systems ?? []).Where(s => wanted.Contains(s.SolarSystemId)).OrderBy(s => s.SolarSystemId).ToArray();
+                return page.Rows(indices, new
+                {
+                    available = systems is not null,
+                    systems_requested = ids.Length,
+                    missing_system_ids = systems is null ? null : ids.Except(indices.Select(s => s.SolarSystemId)).ToArray()
+                }, totalKnown: systems is not null);
+            }
+
+            var facilities = await svc.GetIndustryFacilitiesAsync(ct);
+            var rows = (facilities ?? []).Where(f => (regionId is null || f.RegionId == regionId)
+                    && (wanted.Count == 0 || wanted.Contains(f.SolarSystemId)))
+                .OrderBy(f => f.FacilityId).ToArray();
+            return page.Rows(rows, new { available = facilities is not null, region_id = regionId, systems_requested = ids.Length },
+                totalKnown: facilities is not null);
+        }, cancellationToken: ct);
 
     [McpServerTool(Name = "eve_get_sovereignty"), Description("Sovereignty per solar system: owning alliance/corp or NPC faction (or unclaimed), claim date, capital system, sovereignty hub with its vulnerability window, and development levels (military/industrial/strategic, defense multiplier). Filter by systems; with allianceId only, returns that alliance's holdings.")]
     public static Task<string> GetSovereignty(

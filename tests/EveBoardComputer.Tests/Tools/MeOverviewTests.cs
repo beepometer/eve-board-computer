@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -19,6 +20,7 @@ public sealed class MeOverviewTests : IDisposable
     private readonly FakeSde _sde = new();
     private readonly MockHttpMessageHandler _esi;
     private readonly CharacterService _characters;
+    private readonly TradingOrderService _trading;
     private readonly CharacterDataService _me;
     private readonly StoredCharacter _pilot = new(PilotId, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow);
 
@@ -34,6 +36,7 @@ public sealed class MeOverviewTests : IDisposable
         sso.SeedAccessToken(PilotId, "pilot-token", TimeSpan.FromMinutes(20));
         _me = new CharacterDataService(client, sso, new UniverseService(client, _sde.Tables, _sde.Service),
             new SearchService(client), new MarketService(client));
+        _trading = new TradingOrderService(_me, sso, new HistoryStore(new() { DataPath = _sde.Folder }));
     }
 
     [Theory]
@@ -79,10 +82,8 @@ public sealed class MeOverviewTests : IDisposable
     [Fact]
     public async Task Overview_ResolvesStaticNamesAndRecoversCorporationFromRejectedPublicBatch()
     {
-        _esi.QueueJsonResponse(new { corporation_id = CorporationId, alliance_id = 1 })
-            .QueueJsonResponse(new { solar_system_id = SystemId, station_id = StationId })
+        _esi.QueueJsonResponse(new { solar_system_id = SystemId, station_id = StationId })
             .QueueJsonResponse(new { ship_type_id = 587, ship_name = "Test Rifter" })
-            .QueueJsonResponse(new { online = true })
             .QueueJsonResponse(1000)
             .QueueJsonResponse(new { total_sp = 100_000 })
             .QueueJsonResponse(new[]
@@ -90,13 +91,16 @@ public sealed class MeOverviewTests : IDisposable
                 new { skill_id = 2, queue_position = 1, finished_level = 1, finish_date = DateTime.UtcNow.AddDays(2) },
                 new { skill_id = 3393, queue_position = 0, finished_level = 5, finish_date = DateTime.UtcNow.AddDays(1) }
             })
-            .QueueJsonResponse(new { home_location = new { location_id = StationId, location_type = "station" } })
             .QueueJsonResponse(new[] { 13283 })
+            .QueueJsonResponse(new { corporation_id = CorporationId, alliance_id = 1 })
+            .QueueJsonResponse(new { online = true })
+            .QueueJsonResponse(new { home_location = new { location_id = StationId, location_type = "station" } })
             .Queue404()
             .QueueJsonResponse(new[] { new { id = CorporationId, name = "Test Corporation" } })
             .Queue404();
 
-        using var json = JsonDocument.Parse(await MeTools.Overview(_me, _characters, _sde.Service));
+        using var json = JsonDocument.Parse(await AdvisorTools.Briefing(_me, new GameplayService(_me.Client), _sde.Service, _trading, _characters,
+            view: AdvisorTools.BriefingView.Overview));
         var overview = json.RootElement;
         Assert.Equal("Test Corporation", overview.GetProperty("corporation").GetString());
         Assert.Equal("Jita", overview.GetProperty("location").GetProperty("system").GetString());
@@ -117,20 +121,24 @@ public sealed class MeOverviewTests : IDisposable
     [InlineData(1000035L, "Caldari Navy", null)]
     public async Task Overview_PostsOnlyUnresolvedIdsWithContentLength(long corporationId, string corporationName, string? expectedBody)
     {
-        _esi.QueueJsonResponse(new { corporation_id = corporationId })
-            .QueueJsonResponse(new { solar_system_id = SystemId, station_id = StationId })
+        _esi.QueueJsonResponse(new { solar_system_id = SystemId, station_id = StationId })
             .QueueJsonResponse(new { ship_type_id = 587, ship_name = "Test Rifter" })
-            .QueueJsonResponse(new { online = true })
             .QueueJsonResponse(1000)
             .QueueJsonResponse(new { total_sp = 100_000 })
             .QueueJsonResponse(new[] { new { skill_id = 3393, queue_position = 0, finished_level = 5 } })
-            .QueueJsonResponse(new { home_location = new { location_id = StationId, location_type = "station" } })
-            .QueueJsonResponse(new[] { 13283 });
+            .QueueJsonResponse(new[] { 13283 })
+            .QueueJsonResponse(new { corporation_id = corporationId })
+            .QueueJsonResponse(new { online = true })
+            .QueueJsonResponse(new { home_location = new { location_id = StationId, location_type = "station" } });
         if (expectedBody is not null)
             _esi.QueueJsonResponse(new[] { new { id = corporationId, name = corporationName, category = "corporation" } });
 
-        using var json = JsonDocument.Parse(await MeTools.Overview(_me, _characters, _sde.Service));
+        using var json = JsonDocument.Parse(await AdvisorTools.Briefing(_me, new GameplayService(_me.Client), _sde.Service, _trading, _characters,
+            view: AdvisorTools.BriefingView.Overview));
         Assert.Equal(corporationName, json.RootElement.GetProperty("corporation").GetString());
+        Assert.True(json.RootElement.GetProperty("skill_queue").GetProperty("paused").GetBoolean());
+        Assert.DoesNotContain(_esi.Requests, r => r.RequestUri!.AbsolutePath.EndsWith("/orders")
+            || r.RequestUri.AbsolutePath.Contains("/journal"));
         Assert.False(json.RootElement.TryGetProperty("unavailable", out _));
         var posts = _esi.Requests.Where(r => r.Method == HttpMethod.Post);
         if (expectedBody is null)

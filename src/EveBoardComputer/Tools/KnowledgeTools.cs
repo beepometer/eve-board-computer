@@ -147,12 +147,12 @@ public static class EvePrompts
 {
     [McpServerPrompt(Name = "sitrep"), Description("Situation report: what needs attention right now and the best next action.")]
     public static string Sitrep() =>
-        "Give me a situation report as my EVE board computer. Call eve_briefing and eve_session (live state, session meter, undock briefing), then eve_me_overview if useful. " +
+        "Give me a situation report as my EVE board computer. Call eve_briefing and eve_session (live state, session meter, undock briefing), then eve_briefing with view=overview if useful. " +
         "Lead with anything urgent, then wallet trend, training, orders/industry, and finish with the single best next action for this session.";
 
     [McpServerPrompt(Name = "undock_check"), Description("Is it safe to undock and go where I am heading?")]
     public static string UndockCheck([Description("Destination system (optional)")] string? destination = null) =>
-        $"Undock safety check. Use eve_session and eve_me_overview for where I am and what I fly, eve_danger for my system (live kills against its usual level for this hour), eve_hot_systems with scope=nearby (rank by ship and pod kills), " +
+        $"Undock safety check. Use eve_session for where I am and what I fly, eve_briefing with view=overview for pilot status, eve_danger for my system (live kills against its usual level for this hour), eve_hot_systems with scope=nearby (rank by ship and pod kills), " +
         (destination is null ? "" : $"eve_route_danger with view=risk from my system to {destination} (also flag=secure), ") +
         "and eve_computer alerts for recent intel. Give a go/no-go with the reasons and a safer alternative if no-go.";
 
@@ -174,7 +174,7 @@ public static class EvePrompts
 
     [McpServerPrompt(Name = "money_plan"), Description("Best ways for me to make ISK right now.")]
     public static string MoneyPlan() =>
-        "Find my best ISK options right now. Start with eve_opportunities (CCP campaign objectives and freelance jobs paying right now), then consider my ships and skills (eve_me_can_fly, eve_me_skills), missions (eve_find_agents, eve_epic_arcs), " +
+        "Find my best ISK options right now. Start with eve_opportunities (CCP campaign objectives and freelance jobs paying right now), then consider my ships and skills (eve_me_ships with view=eligibility, eve_me_skills), missions (eve_find_agents, eve_epic_arcs), " +
         "mining (eve_ore_values), LP (eve_me_activities + eve_lp_store), hauling (eve_haul_planner), industry (eve_build_cost for things I can build) " +
         "and my history (eve_history, eve_session for my real ISK/hour). Rank 3 options by ISK/hour, risk and effort, with the first concrete step for each.";
 
@@ -186,7 +186,7 @@ public static class EvePrompts
 
     [McpServerPrompt(Name = "where_to_earn"), Description("Where ISK and LP are being paid this week for what my ship can do.")]
     public static string WhereToEarn() =>
-        "Use eve_opportunities fit='solo PvE' (and without a filter for comparison), eve_me_can_fly and eve_session. " +
+        "Use eve_opportunities fit='solo PvE' (and without a filter for comparison), eve_me_ships with view=eligibility and eve_session. " +
         "Tell me which campaign objective or freelance job fits my ship and skills best, where to go (eve_route_danger), what to fit, and what it will pay per hour of play.";
 
     [McpServerPrompt(Name = "weekly_review"), Description("Weekly review: progress, money, losses and goals.")]

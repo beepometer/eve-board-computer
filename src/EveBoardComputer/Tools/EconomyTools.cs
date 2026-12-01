@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -295,48 +296,56 @@ public static class EconomyTools
 
     // ---- planets ----
 
-    [McpServerTool(Name = "eve_me_planets"), Description("Planetary industry status: each colony with planet type, system, upgrade level, extractors (product, cycle, when they stop) and factories, sorted by what needs attention first.")]
-    public static Task<string> Planets(
-        CharacterDataService me, SdeService sdeService,
-        [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
+    internal static async Task<ToolOutput.PagePayload> ColoniesAsync(CharacterDataService me, SdeService sdeService,
+        StoredCharacter who, ReferencePage page, CancellationToken ct)
+    {
+        var planets = await CharacterDataService.TryReadAsync(() => me.GetAsync<List<PlanetRow>>(who, "planets", ct), ct);
+        if (planets is not { Count: > 0 })
+            return page.Rows(Array.Empty<object>(), new { character = who.Name, character_id = who.CharacterId,
+                available = planets is not null, colonies = planets?.Count }, totalKnown: planets is not null);
+
+        var sde = await sdeService.GetAsync(ct);
+        var now = DateTime.UtcNow;
+        var rows = new List<(long Id, DateTime? Next, bool PinsAvailable, object Row)>();
+        foreach (var p in planets)
         {
-            var sde = await sdeService.GetAsync(ct);
-            var who = me.ResolveCharacter(character);
-            var planets = await me.GetAsync<List<PlanetRow>>(who, "planets", ct) ?? [];
-            var rows = new List<(DateTime? Next, object Row)>();
-            foreach (var p in planets)
+            var detail = await CharacterDataService.TryReadAsync(() => me.GetAsync<PlanetDetail>(who, $"planets/{p.PlanetId}", ct), ct);
+            var extractors = detail?.Pins.Where(x => x.ExtractorDetails is not null).OrderBy(x => x.PinId).ToArray();
+            var next = extractors?.Select(x => x.ExpiryTime).Min();
+            rows.Add((p.PlanetId, next, detail is not null, new
             {
-                var d = await me.GetAsync<PlanetDetail>(who, $"planets/{p.PlanetId}", ct);
-                var extractors = (d?.Pins ?? []).Where(x => x.ExtractorDetails is not null).ToList();
-                var next = extractors.Select(x => x.ExpiryTime).Where(x => x is not null).DefaultIfEmpty(null).Min();
-                rows.Add((next, new
+                planet_id = p.PlanetId,
+                type = p.PlanetType,
+                system_id = p.SolarSystemId,
+                system = sde.Systems.GetValueOrDefault(p.SolarSystemId)?.Name,
+                upgrade_level = p.UpgradeLevel,
+                pins_available = detail is not null,
+                extractors = extractors?.Select(x => new
                 {
-                    planet_id = p.PlanetId,
-                    type = p.PlanetType,
-                    system = sde.Systems.GetValueOrDefault(p.SolarSystemId)?.Name,
-                    upgrade_level = p.UpgradeLevel,
-                    extractors = extractors.Select(x => new
-                    {
-                        product = sde.Types.GetValueOrDefault(x.ExtractorDetails!.ProductTypeId ?? 0)?.Name,
-                        per_cycle = x.ExtractorDetails.QtyPerCycle,
-                        cycle_minutes = x.ExtractorDetails.CycleTime / 60,
-                        stops = x.ExpiryTime,
-                        status = x.ExpiryTime is null ? "not running" : x.ExpiryTime < DateTime.UtcNow ? "STOPPED" : $"{(x.ExpiryTime.Value - DateTime.UtcNow).TotalHours:0} h left"
-                    }).ToList(),
-                    factories = (d?.Pins ?? []).Count(x => x.FactoryDetails is not null || x.SchematicId is not null),
-                    last_update = p.LastUpdate
-                }));
-            }
-            return new
-            {
-                character = who.Name,
-                colonies = planets.Count,
-                stopped_or_soon = rows.Count(r => r.Next is { } n && n < DateTime.UtcNow.AddHours(12)),
-                planets = rows.OrderBy(r => r.Next ?? DateTime.MaxValue).Select(r => r.Row).ToList()
-            };
-        });
+                    pin_id = x.PinId,
+                    product = sde.Types.GetValueOrDefault(x.ExtractorDetails!.ProductTypeId ?? 0)?.Name,
+                    per_cycle = x.ExtractorDetails.QtyPerCycle,
+                    cycle_minutes = x.ExtractorDetails.CycleTime / 60,
+                    stops = x.ExpiryTime,
+                    status = x.ExpiryTime is null ? "not running" : x.ExpiryTime < now ? "STOPPED" : $"{(x.ExpiryTime.Value - now).TotalHours:0} h left"
+                }).ToArray(),
+                factories = detail?.Pins.Count(x => x.FactoryDetails is not null || x.SchematicId is not null),
+                last_update = p.LastUpdate
+            }));
+        }
+
+        var pinsRead = rows.Count(r => r.PinsAvailable);
+        return page.Rows(rows.OrderBy(r => r.Next ?? DateTime.MaxValue).ThenBy(r => r.Id).Select(r => r.Row).ToArray(), new
+        {
+            character = who.Name,
+            character_id = who.CharacterId,
+            as_of = now,
+            available = true,
+            colonies = planets.Count,
+            colonies_with_pins = pinsRead,
+            stopped_or_soon_observed = rows.Count(r => r.Next is { } n && n < now.AddHours(12))
+        }, defaultLimit: 5);
+    }
 
     private sealed class OwnedBlueprint
     {

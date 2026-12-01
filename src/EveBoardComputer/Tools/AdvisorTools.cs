@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
@@ -21,64 +22,103 @@ public static class AdvisorTools
 
     // ---- daily briefing ----
 
-    [McpServerTool(Name = "eve_briefing"), Description("Daily briefing for the character in one call: server status, where they are, wallet change over the last 24h (by source), skill training (now, ETA, queue end, stalls), industry jobs ready, market orders undercut/outbid, contracts waiting, new notifications by type, and things that need attention. Start a session with this.")]
+    [JsonConverter(typeof(JsonStringEnumConverter<BriefingView>))]
+    public enum BriefingView
+    {
+        [JsonStringEnumMemberName("daily")] Daily,
+        [JsonStringEnumMemberName("overview")] Overview
+    }
+
+    [McpServerTool(Name = "eve_briefing"), Description("Review daily alerts or pilot status, clones, implants and training.")]
     public static Task<string> Briefing(
         CharacterDataService me,
         GameplayService gameplay,
         SdeService sdeService,
         TradingOrderService trading,
+        CharacterService chars,
         [Description(CharacterParam)] string? character = null,
+        [Description("Daily alerts or pilot overview.")] BriefingView view = BriefingView.Daily,
+        [Description("wallet_sources or notifications for daily, implants for overview.")] string? detail = null,
+        [Description("Rows per page (max 100).")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (detail is not null && (view, detail) is not
+                ((BriefingView.Daily, "wallet_sources" or "notifications") or (BriefingView.Overview, "implants")))
+                throw new ArgumentException("detail is unavailable for this view.", nameof(detail));
+
             var who = me.ResolveCharacter(character);
-            var attention = new List<BriefingAttention>();
+            var page = new ReferencePage(new { tool = "eve_briefing", who.CharacterId, who.GrantId, view, detail }, limit, cursor, ct);
+            var now = DateTime.UtcNow;
             var problems = new List<string>();
-            async Task<T?> Try<T>(string label, Func<Task<T?>> f)
+            Task<T?> Read<T>(string label, Func<Task<T?>> fetch) => ReadBriefingAsync(label, fetch, problems);
+            if (detail == "implants")
             {
-                try
-                {
-                    var value = await f();
-                    if (value is null) problems.Add(label);
-                    return value;
-                }
-                catch (EsiApiException ex) { problems.Add($"{label}: {ex.Message}"); return default; }
-                catch (Auth.SsoException ex) { problems.Add($"{label}: {ex.Message}"); return default; }
+                var implants = await Read("implants", () => me.GetAsync<List<long>>(who, "implants", ct));
+                var names = await me.LookupNamesAsync(who, implants ?? [], ct);
+                return page.Rows((implants ?? []).Select(names.DisplayName).ToArray(),
+                    new { character = who.Name, character_id = who.CharacterId, available = implants is not null,
+                        name_lookup_warnings = names.Unavailable?.Count }, totalKnown: implants is not null);
             }
 
+            var since = now.AddHours(-24);
+            if (detail == "wallet_sources")
+            {
+                var activity = await ReadJournalAsync(me, who, since, problems, ct);
+                return page.Rows(activity.Sources ?? [],
+                    new { character_id = who.CharacterId, character = who.Name, since_utc = since,
+                        available = activity.Sources is not null, last_24h_covered = activity.Covered },
+                    totalKnown: activity.Covered);
+            }
+            if (detail == "notifications")
+            {
+                var types = await ReadNotificationsAsync(me, who, since, problems, ct);
+                return page.Rows(types ?? [],
+                    new { character_id = who.CharacterId, character = who.Name, since_utc = since,
+                        available = types is not null }, totalKnown: types is not null);
+            }
+
+            var location = await Read("location", () => me.GetAsync<CharLocation>(who, "location", ct));
+            var ship = await Read("ship", () => me.GetAsync<CharShip>(who, "ship", ct));
+            var wallet = await Read("wallet", () => me.GetAsync<double?>(who, "wallet", ct));
+            var skills = await Read("skills", () => me.GetAsync<CharSkills>(who, "skills", ct));
+            var queue = (await Read("skill queue", () => me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct)))
+                ?.OrderBy(q => q.QueuePosition).ToList();
+
+            if (view == BriefingView.Overview)
+                return await OverviewAsync(me, chars, sdeService, who,
+                    new(location, ship, wallet, skills, queue), problems, page, now, ct);
+
+            var attention = new List<BriefingAttention>();
             SdeLite? sde = null;
             try { sde = await sdeService.GetAsync(ct); } catch (ArgumentException) { /* optional */ }
             string Name(long id) => sde?.Types.GetValueOrDefault(id)?.Name ?? id.ToString();
-            var since = DateTime.UtcNow.AddHours(-24);
 
-            var status = await Try("server", () => gameplay.GetStatusAsync(ct));
-            var location = await Try("location", () => me.GetAsync<CharLocation>(who, "location", ct));
-            var ship = await Try("ship", () => me.GetAsync<CharShip>(who, "ship", ct));
-            var wallet = await Try("wallet", () => me.GetAsync<double?>(who, "wallet", ct));
-            var journal = await Try("journal", async () => (List<WalletJournalEntry>?)await me.GetAllPagesAsync<WalletJournalEntry>(who, "wallet/journal", 2, ct));
-            var skills = await Try("skills", () => me.GetAsync<CharSkills>(who, "skills", ct));
-            var queue = (await Try("queue", () => me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct)))?.OrderBy(q => q.QueuePosition).ToList();
-            var jobs = await Try("industry", () => me.GetAsync<List<IndustryJob>>(who, "industry/jobs", ct)) ?? [];
+            var (day, sources, dayCovered) = await ReadJournalAsync(me, who, since, problems, ct);
+            var status = await Read("server", () => gameplay.GetStatusAsync(ct));
+            var jobs = await Read("industry", () => me.GetAsync<List<IndustryJob>>(who, "industry/jobs", ct)) ?? [];
             var review = await trading.ReviewAsync([who], ct, includePricing: false);
             if (review.UnavailablePilots.Count > 0) problems.Add("orders");
-            var contracts = await Try("contracts", () => me.GetAsync<List<ContractRow>>(who, "contracts", ct)) ?? [];
-            var notes = await Try("notifications", () => me.GetAsync<List<NotificationRow>>(who, "notifications", ct)) ?? [];
+            var contracts = await Read("contracts", () => me.GetAsync<List<ContractRow>>(who, "contracts", ct)) ?? [];
+            var notifications = await ReadNotificationsAsync(me, who, since, problems, ct);
+            var important = notifications?.Where(n => n.important).ToArray() ?? [];
 
             // Skill training
-            var training = queue?.FirstOrDefault(q => q.FinishDate > DateTime.UtcNow);
+            var training = queue?.FirstOrDefault(q => q.FinishDate > now);
             var queueEnd = queue?.Where(q => q.FinishDate is not null).Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
             var paused = queue is { Count: > 0 } && queue.All(q => q.FinishDate is null);
             var alpha = skills?.Skills.Any(s => s.ActiveLevel < s.TrainedLevel) == true;
             if (queue is { Count: 0 }) attention.Add(new("training_idle", "Skill queue is empty."));
             else if (paused) attention.Add(new("training_paused", alpha ? "Training paused. Alpha skill limits apply." : "Training paused."));
-            else if (queueEnd < DateTime.UtcNow.AddHours(24)) attention.Add(new("training_ending", $"Skill queue ends {queueEnd:yyyy-MM-dd HH:mm} UTC."));
+            else if (queueEnd < now.AddHours(24)) attention.Add(new("training_ending", $"Skill queue ends {queueEnd:yyyy-MM-dd HH:mm} UTC."));
             if (skills?.UnallocatedSp > 0) attention.Add(new("unallocated_sp", $"{Format.Number(skills.UnallocatedSp ?? 0)} unallocated SP."));
 
             // Industry
-            var ready = jobs.Where(j => j.Status == "active" && j.EndDate <= DateTime.UtcNow).ToList();
+            var ready = jobs.Where(j => j.Status == "active" && j.EndDate <= now).ToList();
             if (ready.Count > 0) attention.Add(new("industry_ready", $"{ready.Count} industry jobs ready."));
 
-            var market = BriefingMarket.From(review, DateTimeOffset.UtcNow);
+            var market = BriefingMarket.From(review, new DateTimeOffset(now));
             if (market?.ConfirmedExceptions > 0)
                 attention.Add(new("orders_beaten", $"{market.ConfirmedExceptions} orders undercut or outbid."));
 
@@ -86,14 +126,13 @@ public static class AdvisorTools
             var assignedToMe = waiting.Count(c => c.AssigneeId == who.CharacterId && c.IssuerId != who.CharacterId);
             if (assignedToMe > 0) attention.Add(new("contracts_waiting", $"{assignedToMe} assigned contracts waiting."));
 
-            var recentNotes = notes.Where(n => n.Timestamp >= since).ToList();
-            var important = recentNotes.Where(n => ImportantNotification(n.Type)).ToList();
-            if (important.Count > 0) attention.Add(new("notifications", $"{important.Count} important notifications."));
+            if (important.Length > 0) attention.Add(new("notifications", $"{important.Sum(n => n.count)} important notifications."));
 
-            var day = journal?.Where(j => j.Date >= since).ToList();
-            return new
+            return page.Record(new
             {
                 character = who.Name,
+                character_id = who.CharacterId,
+                as_of = now,
                 server = status is null ? null : new { players = status.Players, vip = status.Vip == true ? true : (bool?)null },
                 clone = alpha ? "Alpha" : null,
                 location = location is null ? null : new
@@ -107,9 +146,9 @@ public static class AdvisorTools
                 {
                     balance = Format.IskAmount(wallet),
                     last_24h_net = day is null ? (double?)null : Math.Round(day.Sum(j => j.Amount ?? 0)),
-                    last_24h_by_source = day?.GroupBy(j => j.RefType)
-                        .Select(g => new { source = g.Key, isk = Math.Round(g.Sum(j => j.Amount ?? 0)) })
-                        .OrderByDescending(x => Math.Abs(x.isk)).Take(6).ToList()
+                    last_24h_covered = dayCovered,
+                    sources_observed = sources?.Length,
+                    last_24h_by_source = sources?.Take(6)
                 },
                 training = queue is null && skills is null ? null : new
                 {
@@ -125,7 +164,7 @@ public static class AdvisorTools
                 {
                     active = jobs.Count(j => j.Status == "active"),
                     ready = ready.Count,
-                    next_done = jobs.Where(j => j.Status == "active" && j.EndDate > DateTime.UtcNow).Select(j => (DateTime?)j.EndDate).DefaultIfEmpty(null).Min()
+                    next_done = jobs.Where(j => j.Status == "active" && j.EndDate > now).Select(j => (DateTime?)j.EndDate).DefaultIfEmpty(null).Min()
                 },
                 market = market is null ? null : new
                 {
@@ -135,11 +174,155 @@ public static class AdvisorTools
                     confirmed_undercut_or_outbid = market.ConfirmedExceptions
                 },
                 contracts = waiting.Count == 0 ? null : new { open = waiting.Count, assigned_to_you = assignedToMe },
-                important_notifications = important.Count == 0 ? null : important.Select(n => n.Type).Distinct().Take(5).ToList(),
-                notifications_24h = recentNotes.Count == 0 ? null : recentNotes.GroupBy(n => n.Type).OrderByDescending(g => g.Count()).Take(8).ToDictionary(g => g.Key, g => g.Count()),
+                important_notifications = important.Length == 0 ? null : important.Select(n => n.type).Take(5),
+                notification_types_24h = notifications?.Length,
+                notifications_24h = notifications?.Take(8).ToDictionary(g => g.type, g => g.count),
                 unavailable = problems.Count > 0 ? problems : null
-            };
-        });
+            }, untrusted: true, id: who.CharacterId);
+        }, cancellationToken: ct);
+
+    private sealed record WalletSource(string source, double isk);
+
+    private static async Task<(WalletJournalEntry[]? Day, WalletSource[]? Sources, bool Covered)> ReadJournalAsync(
+        CharacterDataService me, StoredCharacter who, DateTime since, List<string> problems, CancellationToken ct)
+    {
+        var journal = await CharacterDataService.TryReadAsync(() => me.GetBoundedPagesAsync<WalletJournalEntry>(who, "wallet/journal", 2, ct), ct);
+        if (journal.Items is null)
+        {
+            problems.Add("journal");
+            return (null, null, false);
+        }
+        var day = journal.Items.Where(j => j.Date >= since).ToArray();
+        var sources = day.GroupBy(j => j.RefType).Select(g => new WalletSource(g.Key, Math.Round(g.Sum(j => j.Amount ?? 0))))
+            .OrderByDescending(x => Math.Abs(x.isk)).ThenBy(x => x.source, StringComparer.Ordinal).ToArray();
+        return (day, sources, journal.Complete || journal.Items.Any(j => j.Date < since));
+    }
+
+    private sealed record NotificationType(string type, int count, bool important);
+
+    private static async Task<NotificationType[]?> ReadNotificationsAsync(CharacterDataService me, StoredCharacter who,
+        DateTime since, List<string> problems, CancellationToken ct)
+    {
+        var notes = await ReadBriefingAsync("notifications", () => me.GetAsync<List<NotificationRow>>(who, "notifications", ct), problems);
+        return notes?.Where(n => n.Timestamp >= since).GroupBy(n => n.Type)
+            .Select(g => new NotificationType(g.Key, g.Count(), ImportantNotification(g.Key)))
+            .OrderByDescending(x => x.count).ThenBy(x => x.type, StringComparer.Ordinal).ToArray();
+    }
+
+    private sealed record BriefingState(CharLocation? Location, CharShip? Ship, double? Wallet,
+        CharSkills? Skills, List<SkillQueueEntry>? Queue);
+
+    private static async Task<T?> ReadBriefingAsync<T>(string label, Func<Task<T?>> fetch, List<string> problems)
+    {
+        try
+        {
+            var value = await fetch();
+            if (value is null) problems.Add(label);
+            return value;
+        }
+        catch (Exception ex) when (ex is EsiApiException or SsoException)
+        {
+            problems.Add($"{label}: {ex.Message}");
+            return default;
+        }
+    }
+
+    private static async Task<object?> OverviewAsync(CharacterDataService me, CharacterService chars,
+        SdeService sdeService, StoredCharacter who, BriefingState state, List<string> problems,
+        ReferencePage page, DateTime now, CancellationToken ct)
+    {
+        var (location, ship, wallet, skills, queue) = state;
+        Task<T?> Read<T>(string label, Func<Task<T?>> fetch) => ReadBriefingAsync(label, fetch, problems);
+        var implants = await Read("implants", () => me.GetAsync<List<long>>(who, "implants", ct));
+        var publicInfo = await Read("public info", () => chars.GetCharacterAsync(who.CharacterId, ct));
+        var online = await Read("online", () => me.GetAsync<CharOnline>(who, "online", ct));
+        var clones = await Read("clones", () => me.GetAsync<CharClones>(who, "clones", ct));
+
+        var limited = skills?.Skills.Where(s => s.ActiveLevel < s.TrainedLevel).ToList() ?? [];
+        var ordered = queue ?? [];
+        var training = ordered.FirstOrDefault();
+        var paused = ordered.Count > 0 && ordered.All(q => q.FinishDate is null);
+
+        var ids = new List<long>();
+        if (publicInfo is not null) { ids.Add(publicInfo.CorporationId); if (publicInfo.AllianceId is { } a) ids.Add(a); }
+        if (location is not null) { ids.Add(location.SolarSystemId); ids.AddRange(new[] { location.StationId, location.StructureId }.OfType<long>()); }
+        if (ship is not null) ids.Add(ship.ShipTypeId);
+        if (training is not null) ids.Add(training.SkillId);
+        if (implants is not null) ids.AddRange(implants);
+        if (clones?.HomeLocation is { } home) ids.Add(home.LocationId);
+        var names = await me.LookupNamesAsync(who, ids, ct);
+        problems.AddRange(names.Unavailable ?? []);
+        string? N(long? id) => id is { } v ? names.DisplayName(v) : null;
+
+        SdeLite? sde = null;
+        var checkAlphaQueue = limited.Count > 0 && ordered.Count > 0;
+        if (location is not null || checkAlphaQueue)
+        {
+            try { sde = await sdeService.GetAsync(ct); }
+            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException || SdeService.IsInvalidArchive(ex))
+            {
+                problems.Add($"Static data for system security or Alpha queue limits is unavailable ({ex.Message})");
+            }
+        }
+        var system = location is null ? null : sde?.Systems.GetValueOrDefault(location.SolarSystemId);
+        int? beyondAlpha = checkAlphaQueue && sde is not null
+            ? ordered.Count(q => q.FinishedLevel > sde.AlphaCaps.GetValueOrDefault(q.SkillId))
+            : null;
+
+        var implantNames = implants?.Select(i => N(i)).ToArray();
+        return page.Record(new
+        {
+            character = who.Name,
+            character_id = who.CharacterId,
+            as_of = now,
+            corporation = N(publicInfo?.CorporationId),
+            alliance = N(publicInfo?.AllianceId),
+            security_status = publicInfo?.SecurityStatus is { } sec ? Math.Round(sec, 2) : (double?)null,
+            online = online?.Online,
+            last_login = online?.LastLogin,
+            location = location is null ? null : new
+            {
+                system = N(location.SolarSystemId),
+                security = system is null ? (double?)null : Math.Round(system.Security, 1, MidpointRounding.AwayFromZero),
+                docked_at = N(location.StationId ?? location.StructureId)
+            },
+            ship = ship is null ? null : new { type = N(ship.ShipTypeId), name = ship.ShipName },
+            wallet_isk = Format.IskAmount(wallet),
+            skills = skills is null ? null : new
+            {
+                total_sp = skills.TotalSp,
+                unallocated_sp = skills.UnallocatedSp,
+                skills_known = skills.Skills.Count,
+                // Alpha clones cap some skills below what was trained as Omega
+                alpha_limited_skills = limited.Count,
+                clone_state_hint = limited.Count > 0 ? "Alpha (some trained skills are capped)" : null
+            },
+            skill_queue = queue is null ? null : new
+            {
+                length = ordered.Count,
+                paused,
+                entries_beyond_alpha_cap = beyondAlpha,
+                paused_hint = !paused ? null
+                    : limited.Count > 0 && skills!.TotalSp + (skills.UnallocatedSp ?? 0) >= 5_000_000
+                        ? $"Alpha clone with {Format.Number(skills.TotalSp + (skills.UnallocatedSp ?? 0))} SP: Alpha training stops at 5,000,000 total SP, so nothing trains until Omega (skill injectors still work)."
+                    : beyondAlpha > 0 ? $"{beyondAlpha} of {ordered.Count} queued levels are Omega-only, so an Alpha clone cannot train them. Remove them (or go Omega) to resume training."
+                    : "Queue is not training: it was probably paused in game.",
+                training_now = training is null || paused ? null : $"{N(training.SkillId)} {Format.Roman(training.FinishedLevel)}",
+                next_in_queue = training is not null && paused ? $"{N(training.SkillId)} {Format.Roman(training.FinishedLevel)}" : null,
+                training_now_finishes = training?.FinishDate,
+                queue_ends = ordered.LastOrDefault()?.FinishDate
+            },
+            clones = clones is null ? null : new
+            {
+                home = N(clones.HomeLocation?.LocationId),
+                jump_clones = clones.JumpClones.Count,
+                last_clone_jump = clones.LastCloneJump
+            },
+            implants_count = implantNames?.Length,
+            implants = implantNames?.Take(10),
+            unavailable = problems.Count > 0 ? problems : null
+        }, untrusted: true, id: who.CharacterId);
+    }
 
     private static bool ImportantNotification(string type)
         => type.Contains("War", StringComparison.Ordinal) || type.Contains("Attack", StringComparison.Ordinal)

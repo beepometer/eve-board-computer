@@ -136,7 +136,7 @@ public sealed class InfrastructureToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task GetIndustrySystems_FiltersBySystem()
+    public async Task IndustrySites_IndicesFilterBySystem()
     {
         _handler.QueueJsonResponse(new[]
         {
@@ -144,10 +144,38 @@ public sealed class InfrastructureToolsTests : IDisposable
             new { solar_system_id = 30000144, cost_indices = new[] { new { activity = "manufacturing", cost_index = 0.02 } } }
         });
 
-        var result = await InfrastructureTools.GetIndustrySystems(_svc, "30000144", CancellationToken.None);
+        var result = await InfrastructureTools.IndustrySites(_svc, InfrastructureTools.IndustrySitesView.Indices, systemIds: "30000144");
 
         Assert.Contains("30000144", result);
         Assert.DoesNotContain("30000142", result);
+    }
+
+    [Fact]
+    public async Task IndustrySites_FacilitiesContinueBeyondTheOldCap()
+    {
+        var facilities = Enumerable.Range(1, 310).Reverse().Select(id => new
+        {
+            facility_id = id, region_id = 10000002, solar_system_id = 30000142, owner_id = 1000035, type_id = 1531
+        }).ToArray();
+        var received = new List<int>();
+        string? cursor = null;
+        do
+        {
+            _handler.QueueJsonResponse(facilities);
+            var payload = await InfrastructureTools.IndustrySites(_svc, InfrastructureTools.IndustrySitesView.Facilities,
+                regionId: 10000002, limit: 100, cursor: cursor);
+            Assert.True(ToolOutput.ByteCount(payload) <= ToolOutput.ByteBudget);
+            using var result = JsonDocument.Parse(payload);
+            var root = result.RootElement;
+            Assert.Equal(facilities.Length, root.GetProperty("total").GetInt32());
+            var ids = root.GetProperty("data").EnumerateArray().Select(f => f.GetProperty("facility_id").GetInt32()).ToArray();
+            Assert.InRange(ids.Length, 1, 100);
+            Assert.Equal(ids.Length, root.GetProperty("returned").GetInt32());
+            received.AddRange(ids);
+            Assert.InRange(received.Count, 1, facilities.Length);
+            cursor = root.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
+        } while (cursor is not null);
+        Assert.Equal(Enumerable.Range(1, facilities.Length), received);
     }
 
     [Fact]

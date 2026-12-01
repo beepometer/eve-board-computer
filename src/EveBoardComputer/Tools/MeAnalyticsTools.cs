@@ -1,90 +1,99 @@
-using System.ComponentModel;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
 
-/// <summary>Personal analytics ESI offers but nothing summarised yet: blueprint library and market order outcomes.</summary>
-[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
-public static class MeAnalyticsTools
+internal static class MeAnalyticsTools
 {
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
-    [McpServerTool(Name = "eve_me_blueprints"), Description("The character's blueprint library: originals and copies with ME/TE and runs left, grouped by product, where they are, and the market value of what one run makes (CCP average prices). Shows which blueprints are worth researching or building with eve_build_cost.")]
-    public static Task<string> Blueprints(
-        CharacterDataService me,
-        SdeService sdeService,
-        MarketService market,
-        [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
-        {
-            var who = me.ResolveCharacter(character);
-            var sde = await sdeService.GetAsync(ct);
-            var bps = await me.GetAllPagesAsync<OwnedBp>(who, "blueprints", 10, ct);
-            var prices = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
-            // Blueprint → product (the SDE indexes product → blueprint)
-            var productOf = sde.ManufacturedBy.ToDictionary(kv => kv.Value.BlueprintId, kv => (Product: kv.Key, kv.Value.ProductQuantity));
-            var names = await me.LookupNamesAsync(who, bps.Select(b => b.LocationId).Concat(bps.Select(b => b.TypeId)), ct);
-
-            var rows = bps.Select(b =>
+    internal static async Task<ToolOutput.PagePayload> BlueprintsAsync(CharacterDataService me, SdeService sdeService,
+        MarketService market, StoredCharacter who, ReferencePage page, CancellationToken ct)
+    {
+        const int maxSourcePages = 10;
+        var (blueprints, complete) = await CharacterDataService.TryReadAsync(
+            () => me.GetBoundedPagesAsync<OwnedBp>(who, "blueprints", maxSourcePages, ct), ct);
+        if (blueprints is not { Count: > 0 })
+            return page.Rows(Array.Empty<object>(), new
             {
-                var product = productOf.TryGetValue(b.TypeId, out var p) ? p : default;
-                var runValue = product.Product != 0 ? prices.GetValueOrDefault(product.Product) * product.ProductQuantity : 0;
-                return new
-                {
-                    blueprint = names.DisplayName(b.TypeId),
-                    kind = b.Quantity == -2 ? "copy" : "original",
-                    me = b.MaterialEfficiency,
-                    te = b.TimeEfficiency,
-                    runs = b.Runs < 0 ? "unlimited" : b.Runs.ToString(),
-                    makes = product.Product != 0 ? sde.Types.GetValueOrDefault(product.Product)?.Name : null,
-                    value_per_run = Math.Round(runValue),
-                    research = b.Quantity != -2 && (b.MaterialEfficiency < 10 || b.TimeEfficiency < 20) ? $"ME {b.MaterialEfficiency}/10, TE {b.TimeEfficiency}/20 — can be researched further" : null,
-                    location = names.DisplayName(b.LocationId)
-                };
-            }).OrderByDescending(r => r.value_per_run).ToList();
+                character = who.Name, character_id = who.CharacterId,
+                available = blueprints is not null, blueprints_complete = complete, source_page_limit = maxSourcePages
+            }, totalKnown: complete);
 
+        var sde = await sdeService.GetAsync(ct);
+        var prices = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
+        // The SDE indexes product → blueprint.
+        var products = sde.ManufacturedBy.ToLookup(kv => kv.Value.BlueprintId);
+        var ordered = blueprints.Select(b =>
+        {
+            var product = products[b.TypeId].OrderBy(kv => kv.Key).FirstOrDefault();
+            double? value = product.Value is not null && prices.GetValueOrDefault(product.Key) > 0
+                ? prices[product.Key] * product.Value.ProductQuantity : null;
+            return (Blueprint: b, Product: product.Key, Value: value);
+        }).OrderByDescending(r => r.Value).ThenBy(r => r.Blueprint.ItemId).ToArray();
+        var displayed = ordered.Skip(page.Offset).Take(page.PageSize(20));
+        var names = await me.LookupNamesAsync(who, displayed.SelectMany(r => new[] { r.Blueprint.TypeId, r.Blueprint.LocationId }), ct);
+        var rows = ordered.Select(r =>
+        {
+            var b = r.Blueprint;
             return new
             {
-                total = rows.Count,
-                originals = rows.Count(r => r.kind == "original"),
-                copies = rows.Count(r => r.kind == "copy"),
-                blueprints = rows.Take(100).ToList(),
-                unavailable = names.Unavailable,
-                note = "value_per_run = CCP average price of one run's output (before material costs); use eve_build_cost for profit."
+                item_id = b.ItemId,
+                type_id = b.TypeId,
+                blueprint = names.DisplayName(b.TypeId),
+                kind = b.Quantity == -2 ? "copy" : "original",
+                me = b.MaterialEfficiency,
+                te = b.TimeEfficiency,
+                runs = b.Runs < 0 ? "unlimited" : b.Runs.ToString(),
+                makes = sde.Types.GetValueOrDefault(r.Product)?.Name,
+                value_per_run = r.Value is { } value ? Math.Round(value) : (double?)null,
+                researchable = b.Quantity != -2 && (b.MaterialEfficiency < 10 || b.TimeEfficiency < 20),
+                location_id = b.LocationId,
+                location = names.DisplayName(b.LocationId)
             };
-        });
-
-    [McpServerTool(Name = "eve_me_order_history"), Description("Personal market order outcomes over ESI's 90-day history. Shows closed, expired and cancelled orders and fill rates weighted by volume, by item and side.")]
-    public static Task<string> OrderHistory(
-        CharacterDataService me, TradingOrderService trading,
-        [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
+        }).ToArray();
+        var copies = blueprints.Count(b => b.Quantity == -2);
+        return page.Rows(rows, new
         {
-            var who = me.ResolveCharacter(character);
-            var report = await trading.GetClosedAsync([who], ct);
-            if (report is null) return new { available = false };
-            var volume = report.Items.Sum(o => o.Volume);
-            return new
+            character = who.Name,
+            character_id = who.CharacterId,
+            available = true,
+            blueprints_complete = complete,
+            source_page_limit = maxSourcePages,
+            originals_observed = blueprints.Count - copies,
+            copies_observed = copies,
+            name_lookup_warnings = names.Unavailable?.Count,
+            note = "Value per run uses CCP reference prices before costs. Use eve_build_cost for profit."
+        }, untrusted: true, totalKnown: complete);
+    }
+
+    internal static async Task<ToolOutput.PagePayload> ClosedOrdersAsync(StoredCharacter who, TradingOrderService trading,
+        ReferencePage page, CancellationToken ct)
+    {
+        var report = await trading.GetClosedAsync([who], ct);
+        var rows = report?.Items.OrderByDescending(o => o.Unfilled).ThenBy(o => o.TypeId).ThenByDescending(o => o.Buy)
+            .Select(o => new
             {
-                available = true,
-                closed_orders = report.Items.Sum(o => o.Closed),
-                overall_fill_rate_pct = volume > 0 ? 100m * (volume - report.Items.Sum(o => o.Unfilled)) / volume : (decimal?)null,
-                by_item = report.Items.Take(40).Select(o => new
-                {
-                    item = report.ItemNames.GetValueOrDefault(o.TypeId) ?? $"Type {o.TypeId}",
-                    side = o.Buy ? "buy" : "sell", closed = o.Closed, fill_rate_pct = o.FillPercent,
-                    expired = o.Expired, cancelled = o.Cancelled
-                }).ToList()
-            };
-        });
+                type_id = o.TypeId,
+                item = report.ItemNames.GetValueOrDefault(o.TypeId) ?? $"Type {o.TypeId}",
+                side = o.Buy ? "buy" : "sell", closed = o.Closed, fill_rate_pct = o.FillPercent,
+                expired = o.Expired, cancelled = o.Cancelled
+            }).ToArray() ?? [];
+        var volume = report?.Items.Sum(o => o.Volume);
+        return page.Rows(rows, new
+        {
+            character = who.Name,
+            character_id = who.CharacterId,
+            available = report is not null,
+            closed_orders = report?.Items.Sum(o => o.Closed),
+            overall_fill_rate_pct = volume is > 0
+                ? 100m * (volume.Value - report!.Items.Sum(o => o.Unfilled)) / volume.Value : (decimal?)null
+        }, totalKnown: report is not null);
+    }
 
     private sealed class OwnedBp
     {
+        [JsonPropertyName("item_id")] public long ItemId { get; set; }
         [JsonPropertyName("type_id")] public long TypeId { get; set; }
         [JsonPropertyName("location_id")] public long LocationId { get; set; }
         [JsonPropertyName("quantity")] public int Quantity { get; set; }

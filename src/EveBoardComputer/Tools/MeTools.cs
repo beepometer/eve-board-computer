@@ -1,8 +1,10 @@
 using System.Buffers;
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -18,119 +20,6 @@ namespace EveBoardComputer.Tools;
 public static class MeTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
-    // ---- overview ----
-
-    [McpServerTool(Name = "eve_me_overview"), Description("Dashboard of the logged-in character: where they are, what they fly, wallet, skill points and what is training (incl. whether Alpha clone limits apply / the queue is paused), clones and implants, online status. Start here.")]
-    public static Task<string> Overview(
-        CharacterDataService me,
-        CharacterService chars,
-        SdeService sdeService,
-        [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
-        {
-            var who = me.ResolveCharacter(character);
-            var problems = new List<string>();
-
-            async Task<T?> Try<T>(string label, Func<Task<T?>> f) where T : class
-            {
-                try { return await f(); }
-                catch (EsiApiException ex) { problems.Add($"{label}: {ex.Message}"); return null; }
-            }
-
-            var publicInfo = await Try("public info", () => chars.GetCharacterAsync(who.CharacterId, ct));
-            var location = await Try("location", () => me.GetAsync<CharLocation>(who, "location", ct));
-            var ship = await Try("ship", () => me.GetAsync<CharShip>(who, "ship", ct));
-            var online = await Try("online", () => me.GetAsync<CharOnline>(who, "online", ct));
-            var wallet = await Try("wallet", async () => (object?)Format.IskAmount(await me.GetAsync<double>(who, "wallet", ct)));
-            var skills = await Try("skills", () => me.GetAsync<CharSkills>(who, "skills", ct));
-            var queue = await Try("skill queue", () => me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct));
-            var clones = await Try("clones", () => me.GetAsync<CharClones>(who, "clones", ct));
-            var implants = await Try("implants", () => me.GetAsync<List<long>>(who, "implants", ct));
-
-            var limited = skills?.Skills.Where(s => s.ActiveLevel < s.TrainedLevel).ToList() ?? [];
-            var ordered = queue?.OrderBy(q => q.QueuePosition).ToList() ?? [];
-            var training = ordered.FirstOrDefault();
-            var paused = ordered.Count > 0 && ordered.All(q => q.FinishDate is null);
-
-            var ids = new List<long>();
-            if (publicInfo is not null) { ids.Add(publicInfo.CorporationId); if (publicInfo.AllianceId is { } a) ids.Add(a); }
-            if (location is not null) { ids.Add(location.SolarSystemId); ids.AddRange(new[] { location.StationId, location.StructureId }.OfType<long>()); }
-            if (ship is not null) ids.Add(ship.ShipTypeId);
-            if (training is not null) ids.Add(training.SkillId);
-            if (implants is not null) ids.AddRange(implants);
-            if (clones?.HomeLocation is { } home) ids.Add(home.LocationId);
-            var names = await me.LookupNamesAsync(who, ids, ct);
-            problems.AddRange(names.Unavailable ?? []);
-            string? N(long? id) => id is { } v ? names.DisplayName(v) : null;
-
-            SdeLite? sde = null;
-            var checkAlphaQueue = limited.Count > 0 && ordered.Count > 0;
-            if (location is not null || checkAlphaQueue)
-            {
-                try { sde = await sdeService.GetAsync(ct); }
-                catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException || SdeService.IsInvalidArchive(ex))
-                {
-                    problems.Add($"Static data for system security or Alpha queue limits is unavailable ({ex.Message})");
-                }
-            }
-            var system = location is null ? null : sde?.Systems.GetValueOrDefault(location.SolarSystemId);
-            int? beyondAlpha = checkAlphaQueue && sde is not null
-                ? ordered.Count(q => q.FinishedLevel > sde.AlphaCaps.GetValueOrDefault(q.SkillId))
-                : null;
-
-            return new
-            {
-                character = who.Name,
-                character_id = who.CharacterId,
-                corporation = N(publicInfo?.CorporationId),
-                alliance = N(publicInfo?.AllianceId),
-                security_status = publicInfo?.SecurityStatus is { } sec ? Math.Round(sec, 2) : (double?)null,
-                online = online?.Online,
-                last_login = online?.LastLogin,
-                location = location is null ? null : new
-                {
-                    system = N(location.SolarSystemId),
-                    security = system is null ? (double?)null : Math.Round(system.Security, 1, MidpointRounding.AwayFromZero),
-                    docked_at = N(location.StationId ?? location.StructureId)
-                },
-                ship = ship is null ? null : new { type = N(ship.ShipTypeId), name = ship.ShipName },
-                wallet_isk = wallet,
-                skills = skills is null ? null : new
-                {
-                    total_sp = skills.TotalSp,
-                    unallocated_sp = skills.UnallocatedSp,
-                    skills_known = skills.Skills.Count,
-                    // Alpha clones cap some skills below what was trained as Omega
-                    alpha_limited_skills = limited.Count,
-                    clone_state_hint = limited.Count > 0 ? "Alpha (some trained skills are capped)" : null
-                },
-                skill_queue = queue is null ? null : new
-                {
-                    length = ordered.Count,
-                    paused,
-                    entries_beyond_alpha_cap = beyondAlpha,
-                    paused_hint = !paused ? null
-                        : limited.Count > 0 && skills!.TotalSp + (skills.UnallocatedSp ?? 0) >= 5_000_000
-                            ? $"Alpha clone with {Format.Number(skills.TotalSp + (skills.UnallocatedSp ?? 0))} SP: Alpha training stops at 5,000,000 total SP, so nothing trains until Omega (skill injectors still work)."
-                        : beyondAlpha > 0 ? $"{beyondAlpha} of {ordered.Count} queued levels are Omega-only, so an Alpha clone cannot train them. Remove them (or go Omega) to resume training."
-                        : "Queue is not training: it was probably paused in game.",
-                    training_now = training is null || paused ? null : $"{N(training.SkillId)} {Format.Roman(training.FinishedLevel)}",
-                    next_in_queue = training is not null && paused ? $"{N(training.SkillId)} {Format.Roman(training.FinishedLevel)}" : null,
-                    training_now_finishes = training?.FinishDate,
-                    queue_ends = ordered.LastOrDefault()?.FinishDate
-                },
-                clones = clones is null ? null : new
-                {
-                    home = N(clones.HomeLocation?.LocationId),
-                    jump_clones = clones.JumpClones.Count,
-                    last_clone_jump = clones.LastCloneJump
-                },
-                implants = implants?.Select(i => N(i)).ToList(),
-                unavailable = problems.Count > 0 ? problems : null
-            };
-        });
 
     // ---- skills ----
 
@@ -300,62 +189,101 @@ public static class MeTools
 
     // ---- ships & fits ----
 
-    [McpServerTool(Name = "eve_me_ships"), Description("Ship inventory, where it is, its estimated value, and its current fit as EFT text (importable in game and in Pyfa). Marks the ship currently flown.")]
+    [JsonConverter(typeof(JsonStringEnumConverter<ShipsView>))]
+    public enum ShipsView
+    {
+        [JsonStringEnumMemberName("inventory")] Inventory,
+        [JsonStringEnumMemberName("eligibility")] Eligibility
+    }
+
+    [McpServerTool(Name = "eve_me_ships"), Description("Review owned ships, fitted value and EFT, or hull and module eligibility.")]
     public static Task<string> Ships(
-        CharacterDataService me,
+        CharacterDataService me, SdeService sdeService,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default,
-        [Description("Number of rows to skip")] int offset = 0,
-        [Description("Max stacks (default 60, max 300)")] int limit = 60)
+        [Description("Ship inventory or skill eligibility.")] ShipsView view = ShipsView.Inventory,
+        [Description("Filter to this ship item ID. Required for detail.")] long? itemId = null,
+        [Description("eft for inventory, blockers for eligibility.")] string? detail = null,
+        [Description("Rows per page (max 100). EFT pages by bytes.")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null,
+        CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (itemId is <= 0 || detail is not null && itemId is null)
+                throw new ArgumentException("Give a positive itemId for detail.", nameof(itemId));
+            if (detail is not null && (view, detail) is not ((ShipsView.Inventory, "eft") or (ShipsView.Eligibility, "blockers")))
+                throw new ArgumentException("detail is unavailable for this view.", nameof(detail));
+
             var who = me.ResolveCharacter(character);
+            var page = new ReferencePage(new { tool = "eve_me_ships", who.CharacterId, who.GrantId, view, itemId, detail }, limit, cursor, ct);
             var inventory = await me.GetAssetsAsync(who, ct);
-            var assets = inventory.Rows;
-            var take = Math.Clamp(limit, 1, 300);
-            ArgumentOutOfRangeException.ThrowIfNegative(offset);
             CharShip? active = null;
             try { active = await me.GetAsync<CharShip>(who, "ship", ct); } catch (EsiApiException) { /* scope missing */ }
 
-            var meta = await me.GetTypeMetaAsync(assets.Select(a => a.TypeId), ct);
-            var ships = inventory.Ships(id => meta.GetValueOrDefault(id)?.CategoryId == 6)
+            var candidates = inventory.Rows.Where(a => itemId is null || a.ItemId == itemId).ToArray();
+            var fitItems = inventory.Rows.Where(a => Eft.IsFitFlag(a.LocationFlag)).ToLookup(a => a.LocationId);
+            var meta = await me.GetTypeMetaAsync(candidates.Select(a => a.TypeId).Concat(
+                detail == "eft" ? fitItems[itemId!.Value].Select(a => a.TypeId) : []), ct);
+            var ships = candidates.Where(a => meta.GetValueOrDefault(a.TypeId)?.CategoryId == 6)
                 .OrderByDescending(s => s.ItemId == active?.ShipItemId).ThenBy(s => s.ItemId).ToArray();
-            var listed = ships.Skip(offset).Take(take).ToArray();
-            var fitItems = assets.Where(a => Eft.IsFitFlag(a.LocationFlag)).ToLookup(a => a.LocationId);
-            var prices = await me.GetReferencePricesAsync(ct);
-            var locations = await me.LookupNamesAsync(who, listed.Select(s => s.LocationId), ct);
-
-            return new
+            var shipTypesComplete = candidates.All(a => meta.GetValueOrDefault(a.TypeId)?.CategoryId > 0);
+            var complete = inventory.Complete && shipTypesComplete;
+            var coverage = new
             {
-                character = who.Name,
-                inventory_complete = inventory.Complete,
-                pages_read = inventory.PagesRead,
-                total_pages = inventory.TotalPages,
-                next_offset = (long)offset + listed.Length < ships.Length ? offset + listed.Length : (int?)null,
-                ships = listed.Select(s =>
-                {
-                    var items = fitItems[s.ItemId].ToList();
-                    var typeName = meta.TryGetValue(s.TypeId, out var t) ? t.Name : s.TypeId.ToString();
-                    var isActive = active?.ShipItemId == s.ItemId;
-                    return new
-                    {
-                        item_id = s.ItemId,
-                        type = typeName,
-                        group = t?.GroupName,
-                        quantity = s.Quantity,
-                        packaged = !s.IsSingleton ? true : (bool?)null,
-                        name = isActive ? active!.ShipName : null,
-                        active = isActive ? true : (bool?)null,
-                        location = locations.DisplayName(s.LocationId),
-                        estimated_isk = inventory.Complete || !s.IsSingleton ? Math.Round(prices.GetValueOrDefault(s.TypeId) * s.Quantity
-                            + items.Sum(i => prices.GetValueOrDefault(i.TypeId) * i.Quantity)) : (double?)null,
-                        eft = !inventory.Complete || items.Count == 0 ? null : Eft.Format(typeName, isActive ? active!.ShipName : typeName,
-                            items.Select(i => new Eft.FitItem(i.TypeId, i.LocationFlag, i.Quantity)), meta)
-                    };
-                }).ToList(),
-                unavailable = locations.Unavailable
+                character_id = who.CharacterId, character = who.Name, item_id = itemId,
+                inventory_complete = inventory.Complete, pages_read = inventory.PagesRead, total_pages = inventory.TotalPages,
+                ship_types_complete = shipTypesComplete,
+                active_ship_id = active?.ShipItemId
             };
-        });
+
+            if (view == ShipsView.Eligibility)
+                return await StrategyTools.ShipEligibilityAsync(sdeService, me, who, ships, fitItems, active,
+                    inventory.Complete, complete, coverage, detail, page, ct);
+
+            if (detail == "eft")
+            {
+                var ship = ships.FirstOrDefault();
+                if (ship is null || !inventory.Complete)
+                    return page.Rows(Array.Empty<string>(), new { coverage, available = false }, totalKnown: false);
+
+                var typeName = meta[ship.TypeId].Name;
+                var items = fitItems[ship.ItemId];
+                var eft = Eft.Format(typeName, ship.ItemId == active?.ShipItemId ? active.ShipName : typeName,
+                    items.Select(i => new Eft.FitItem(i.TypeId, i.LocationFlag, i.Quantity)), meta);
+                return page.Text(eft, new { coverage, available = true, type = typeName }, untrusted: true);
+            }
+
+            var prices = await me.GetReferencePricesAsync(ct);
+            var locations = await me.LookupNamesAsync(who,
+                ships.Skip(page.Offset).Take(page.PageSize(10)).Select(s => s.LocationId), ct);
+            var rows = ships.Select(s =>
+            {
+                var t = meta[s.TypeId];
+                var items = fitItems[s.ItemId];
+                var hullPrice = prices.GetValueOrDefault(s.TypeId);
+                var unpriced = items.Select(i => i.TypeId).Append(s.TypeId).Distinct().Count(id => prices.GetValueOrDefault(id) <= 0);
+                var hasValue = (inventory.Complete || !s.IsSingleton) && (hullPrice > 0 || items.Any(i => prices.GetValueOrDefault(i.TypeId) > 0));
+                var isActive = active?.ShipItemId == s.ItemId;
+                return new
+                {
+                    item_id = s.ItemId,
+                    type_id = s.TypeId,
+                    type = t.Name,
+                    group = t.GroupName,
+                    quantity = s.Quantity,
+                    packaged = !s.IsSingleton,
+                    name = isActive ? active!.ShipName : null,
+                    active = isActive,
+                    location_id = s.LocationId,
+                    location = locations.DisplayName(s.LocationId),
+                    estimated_isk = hasValue ? Math.Round(hullPrice * s.Quantity
+                        + items.Sum(i => prices.GetValueOrDefault(i.TypeId) * i.Quantity)) : (double?)null,
+                    unpriced_types = unpriced > 0 ? unpriced : (int?)null,
+                    eft_available = inventory.Complete
+                };
+            }).ToArray();
+            return page.Rows(rows, new { coverage, observed_stacks = ships.Length,
+                name_lookup_warnings = locations.Unavailable?.Count }, defaultLimit: 10, untrusted: true, totalKnown: complete);
+        }, cancellationToken: ct);
 
     [McpServerTool(Name = "eve_me_fittings"), Description("The character's saved fittings (from the in-game Fitting window) as EFT text, importable in game and in Pyfa.")]
     public static Task<string> Fittings(
@@ -436,113 +364,174 @@ public static class MeTools
             };
         });
 
-    [McpServerTool(Name = "eve_me_orders"), Description("Review open market orders at their stations, including units ahead, observed resting-order fill pace and a Reprice, Wait, Hold or Unchecked verdict. Excludes owned orders from rival prices.")]
+    [JsonConverter(typeof(JsonStringEnumConverter<OrdersView>))]
+    public enum OrdersView
+    {
+        [JsonStringEnumMemberName("open")] Open,
+        [JsonStringEnumMemberName("closed")] Closed
+    }
+
+    [McpServerTool(Name = "eve_me_orders"), Description("Review open orders and repricing evidence, or closed orders and fill rates.")]
     public static Task<string> Orders(
         CharacterDataService me, TradingOrderService trading,
         [Description(CharacterParam)] string? character = null,
-        [Description("Show only this order ID")] long? orderId = null,
-        [Description("Gross immediate resale price per unit in ISK for the specified buy order")] decimal? buyExitPrice = null,
+        [Description("Open orders or 90-day closed order outcomes.")] OrdersView view = OrdersView.Open,
+        [Description("Open only. Focus on this order ID.")] long? orderId = null,
+        [Description("Open buy order only. Immediate resale ISK per unit; requires orderId.")] decimal? buyExitPrice = null,
+        [Description("Rows per page (max 100).")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (view == OrdersView.Closed && (orderId is not null || buyExitPrice is not null))
+                throw new ArgumentException("orderId and buyExitPrice require view=open.");
+            if (orderId is <= 0)
+                throw new ArgumentException("Give a positive orderId.", nameof(orderId));
             if (buyExitPrice is not null && (buyExitPrice <= 0 || orderId is null))
                 throw new ArgumentException("A positive buyExitPrice requires an orderId.");
             var who = me.ResolveCharacter(character);
+            var page = new ReferencePage(new { tool = "eve_me_orders", who.CharacterId, who.GrantId, view, orderId, buyExitPrice }, limit, cursor, ct);
+            if (view == OrdersView.Closed)
+                return await MeAnalyticsTools.ClosedOrdersAsync(who, trading, page, ct);
+
             var review = await trading.ReviewAsync([who], ct, focusOrderId: orderId);
             if (review.UnavailablePilots.Count > 0)
                 throw new ToolUserException($"Open orders are unavailable for {who.Name}.");
-            var rows = review.Orders.Where(o => orderId is null || o.OrderId == orderId).ToArray();
             var now = DateTimeOffset.UtcNow;
-            return new
+            var rows = review.Orders.Where(o => orderId is null || o.OrderId == orderId).Select(row =>
+            {
+                var o = row.At(now);
+                var suggestion = o.Suggest(now, buyExitPrice);
+                return new
+                {
+                    order_id = o.OrderId,
+                    type_id = o.TypeId,
+                    item = o.Item,
+                    side = o.Buy ? "buy" : "sell",
+                    location_id = o.LocationId,
+                    station = o.Station,
+                    status = o.Status == TradingOrderStatus.OnlyOrder ? "only_order" : o.Status.ToString().ToLowerInvariant(),
+                    coverage = o.Coverage.ToString().ToLowerInvariant(),
+                    ownership_complete = o.OwnershipComplete,
+                    book_at = o.BookAt,
+                    price = Format.IskAmount(o.Price),
+                    rival_price = Format.IskAmount(o.RivalPrice),
+                    public_station_price = Format.IskAmount(o.PublicPrice),
+                    units_ahead = o.UnitsAhead,
+                    filled_units_7d = o.RecentFills?.Units,
+                    fills_through = o.RecentFills?.Through,
+                    fill_units_per_day_7d = o.RecentFills is { } pace ? Math.Round(pace.UnitsPerDay, 2) : (decimal?)null,
+                    remaining = o.Remaining,
+                    expires = o.ExpiresAt,
+                    suggested = Format.IskAmount(suggestion.Price),
+                    verdict = suggestion.Verdict.ToString().ToLowerInvariant(),
+                    estimated_relist_fee = Format.IskAmount(suggestion.RelistFee),
+                    estimated_remaining_profit_at_current_price = Format.IskAmount(suggestion.ProfitAtCurrentPrice),
+                    estimated_remaining_profit_after_relist = Format.IskAmount(suggestion.ProfitAfterRelist),
+                    missing_lot_units = o.BasisGap?.Units
+                };
+            }).ToArray();
+            return page.Rows(rows, new
             {
                 character = who.Name,
+                character_id = who.CharacterId,
+                order_id = orderId,
+                as_of = now,
                 open_orders = review.Orders.Count,
                 sell_value = Format.IskAmount(review.Orders.Where(o => !o.Buy).Sum(o => o.RemainingValue)),
-                buy_escrow = Format.IskAmount(review.BuyEscrow),
-                orders = rows.Select(row =>
-                {
-                    var o = row.At(now);
-                    var suggestion = o.Suggest(now, buyExitPrice);
-                    return new
-                    {
-                        order_id = o.OrderId,
-                        type_id = o.TypeId,
-                        item = o.Item,
-                        side = o.Buy ? "buy" : "sell",
-                        location_id = o.LocationId,
-                        station = o.Station,
-                        status = o.Status == TradingOrderStatus.OnlyOrder ? "only_order" : o.Status.ToString().ToLowerInvariant(),
-                        coverage = o.Coverage.ToString().ToLowerInvariant(),
-                        ownership_complete = o.OwnershipComplete,
-                        book_at = o.BookAt,
-                        price = Format.IskAmount(o.Price),
-                        rival_price = Format.IskAmount(o.RivalPrice),
-                        public_station_price = Format.IskAmount(o.PublicPrice),
-                        units_ahead = o.UnitsAhead,
-                        filled_units_7d = o.RecentFills?.Units,
-                        fills_through = o.RecentFills?.Through,
-                        fill_units_per_day_7d = o.RecentFills is { } pace ? Math.Round(pace.UnitsPerDay, 2) : (decimal?)null,
-                        remaining = o.Remaining,
-                        expires = o.ExpiresAt,
-                        suggested = Format.IskAmount(suggestion.Price),
-                        verdict = suggestion.Verdict.ToString().ToLowerInvariant(),
-                        estimated_relist_fee = Format.IskAmount(suggestion.RelistFee),
-                        estimated_remaining_profit_at_current_price = Format.IskAmount(suggestion.ProfitAtCurrentPrice),
-                        estimated_remaining_profit_after_relist = Format.IskAmount(suggestion.ProfitAfterRelist),
-                        missing_lot_units = o.BasisGap?.Units
-                    };
-                }).ToArray()
-            };
-        });
+                buy_escrow = Format.IskAmount(review.BuyEscrow)
+            }, defaultLimit: 10, untrusted: true);
+        }, cancellationToken: ct);
 
     // ---- industry & activities ----
 
-    [McpServerTool(Name = "eve_me_industry"), Description("Industry and mining at a glance: active/finished industry jobs, ore mined per type over the last 30 days (mining ledger), and planetary colonies.")]
+    [JsonConverter(typeof(JsonStringEnumConverter<IndustryView>))]
+    public enum IndustryView
+    {
+        [JsonStringEnumMemberName("summary")] Summary,
+        [JsonStringEnumMemberName("jobs")] Jobs,
+        [JsonStringEnumMemberName("mining")] Mining,
+        [JsonStringEnumMemberName("planets")] Planets,
+        [JsonStringEnumMemberName("blueprints")] Blueprints
+    }
+
+    [McpServerTool(Name = "eve_me_industry"), Description("Summarize pilot industry or inspect undelivered jobs, mining, colonies or blueprints.")]
     public static Task<string> Industry(
-        CharacterDataService me,
+        CharacterDataService me, SdeService sdeService, MarketService market,
         [Description(CharacterParam)] string? character = null,
+        [Description("Summary, jobs, mining, planets or blueprints.")] IndustryView view = IndustryView.Summary,
+        [Description("Rows per page (max 100).")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var problems = new List<string>();
-            async Task<T?> Try<T>(string label, Func<Task<T?>> f) where T : class
-            {
-                try { return await f(); }
-                catch (EsiApiException ex) { problems.Add($"{label}: {ex.Message}"); return null; }
-            }
+            var page = new ReferencePage(new { tool = "eve_me_industry", who.CharacterId, who.GrantId, view }, limit, cursor, ct);
+            if (view == IndustryView.Blueprints)
+                return await MeAnalyticsTools.BlueprintsAsync(me, sdeService, market, who, page, ct);
+            if (view == IndustryView.Planets)
+                return await EconomyTools.ColoniesAsync(me, sdeService, who, page, ct);
 
-            var jobs = await Try("industry jobs", () => me.GetAsync<List<IndustryJob>>(who, "industry/jobs?include_completed=false", ct)) ?? [];
-            var mining = await Try("mining ledger", async () => (List<MiningEntry>?)await me.GetAllPagesAsync<MiningEntry>(who, "mining", 5, ct)) ?? [];
-            var planets = await Try("planets", async () =>
-            {
-                var p = await me.GetAsync<JsonElement>(who, "planets", ct);
-                return p.ValueKind == JsonValueKind.Undefined ? null : (object)p;
-            });
-            var names = await me.LookupNamesAsync(who,
-                jobs.SelectMany(j => new[] { j.BlueprintTypeId, j.ProductTypeId ?? 0 }).Concat(mining.Select(m => m.TypeId)).Where(i => i > 0), ct);
-            problems.AddRange(names.Unavailable ?? []);
+            var now = DateTime.UtcNow;
+            var jobs = view is IndustryView.Summary or IndustryView.Jobs
+                ? await CharacterDataService.TryReadAsync(() => me.GetAsync<List<IndustryJob>>(who, "industry/jobs?include_completed=false", ct), ct)
+                : null;
+            var (mining, miningComplete) = view is IndustryView.Summary or IndustryView.Mining
+                ? await CharacterDataService.TryReadAsync(() => me.GetBoundedPagesAsync<MiningEntry>(who, "mining", 5, ct), ct)
+                : (null, false);
+            var jobsReady = jobs?.Count(j => j.Status == "ready" || j.Status == "active" && j.EndDate <= now);
+            var mined = mining?.GroupBy(m => m.TypeId).Select(g => (TypeId: g.Key, Units: g.Sum(m => m.Quantity)))
+                .OrderByDescending(m => m.Units).ThenBy(m => m.TypeId).ToArray();
 
-            return new
+            if (view == IndustryView.Jobs)
             {
-                character = who.Name,
-                jobs = jobs.Select(j => new
+                var ordered = (jobs ?? []).OrderBy(j => j.EndDate).ThenBy(j => j.JobId).ToArray();
+                var ids = ordered.Skip(page.Offset).Take(page.PageSize(20))
+                    .SelectMany(j => new[] { j.BlueprintTypeId, j.ProductTypeId ?? 0 }).Where(i => i > 0);
+                var names = await me.LookupNamesAsync(who, ids, ct);
+                var rows = ordered.Select(j => new
                 {
+                    job_id = j.JobId,
                     activity = j.ActivityId switch { 1 => "manufacturing", 3 => "TE research", 4 => "ME research", 5 => "copying", 8 => "invention", 9 or 11 => "reaction", _ => $"activity {j.ActivityId}" },
                     blueprint = names.DisplayName(j.BlueprintTypeId),
-                    product = j.ProductTypeId is > 0 and var p ? names.DisplayName(p) : null,
+                    product = j.ProductTypeId is > 0 and var product ? names.DisplayName(product) : null,
                     runs = j.Runs,
                     status = j.Status,
                     ends = j.EndDate,
-                    ready = j.EndDate <= DateTime.UtcNow ? true : (bool?)null
-                }).ToList(),
-                mined_last_30_days = mining.GroupBy(m => m.TypeId)
-                    .Select(g => new { ore = names.DisplayName(g.Key), units = g.Sum(m => m.Quantity) })
-                    .OrderByDescending(m => m.units).ToList(),
-                planets,
-                unavailable = problems.Count > 0 ? problems : null
-            };
-        });
+                    ready = j.Status == "ready" || j.Status == "active" && j.EndDate <= now
+                }).ToArray();
+                return page.Rows(rows, new { character = who.Name, character_id = who.CharacterId, as_of = now,
+                    available = jobs is not null, ready = jobsReady, name_lookup_warnings = names.Unavailable?.Count },
+                    totalKnown: jobs is not null);
+            }
+
+            if (view == IndustryView.Mining)
+            {
+                var names = await me.LookupNamesAsync(who, (mined ?? []).Skip(page.Offset).Take(page.PageSize(20)).Select(m => m.TypeId), ct);
+                var rows = (mined ?? []).Select(m => new { type_id = m.TypeId, ore = names.DisplayName(m.TypeId), units = m.Units }).ToArray();
+                return page.Rows(rows, new { character = who.Name, character_id = who.CharacterId, as_of = now,
+                    available = mining is not null, mining_complete = miningComplete, source_page_limit = 5, observed_types = mined?.Length,
+                    name_lookup_warnings = names.Unavailable?.Count }, totalKnown: miningComplete);
+            }
+
+            var planets = await CharacterDataService.TryReadAsync(() => me.GetAsync<List<PlanetRow>>(who, "planets", ct), ct);
+            return page.Record(new
+            {
+                character = who.Name,
+                character_id = who.CharacterId,
+                as_of = now,
+                jobs_available = jobs is not null,
+                undelivered_jobs = jobs?.Count,
+                ready_jobs = jobsReady,
+                mining_available = mining is not null,
+                mining_complete = miningComplete,
+                mining_source_page_limit = 5,
+                mined_types_observed = mined?.Length,
+                mined_units_observed = mined?.Sum(m => m.Units),
+                planets_available = planets is not null,
+                colonies = planets?.Count
+            });
+        }, cancellationToken: ct);
 
     [McpServerTool(Name = "eve_me_activities"), Description("Goals and progress ESI exposes: freelance jobs (corp/player-posted jobs the character takes part in), mercenary tactical operations, military campaign objectives, research agents, loyalty points per corporation, and standings. (Agent missions and daily goals are not available in ESI.)")]
     public static Task<string> Activities(

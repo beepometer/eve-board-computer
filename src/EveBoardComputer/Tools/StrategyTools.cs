@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
@@ -20,72 +21,70 @@ public static class StrategyTools
 
     // ---- ships the character can use ----
 
-    [McpServerTool(Name = "eve_me_can_fly"), Description("For ships in the character inventory: can they fly it right now, and can they use every fitted module? Lists what blocks each one and whether that is an Alpha-clone cap (trained but inactive) or untrained skills.")]
-    public static Task<string> CanFly(
-        SdeService sdeService,
-        CharacterDataService me,
-        [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default,
-        [Description("Number of ship stacks to skip")] int offset = 0,
-        [Description("Max stacks (default 60, max 300)")] int limit = 60)
-        => ToolRunner.RunAsync<object>(async () =>
+    internal static async Task<ToolOutput.PagePayload> ShipEligibilityAsync(SdeService sdeService, CharacterDataService me,
+        StoredCharacter who, CharAsset[] ships, ILookup<long, CharAsset> fitItems, CharShip? active,
+        bool inventoryComplete, bool shipScanComplete, object coverage, string? detail, ReferencePage page, CancellationToken ct)
+    {
+        var sde = await sdeService.GetAsync(ct);
+        var planner = new SkillPlanner(sde);
+        var skills = await CharacterDataService.TryReadAsync(() => me.GetAsync<CharSkills>(who, "skills", ct), ct);
+        var levels = skills is null ? null : SkillService.ToLevels(skills);
+        var rows = ships.Select(s =>
         {
-            var sde = await sdeService.GetAsync(ct);
-            var planner = new SkillPlanner(sde);
-            var who = me.ResolveCharacter(character);
-            var (levels, _) = await SkillService.LoadSkillsAsync(me, who, ct);
-            var inventory = await me.GetAssetsAsync(who, ct);
-            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            var hull = levels is not null && sde.Types.ContainsKey(s.TypeId) ? planner.MissingFor(s.TypeId, levels) : null;
+            var fitted = fitItems[s.ItemId].Where(a => a.LocationFlag != "Cargo").Select(a => a.TypeId).Distinct().Order().ToArray();
+            var modules = levels is not null && inventoryComplete && fitted.All(sde.Types.ContainsKey)
+                ? fitted.Select(t => (Type: t, Missing: planner.MissingFor(t, levels))).Where(x => x.Missing.Count > 0).ToArray()
+                : null;
+            return (Ship: s, Hull: hull, Modules: modules);
+        }).OrderByDescending(r => r.Hull is { Count: 0 }).ThenByDescending(r => r.Ship.ItemId == active?.ShipItemId)
+            .ThenBy(r => r.Ship.ItemId).ToArray();
 
-            bool IsShip(long typeId) => sde.Types.TryGetValue(typeId, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 6;
-            var ships = inventory.Ships(IsShip);
-            var fitItems = inventory.Rows.Where(a => Eft.IsFitFlag(a.LocationFlag) && a.LocationFlag != "Cargo").ToLookup(a => a.LocationId);
+        var summary = new
+        {
+            coverage,
+            skills_available = levels is not null,
+            alpha_clone = levels is null ? (bool?)null : SkillService.LooksAlpha(levels),
+            observed_stacks = rows.Length,
+            flyable = levels is not null && shipScanComplete && rows.All(r => r.Hull is not null)
+                ? rows.Where(r => r.Hull is { Count: 0 }).Sum(r => r.Ship.Quantity) : (long?)null,
+            total_ships = shipScanComplete ? rows.Sum(r => r.Ship.Quantity) : (long?)null,
+            hull_known = detail is null ? (bool?)null : rows.Any(r => r.Hull is not null),
+            fitted_eligibility_known = detail is null ? (bool?)null : rows.Any(r => r.Modules is not null)
+        };
 
-            object Blockers(List<SkillPlanner.Missing> m) => m.Select(x => new
-            {
-                skill = $"{x.Skill} {Format.Roman(x.Need)}",
-                trained = x.Trained,
-                active = x.Active,
-                fix = x.Trained >= x.Need ? "Omega (already trained)" : x.Need <= x.AlphaCap ? "train (Alpha can)" : "train as Omega"
-            }).ToList();
+        if (detail == "blockers")
+        {
+            var blockers = rows.SelectMany(r => (r.Hull ?? []).Select(b => Blocker("hull", r.Ship.TypeId, b))
+                .Concat((r.Modules ?? []).SelectMany(m => m.Missing.Select(b => Blocker("module", m.Type, b))))).ToArray();
+            return page.Rows(blockers, summary, totalKnown: shipScanComplete && rows.All(r => r.Hull is not null && r.Modules is not null));
+        }
 
-            var rows = ships.Select(s =>
-            {
-                var shipMissing = planner.MissingFor(s.TypeId, levels);
-                var modules = fitItems[s.ItemId]
-                    .Select(a => a.TypeId).Distinct()
-                    .Select(t => (Type: t, Missing: planner.MissingFor(t, levels)))
-                    .Where(x => x.Missing.Count > 0)
-                    .ToList();
-                return new
-                {
-                    ship = planner.Name(s.TypeId),
-                    location_id = s.LocationId,
-                    quantity = s.Quantity,
-                    can_fly_now = shipMissing.Count == 0,
-                    ship_blockers = shipMissing.Count > 0 ? Blockers(shipMissing) : null,
-                    unusable_modules = inventory.Complete && modules.Count > 0
-                        ? modules.Select(m => new { module = planner.Name(m.Type), blockers = Blockers(m.Missing) }).ToList()
-                        : null
-                };
-            }).OrderByDescending(r => r.can_fly_now).ToList();
+        var names = await me.LookupNamesAsync(who, rows.Skip(page.Offset).Take(page.PageSize(10)).Select(r => r.Ship.LocationId), ct);
+        return page.Rows(rows.Select(r => new
+        {
+            item_id = r.Ship.ItemId,
+            type_id = r.Ship.TypeId,
+            ship = planner.Name(r.Ship.TypeId),
+            location_id = r.Ship.LocationId,
+            location = names.DisplayName(r.Ship.LocationId),
+            quantity = r.Ship.Quantity,
+            packaged = !r.Ship.IsSingleton,
+            active = r.Ship.ItemId == active?.ShipItemId,
+            can_fly_now = r.Hull is null ? (bool?)null : r.Hull.Count == 0,
+            hull_blockers = r.Hull?.Count,
+            fitted_eligibility_known = r.Modules is not null,
+            unusable_modules = r.Modules?.Length
+        }).ToArray(), summary, defaultLimit: 10, untrusted: true, totalKnown: shipScanComplete);
 
-            var listed = rows.Skip(offset).Take(Math.Clamp(limit, 1, 300)).ToArray();
-            var names = await me.LookupNamesAsync(who, listed.Select(s => s.location_id), ct);
-            return new
-            {
-                character = who.Name,
-                alpha_clone = SkillService.LooksAlpha(levels),
-                inventory_complete = inventory.Complete,
-                pages_read = inventory.PagesRead,
-                total_pages = inventory.TotalPages,
-                flyable = inventory.Complete ? rows.Where(r => r.can_fly_now).Sum(r => r.quantity) : (long?)null,
-                total = inventory.Complete ? rows.Sum(r => r.quantity) : (long?)null,
-                next_offset = (long)offset + listed.Length < rows.Count ? offset + listed.Length : (int?)null,
-                ships = listed.Select(r => new { r.ship, location = names.DisplayName(r.location_id), r.quantity, r.can_fly_now, r.ship_blockers, r.unusable_modules }),
-                unavailable = names.Unavailable
-            };
-        });
+        object Blocker(string source, long typeId, SkillPlanner.Missing b) => new
+        {
+            source, type_id = typeId, item = planner.Name(typeId),
+            skill = $"{b.Skill} {Format.Roman(b.Need)}",
+            trained = b.Trained, active = b.Active,
+            fix = b.Trained >= b.Need ? "Omega (already trained)" : b.Need <= b.AlphaCap ? "train (Alpha can)" : "train as Omega"
+        };
+    }
 
     // ---- agents ----
 

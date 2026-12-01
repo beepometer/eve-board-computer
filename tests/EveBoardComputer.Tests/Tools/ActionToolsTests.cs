@@ -145,13 +145,32 @@ public sealed class ActionToolsTests : IDisposable
 
         var trading = new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }));
         using var result = JsonDocument.Parse(await MeTools.Orders(_me, trading));
-        var rows = result.RootElement.GetProperty("orders");
+        var rows = result.RootElement.GetProperty("data");
         Assert.Equal("partial", rows[0].GetProperty("coverage").GetString());
         Assert.Equal("undercut", rows[0].GetProperty("status").GetString());
         Assert.False(rows[0].TryGetProperty("rival_price", out _));
         Assert.False(rows[0].TryGetProperty("suggested", out _));
         Assert.Equal("unchecked", rows[1].GetProperty("coverage").GetString());
         Assert.Equal("unknown", rows[1].GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Orders_FocusKeepsPilotTotalsAndOpenParametersDoNotApplyToClosedOrders()
+    {
+        var trading = new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }));
+        var invalid = await MeTools.Orders(_me, trading, view: MeTools.OrdersView.Closed, orderId: 2);
+        Assert.StartsWith("Invalid parameter", invalid);
+        Assert.Empty(_handler.Requests);
+
+        _handler.QueueJsonResponse(Enumerable.Range(1, 2).Select(id => new
+        {
+            order_id = id, type_id = 34, is_buy_order = true, range = "region", price = 5,
+            location_id = 60003760, issued = DateTime.UtcNow, duration = 30, volume_remain = 5
+        })).QueueJsonResponse(Array.Empty<object>());
+        using var result = JsonDocument.Parse(await MeTools.Orders(_me, trading, orderId: 2, buyExitPrice: 6));
+        var root = result.RootElement;
+        Assert.Equal(2, root.GetProperty("summary").GetProperty("open_orders").GetInt32());
+        Assert.Equal(2, Assert.Single(root.GetProperty("data").EnumerateArray()).GetProperty("order_id").GetInt64());
     }
 
     [Fact]
@@ -639,13 +658,13 @@ public sealed class ActionToolsTests : IDisposable
     [InlineData(true)]
     public async Task Briefing_OnlySuccessfulQueueReadCanReportIdleTraining(bool queueAvailable)
     {
-        _handler.Queue404().Queue404().Queue404().Queue404().Queue404().QueueResponse(HttpStatusCode.Forbidden);
+        _handler.Queue404().Queue404().Queue404().QueueResponse(HttpStatusCode.Forbidden);
         if (queueAvailable) _handler.QueueJsonResponse(Array.Empty<object>());
         else _handler.QueueResponse(HttpStatusCode.Forbidden);
-        _handler.Queue404().Queue404().Queue404().Queue404();
+        _handler.Queue404().Queue404().Queue404().Queue404().Queue404().Queue404();
 
         using var result = JsonDocument.Parse(await AdvisorTools.Briefing(_me, new GameplayService(_me.Client), _sde,
-            new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }))));
+            new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir })), new CharacterService(_me.Client)));
         var root = result.RootElement;
         Assert.False(root.TryGetProperty("clone", out _));
         Assert.Equal(queueAvailable, root.TryGetProperty("training", out _));
@@ -996,16 +1015,130 @@ public sealed class ActionToolsTests : IDisposable
         var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
         var assets = new[] { new { item_id = 1, type_id = 587, location_id = 60003760, quantity = 10, is_singleton = false } };
         _handler.QueueJsonResponse(assets).Queue404().QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 } });
-        using var ships = JsonDocument.Parse(await MeTools.Ships(me));
-        var stack = Assert.Single(ships.RootElement.GetProperty("ships").EnumerateArray());
+        using var ships = JsonDocument.Parse(await MeTools.Ships(me, data.Service));
+        var stack = Assert.Single(ships.RootElement.GetProperty("data").EnumerateArray());
         Assert.Equal(10, stack.GetProperty("quantity").GetInt64());
         Assert.Equal(1_000, stack.GetProperty("estimated_isk").GetDouble());
 
-        _handler.QueueJsonResponse(new CharSkills()).QueueJsonResponse(new CharAttributes()).QueueJsonResponse(assets);
-        using var canFly = JsonDocument.Parse(await StrategyTools.CanFly(data.Service, me));
-        Assert.Equal(10, canFly.RootElement.GetProperty("total").GetInt64());
-        Assert.Equal(10, canFly.RootElement.GetProperty("flyable").GetInt64());
-        Assert.Equal(10, canFly.RootElement.GetProperty("ships")[0].GetProperty("quantity").GetInt64());
+        _handler.QueueJsonResponse(assets).Queue404().QueueJsonResponse(new CharSkills());
+        using var canFly = JsonDocument.Parse(await MeTools.Ships(me, data.Service, view: MeTools.ShipsView.Eligibility));
+        Assert.Equal(10, canFly.RootElement.GetProperty("summary").GetProperty("total_ships").GetInt64());
+        Assert.Equal(10, canFly.RootElement.GetProperty("summary").GetProperty("flyable").GetInt64());
+        Assert.Equal(10, canFly.RootElement.GetProperty("data")[0].GetProperty("quantity").GetInt64());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShipEligibility_SeparatesAlphaHullAndModuleBlockersFromCargo(bool partial)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Requirements[587] = [new(3393, 5)];
+        sde.Requirements[34] = [new(3393, 4)];
+        sde.Requirements[13283] = [new(3393, 5)];
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        _handler.QueueJsonResponse(new[]
+        {
+            new { item_id = 1, type_id = 587, location_id = 60003760, quantity = 1, is_singleton = true, location_flag = "Hangar" },
+            new { item_id = 2, type_id = 34, location_id = 1, quantity = 1, is_singleton = true, location_flag = "HiSlot0" },
+            new { item_id = 3, type_id = 13283, location_id = 1, quantity = 1, is_singleton = true, location_flag = "Cargo" }
+        }, pages: partial ? 2 : 1).QueueJsonResponse(new { ship_item_id = 1, ship_type_id = 587, ship_name = "Rifter" })
+            .QueueJsonResponse(new { skills = new[] { new { skill_id = 3393, active_skill_level = 3, trained_skill_level = 5 } } });
+
+        using var result = JsonDocument.Parse(await MeTools.Ships(me, data.Service, view: MeTools.ShipsView.Eligibility,
+            itemId: 1, detail: "blockers"));
+        var root = result.RootElement;
+        var summary = root.GetProperty("summary");
+        Assert.Equal(!partial, summary.GetProperty("fitted_eligibility_known").GetBoolean());
+        Assert.True(summary.GetProperty("alpha_clone").GetBoolean());
+        var blockers = root.GetProperty("data").EnumerateArray().ToArray();
+        Assert.Equal(partial ? 1 : 2, blockers.Length);
+        Assert.Equal("hull", blockers[0].GetProperty("source").GetString());
+        Assert.All(blockers, b => Assert.Equal("Omega (already trained)", b.GetProperty("fix").GetString()));
+        if (!partial)
+            Assert.Equal(34, blockers[1].GetProperty("type_id").GetInt64());
+        else
+            Assert.False(root.TryGetProperty("total", out _));
+    }
+
+    [Fact]
+    public async Task ShipEft_PagesAnOversizedFitWithoutSplittingUnicode()
+    {
+        using var data = new FakeSde();
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        var name = string.Concat(Enumerable.Repeat("🚀", 1_000));
+        var text = new StringBuilder();
+        string? cursor = null;
+        int pages = 0;
+        do
+        {
+            _handler.QueueJsonResponse(new[] { new { item_id = 1, type_id = 587, quantity = 1, is_singleton = true } })
+                .QueueJsonResponse(new { ship_item_id = 1, ship_type_id = 587, ship_name = name });
+            var payload = await MeTools.Ships(me, data.Service, itemId: 1, detail: "eft", cursor: cursor);
+            Assert.True(ToolOutput.ByteCount(payload) <= ToolOutput.ByteBudget);
+            using var result = JsonDocument.Parse(payload);
+            var root = result.RootElement;
+            Assert.True(root.GetProperty("untrusted").GetBoolean());
+            Assert.Equal(text.Length, root.GetProperty("offset").GetInt32());
+            text.Append(root.GetProperty("data").GetString());
+            cursor = root.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
+            Assert.InRange(++pages, 1, 3);
+        } while (cursor is not null);
+
+        Assert.True(pages > 1);
+        Assert.Equal($"[Rifter, {name}]\n", text.ToString());
+    }
+
+    [Fact]
+    public async Task IndustrySummary_LeavesPinAndBlueprintReadsToTheirViews()
+    {
+        _handler.QueueJsonResponse(new[] { new { job_id = 1, status = "ready" } })
+            .Queue404()
+            .QueueJsonResponse(new[] { new { planet_id = 42, solar_system_id = 30000142 } });
+
+        using var result = JsonDocument.Parse(await MeTools.Industry(_me, _sde, _me.Market));
+        var root = result.RootElement;
+        Assert.Equal(1, root.GetProperty("ready_jobs").GetInt32());
+        Assert.Equal(1, root.GetProperty("colonies").GetInt32());
+        Assert.False(root.GetProperty("mining_available").GetBoolean());
+        Assert.False(root.TryGetProperty("mined_units_observed", out _));
+        Assert.Equal(new[] { "/characters/90000001/industry/jobs", "/characters/90000001/mining", "/characters/90000001/planets" },
+            _handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
+        Assert.Contains("include_completed=false", _handler.Requests[0].RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task IndustryViews_FetchOnlyTheirFeedAndPreserveBlueprintAndColonyDetails()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[1000] = new("Rifter Blueprint", 1, true, 1);
+        sde.ManufacturedBy[587] = new(1000, [], 2, 10);
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        _handler.QueueJsonResponse(new[] { new { item_id = 1, type_id = 1000, location_id = 60003760, quantity = -2, runs = 5 } })
+            .QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 } });
+        using var blueprints = JsonDocument.Parse(await MeTools.Industry(me, data.Service, me.Market, view: MeTools.IndustryView.Blueprints));
+        var blueprint = Assert.Single(blueprints.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal("copy", blueprint.GetProperty("kind").GetString());
+        Assert.Equal(200, blueprint.GetProperty("value_per_run").GetDouble());
+        Assert.Equal(2, _handler.Requests.Count);
+
+        _handler.QueueJsonResponse(new[] { new { planet_id = 42, solar_system_id = 30000142 } })
+            .QueueJsonResponse(new
+            {
+                pins = new object[]
+                {
+                    new { pin_id = 43, expiry_time = DateTime.UtcNow.AddHours(-1), extractor_details = new { product_type_id = 34 } },
+                    new { pin_id = 44, schematic_id = 1 }
+                }
+            });
+        using var planets = JsonDocument.Parse(await MeTools.Industry(me, data.Service, me.Market, view: MeTools.IndustryView.Planets));
+        var colony = Assert.Single(planets.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal(1, colony.GetProperty("factories").GetInt32());
+        Assert.Equal("STOPPED", colony.GetProperty("extractors")[0].GetProperty("status").GetString());
+        Assert.Equal(new[] { "/characters/90000001/blueprints", "/markets/prices/", "/characters/90000001/planets", "/characters/90000001/planets/42" },
+            _handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
     }
 
     [Fact]
@@ -1018,10 +1151,11 @@ public sealed class ActionToolsTests : IDisposable
             new { item_id = 1, type_id = 587, location_id = 60003760, quantity = 1, is_singleton = true, location_flag = "Hangar" },
             new { item_id = 2, type_id = 34, location_id = 1, quantity = 1, is_singleton = true, location_flag = "HiSlot0" }
         }, pages: 2).Queue404().Queue404().QueueJsonResponse(Array.Empty<object>());
-        using var result = JsonDocument.Parse(await MeTools.Ships(me));
+        using var result = JsonDocument.Parse(await MeTools.Ships(me, data.Service));
         var root = result.RootElement;
-        Assert.False(root.GetProperty("inventory_complete").GetBoolean());
-        Assert.False(root.GetProperty("ships")[0].TryGetProperty("eft", out _));
+        Assert.False(root.GetProperty("summary").GetProperty("coverage").GetProperty("inventory_complete").GetBoolean());
+        Assert.False(root.GetProperty("data")[0].GetProperty("eft_available").GetBoolean());
+        Assert.False(root.TryGetProperty("total", out _));
     }
 
     [Fact]
@@ -1186,9 +1320,9 @@ public sealed class ActionToolsTests : IDisposable
         });
         _handler.Queue404(); // type name
         var trading = new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }));
-        using var json = JsonDocument.Parse(await MeAnalyticsTools.OrderHistory(_me, trading));
-        Assert.Equal(60, json.RootElement.GetProperty("overall_fill_rate_pct").GetDecimal());
-        var rows = json.RootElement.GetProperty("by_item");
+        using var json = JsonDocument.Parse(await MeTools.Orders(_me, trading, view: MeTools.OrdersView.Closed));
+        Assert.Equal(60, json.RootElement.GetProperty("summary").GetProperty("overall_fill_rate_pct").GetDecimal());
+        var rows = json.RootElement.GetProperty("data");
         Assert.Equal(2, rows.GetArrayLength());
         Assert.Equal("buy", rows[0].GetProperty("side").GetString());
         Assert.Equal(40, rows[0].GetProperty("fill_rate_pct").GetDecimal());
