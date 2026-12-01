@@ -41,6 +41,8 @@ internal sealed class FightRecording
 
     internal PilotFix? Site { get; init; }
     internal DateTime Start { get; init; }
+    internal DateTime? AbyssEntry { get; init; }
+    internal (DateTime At, bool Lost)? AbyssExit { get; set; }
     internal string? Ship { get; set; }
     internal DateTime? DockedAt { get; set; }
     internal readonly FightGaps LogGaps = new();

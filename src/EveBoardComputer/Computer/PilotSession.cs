@@ -63,6 +63,7 @@ public sealed partial class PilotSession
     public bool Autopilot { get; private set; }
     public DateTime LastLine { get; private set; }
     public DateTime LastCombat { get; private set; } = DateTime.MinValue;
+    private DateTime _positionAt;
 
     private DateTime? _start;
     private DateTime? _undockedAt;
@@ -76,6 +77,18 @@ public sealed partial class PilotSession
 
     /// <summary>The session so far, or null when none is running.</summary>
     public Report? Current(DateTime now) => _start is { } s ? Build(s, now) : null;
+
+    internal void ObservePosition(string system, DateTime at, bool docked)
+    {
+        if (at <= _positionAt) return;
+        _positionAt = at;
+        System = system;
+        State = docked ? Where.Docked : Where.InSpace;
+        Station = null;
+        Autopilot = false;
+        _undockedAt = null;
+        Publish();
+    }
 
     internal static string? JumpOrigin(string rawLine)
     {
@@ -104,7 +117,7 @@ public sealed partial class PilotSession
     public List<Event> Feed(DateTime time, string category, string text)
         => Feed(time, category, text, null);
 
-    private List<Event> Feed(DateTime time, string category, string text, string? listener)
+    internal List<Event> Feed(DateTime time, string category, string text, string? listener)
     {
         var events = FeedLine(time, category, text, listener);
         Publish();
@@ -122,6 +135,8 @@ public sealed partial class PilotSession
 
         if (Undock().Match(text) is { Success: true } u)
         {
+            if (time < _positionAt) return events;
+            _positionAt = time;
             events.AddRange(End(time));
             State = Where.InSpace;
             Station = null;
@@ -132,6 +147,8 @@ public sealed partial class PilotSession
         }
         else if (Jump().Match(text) is { Success: true } j)
         {
+            if (time < _positionAt) return events;
+            _positionAt = time;
             State = Where.InSpace;
             var to = j.Groups[2].Value.Trim();
             System = to;
@@ -142,6 +159,8 @@ public sealed partial class PilotSession
         }
         else if (Dock().Match(text) is { Success: true } d)
         {
+            if (time < _positionAt) return events;
+            _positionAt = time;
             State = Where.Docked;
             _undockedAt = null;
             Station = d.Groups[1].Value.Trim();

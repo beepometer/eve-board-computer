@@ -1,6 +1,7 @@
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Dogma;
+using EveBoardComputer.Logs;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
@@ -17,6 +18,8 @@ public sealed partial class GameLogFeature
         internal readonly Queue<FightRecording> Completed = new();
         internal string? Log;
         internal volatile bool LogAvailable;
+        internal volatile AbyssVisit? Abyss;
+        internal DateTime AbyssPositionAt;
         private DateTime _profileAt;
         private DateTime _profileRequiredAfter;
         private long _profileRequest;
@@ -91,12 +94,13 @@ public sealed partial class GameLogFeature
 
     internal LivePilot[] FightPilots() => [.. _fights.Values, _local];
 
-    private static void SealFight(LivePilot live, DateTime? dockedAt)
+    private static void SealFight(LivePilot live, DateTime? dockedAt, (DateTime At, bool Lost)? abyssExit = null)
     {
         lock (live.Fight)
         {
             var recording = live.Fight.Recording;
             recording.DockedAt = dockedAt;
+            recording.AbyssExit = abyssExit;
             live.QueueRecording(recording);
             live.Fight.ResetCombat();
         }
@@ -190,24 +194,28 @@ public sealed partial class GameLogFeature
     internal void HandleCombat(string line)
     {
         var fix = _pilot.Now;
-        HandleCombat(LiveFor(fix), fix, line, null, null, fix.Who?.Name);
+        if (EveLogService.ParseGameLine(line) is { } parsed)
+            HandleCombat(LiveFor(fix), fix, parsed, null, null, fix.Who?.Name);
     }
 
-    private void HandleCombat(LivePilot live, PilotFix fix, string line, PilotSession.Snapshot? session,
+    private void HandleCombat(LivePilot live, PilotFix fix, LogLine line, PilotSession.Snapshot? session,
         string? initialSystem, string? listener)
     {
         var fight = live.Fight;
-        var pilot = session?.State == PilotSession.Where.Docked ? null : fix.Who;
+        var visit = live.Abyss;
+        if (line.Time < (visit?.Entry ?? live.AbyssPositionAt)) return;
+        var pilot = visit is null && session?.State == PilotSession.Where.Docked ? null : fix.Who;
         var place = session?.System ?? initialSystem ?? fix.SystemName;
-        var system = place is null ? fix.SystemId : fix.Sde?.SystemByName.GetValueOrDefault(place) ?? 0;
+        var system = visit?.System ?? (place is null ? fix.SystemId : fix.Sde?.SystemByName.GetValueOrDefault(place) ?? 0);
         var site = fix with { SystemId = system };
+        if (visit is not null) place = site.SystemName;
 
         List<FightState.Call> calls;
         DateTime? started;
         lock (fight)
         {
             var previous = fight.Recording;
-            calls = fight.Feed(line, Now, site, listener);
+            calls = fight.Feed(line, Now, site, listener, visit?.Entry);
             if (previous != fight.Recording) live.QueueRecording(previous);
             started = fight.Started;
         }
@@ -217,7 +225,7 @@ public sealed partial class GameLogFeature
     /// <summary>Calls that become due between lines (see <see cref="FightState.Tick"/>).</summary>
     private void TickFight(LivePilot live)
     {
-        if (!live.LogAvailable || SessionFor(live.Id)?.State == PilotSession.Where.Docked) return;
+        if (!live.LogAvailable || live.Abyss is null && SessionFor(live.Id)?.State == PilotSession.Where.Docked) return;
         List<FightState.Call> calls;
         FightRecording recording;
         lock (live.Fight)
@@ -227,7 +235,7 @@ public sealed partial class GameLogFeature
         }
         var site = recording.Site;
         var session = SessionFor(live.Id);
-        RaiseFightCalls(calls, site?.Who, recording.Start, site?.SystemId ?? 0, session?.System ?? site?.SystemName, live.Id);
+        RaiseFightCalls(calls, site?.Who, recording.Start, site?.SystemId ?? 0, site?.SystemName ?? session?.System, live.Id);
     }
 
     private void RaiseFightCalls(List<FightState.Call> calls, StoredCharacter? pilot, DateTime? started,
