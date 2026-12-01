@@ -108,6 +108,10 @@ public static class Composition
 
         services.AddThirdPartyHttpClient<EveKillFeed>(killboardAgent, TimeSpan.FromSeconds(40))
             .ConfigurePrimaryHttpMessageHandler(ThirdPartyHttp.PrimaryHandler);
+        services.AddThirdPartyHttpClient<KillmailStream>(killboardAgent, TimeSpan.FromSeconds(70))
+            .ConfigurePrimaryHttpMessageHandler(ThirdPartyHttp.PrimaryHandler);
+        services.AddThirdPartyHttpClient<EveCynoCamps>(killboardAgent, TimeSpan.FromSeconds(15))
+            .ConfigurePrimaryHttpMessageHandler(ThirdPartyHttp.PrimaryHandler);
 
         // Other community/third-party services (Fuzzwork, wiki, EVE-Scout, ...): own timeout, per-host pacing
         services.AddHttpClient(ThirdPartyHttp.Name, http => ThirdPartyHttp.Configure(http, esiOptions.UserAgent))
@@ -193,8 +197,14 @@ public static class Composition
         services.AddSingleton(sp => new ReporterReliability(sp.GetRequiredService<ComputerOptions>().Folder));
         // The outside world: killboards and the EVE client's log folders (replaced in replay tests)
         services.TryAddSingleton<IKillFeed>(sp => new ZkillKillFeed(sp.GetRequiredService<ZkillClient>()));
-        services.TryAddSingleton<IEveKillFeed>(sp => new EveKillFeed(
+        services.TryAddSingleton(sp => new EveKillFeed(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EveKillFeed)), sp.GetRequiredService<TimeProvider>()));
+        services.TryAddSingleton<IEveKillFeed>(sp => sp.GetRequiredService<EveKillFeed>());
+        services.TryAddSingleton<IEveKillStream>(sp => sp.GetRequiredService<EveKillFeed>());
+        services.TryAddSingleton<IKillmailStream>(sp => new KillmailStream(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(KillmailStream)), sp.GetRequiredService<TimeProvider>()));
+        services.TryAddSingleton<IEveCynoCamps>(sp => new EveCynoCamps(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EveCynoCamps)), sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<IKillHistory>(sp => sp.GetRequiredService<ZkillClient>());
         services.TryAddSingleton<ILogSources>(sp => new FolderLogSources(sp.GetRequiredService<EveLogService>()));
         services.AddBoardFeature<SpeechService>();

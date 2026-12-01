@@ -757,6 +757,7 @@ internal sealed partial class MainWindow
             var eventTime = report.At is { } at ? EveTime.Stamp(at) : "—";
             var observed = report.Observed is { } seen ? EveTime.Stamp(seen) : "—";
             times.SetToolTip(_meta, $"UTC\nEvent   {eventTime}\nObserved   {observed}");
+            if (report.Attribution is { } credit) times.SetToolTip(_driver, credit.Credit);
             Control = group;
             RefreshAge(now);
         }

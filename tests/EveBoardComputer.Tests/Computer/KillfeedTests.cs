@@ -62,11 +62,11 @@ public sealed class KillfeedTests
         for (var i = 0; i < 5; i++)
         {
             Assert.Equal(TimeSpan.FromSeconds(30), await resumed.StepAsync(default));
-            Assert.Equal(new("Catching up", Start), resumed.Diagnostics().R2z2);
+            Assert.Equal(new("Catching up", Start, new(0, null)), resumed.Diagnostics().R2z2);
             replay.Time.Advance(TimeSpan.FromSeconds(30));
         }
         Assert.Equal(TimeSpan.FromSeconds(30), await resumed.StepAsync(default));
-        Assert.Equal(new("Catching up", Start), resumed.Diagnostics().R2z2);
+        Assert.Equal(new("Catching up", Start, new(0, null)), resumed.Diagnostics().R2z2);
         Assert.Equal(0, resumed.KillsSeen);
 
         await resumed.FlushCheckpointAsync();
@@ -96,7 +96,7 @@ public sealed class KillfeedTests
         replay.Feed.Publish(Kill(1, Start));
         replay.Feed.ExpiredEntries = 1;
         await feature.StepAsync(default);
-        Assert.Equal(new("Catching up", Start.AddMinutes(2)), feature.Diagnostics().R2z2);
+        Assert.Equal(new("Catching up", Start.AddMinutes(2), new(0, null)), feature.Diagnostics().R2z2);
         replay.Time.Advance(TimeSpan.FromSeconds(30));
         replay.Feed.ExpiredEntries = 0;
         Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
@@ -121,7 +121,7 @@ public sealed class KillfeedTests
         replay.Feed.Publish(Kill(1, now));
         replay.Get<SettingsStore>().Update(c => c.Killfeed = true);
         Assert.Equal(TimeSpan.Zero, await feed.StepAsync(default));
-        Assert.Equal(new("Catching up", Start), feed.Diagnostics().R2z2);
+        Assert.Equal(new("Catching up", Start, new(1, null)), feed.Diagnostics().R2z2);
         await feed.StepAsync(default);
         Assert.Equal(now, feed.CoveredThrough(ReplayEngine.Tama, Start));
     }

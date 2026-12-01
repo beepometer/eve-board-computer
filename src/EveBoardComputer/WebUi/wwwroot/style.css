@@ -178,6 +178,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .evidence .report-channel { display: grid; place-items: center; padding-inline: 6px; font-size: 13px; overflow-wrap: anywhere; }
 .evidence b:last-child { border: 0; background: var(--amber); color: #181107; }
 .evidence small { display: block; font-weight: 500; font-size: 9px; margin-top: 3px; }
+.camp-credit { margin-bottom: 10px; font-size: 11px; overflow-wrap: anywhere; }
+.camp-credit summary { cursor: pointer; width: fit-content; }
 .watch { border-top: 1px solid var(--line); margin: 14px 0 0; padding: 11px 2px 0; color: var(--dim); letter-spacing: .05em; gap: 8px; }
 .watch b { border: 1px solid var(--blue); color: var(--blue); padding: 3px 6px; font-size: 10px; letter-spacing: .13em; }
 

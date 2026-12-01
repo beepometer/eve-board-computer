@@ -84,7 +84,9 @@ internal sealed partial class MainWindow
         var card = Column(card: true);
         card.Controls.Add(Section("Killfeed"));
         var r2z2 = Add("zKillboard R2Z2");
-        var eveKill = Add("EVE-KILL");
+        var sse = Add("EVE-KILL SSE");
+        var eveKill = Add("EVE-KILL poll");
+        var fast = Add("killmail.stream");
         var history = Add("Backfill");
         _refreshPage += () =>
         {
@@ -93,7 +95,9 @@ internal sealed partial class MainWindow
                 ? new KillfeedFeature.FeedHealth(new("Retrying", now.AddMinutes(-2)), new("Live", now.AddSeconds(-8)), "Ready")
                 : _computer.Feature<KillfeedFeature>()?.Diagnostics();
             Update(r2z2, feed?.R2z2);
+            Update(sse, feed?.EveKillSse);
             Update(eveKill, feed?.EveKill);
+            Update(fast, feed?.KillmailStream);
             Update(history, new(feed?.Backfill ?? "Waiting", null));
 
             void Update(Label label, KillfeedFeature.SourceHealth? health)
@@ -101,6 +105,11 @@ internal sealed partial class MainWindow
                 label.Text = health?.Through is { } through
                     ? $"{health.State} · {EveTime.Age(through, now)}"
                     : health?.State ?? "Waiting";
+                if (health?.Arrivals is { } arrivals && health.State != "Off")
+                {
+                    label.Text += $" · {arrivals.First:N0} first";
+                    if (arrivals.MedianLeadSeconds is { } lead) label.Text += $" · {lead:0.#}s median lead";
+                }
                 label.ForeColor = health?.State switch
                 {
                     "Live" or "Ready" => Theme.Good,

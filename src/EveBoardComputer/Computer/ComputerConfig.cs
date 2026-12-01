@@ -98,6 +98,11 @@ public sealed class ComputerConfig
     public Dictionary<string, string> IntelAliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int IntelExpiryMinutes { get; set; } = 15;
     public bool Killfeed { get; set; } = true;
+    public bool ZkillR2z2 { get; set; } = true;
+    public bool EveKillSse { get; set; } = true;
+    public bool EveKillPoll { get; set; } = true;
+    public bool KillmailStream { get; set; } = true;
+    public bool EveCynoCamps { get; set; } = true;
     public bool WarningLeadTime { get; set; }
     public bool AutoReroute { get; set; } = true;
     public bool CampBrake { get; set; } = true;

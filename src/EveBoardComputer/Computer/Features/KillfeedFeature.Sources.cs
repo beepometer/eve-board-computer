@@ -30,7 +30,9 @@ public sealed partial class KillfeedFeature
     public async Task RunAsync(CancellationToken stop)
     {
         using var run = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        var loops = new[] { FollowAsync(StepAsync, run.Token), FollowAsync(StepEveKillAsync, run.Token),
+        var loops = new[] { FollowAsync(StepAsync, run.Token), FollowAsync(StepEveKillLiveAsync, run.Token),
+            FollowAsync(StepEveKillHeadAsync, run.Token),
+            FollowAsync(StepKillmailStreamAsync, run.Token), FollowAsync(StepEveCynoAsync, run.Token),
             FollowAsync(StepBackfillAsync, run.Token), FollowAsync(StepCheckpointAsync, run.Token) };
         try
         {
@@ -68,7 +70,7 @@ public sealed partial class KillfeedFeature
     // R2Z2 publishes one numbered file per kill. The cursor points to the next expected file.
     internal async Task<TimeSpan> StepAsync(CancellationToken stop)
     {
-        if (!StartStep(_r2z2)) return TimeSpan.FromSeconds(10);
+        if (!_settings.Current.ZkillR2z2 || !StartStep(_r2z2)) return TimeSpan.FromSeconds(10);
         try
         {
             KillFeedHead? head = null;
@@ -95,7 +97,7 @@ public sealed partial class KillfeedFeature
                 return TimeSpan.Zero;
             }
 
-            ProcessKill(kill, notify: Listening);
+            ProcessKill(kill, notify: Listening, ArrivalSource.R2z2);
             _misses = 0;
             lock (_coverageGate)
             {
@@ -146,13 +148,13 @@ public sealed partial class KillfeedFeature
 
     internal async Task<TimeSpan> StepEveKillAsync(CancellationToken stop)
     {
-        if (_eveKill is null || !StartStep(_eveKillSource)) return TimeSpan.FromSeconds(10);
+        if (!PollEnabled || !StartStep(_eveKillSource)) return TimeSpan.FromSeconds(10);
 
         var source = _eveKillSource;
         var requested = Now;
         try
         {
-            var page = await _eveKill.PollAsync(source.Cursor, stop);
+            var page = await _eveKill!.PollAsync(source.Cursor, stop);
             if (source.Cursor == 0)
             {
                 ResetSource(source, page.Head, requested);
@@ -160,6 +162,11 @@ public sealed partial class KillfeedFeature
                 return TimeSpan.FromSeconds(6);
             }
 
+            lock (_coverageGate)
+            {
+                source.From ??= requested;
+                _coverageStarted ??= requested;
+            }
             if (page.UnsequencedRows)
                 ResetSource(source, source.Cursor, requested);
             foreach (var entry in page.Entries)
@@ -167,7 +174,7 @@ public sealed partial class KillfeedFeature
                 var valid = Valid(entry.Kill);
                 if (entry.Sequence != source.Cursor + 1 || !valid)
                     ResetSource(source, valid ? entry.Sequence - 1 : entry.Sequence, requested);
-                if (valid) ProcessKill(entry.Kill!, notify: Listening);
+                if (valid) ProcessKill(entry.Kill!, notify: Listening, ArrivalSource.EveKillPoll);
                 lock (_coverageGate)
                 {
                     source.Cursor = entry.Sequence;
@@ -274,7 +281,7 @@ public sealed partial class KillfeedFeature
     }
 
     private static bool IsUpstreamFailure(Exception ex)
-        => ex is UpstreamUnavailableException or HttpRequestException or OperationCanceledException or JsonException;
+        => ex is UpstreamUnavailableException or HttpRequestException or OperationCanceledException or JsonException or IOException;
 
     private static TimeSpan DelayAfter(Exception ex, TimeSpan prior)
         => ex is UpstreamUnavailableException { RetryAfter: { } retry } && retry > TimeSpan.Zero ? retry

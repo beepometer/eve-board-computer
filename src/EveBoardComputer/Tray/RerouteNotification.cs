@@ -52,6 +52,12 @@ internal sealed class RerouteNotification : Form
             declined ? Theme.Small : Theme.Body, Theme.Dim)
             .Also(label => label.MaximumSize = new Size(310, 0));
         content.Controls.Add(detail);
+        if (cue.Attribution is { } credit)
+        {
+            var tooltip = new ToolTip();
+            tooltip.SetToolTip(content, credit.Credit);
+            Disposed += (_, _) => tooltip.Dispose();
+        }
         if (CanStop)
         {
             var button = new Button { Text = "Stop", AutoSize = true, Padding = new Padding(7, 3, 7, 3) };

@@ -71,6 +71,7 @@ public sealed partial class RouteFeature : IBoardFeature
             return fix.Who?.CharacterId == id && RouteFor(fix).WarnCampOnRoute(camp, fix);
         };
         killfeed.BackfillRouteSystems = () => ActiveRoutes().SelectMany(route => route.BackfillRouteSystems()).ToArray();
+        killfeed.WatchedRouteLegs = () => ActiveRoutes().SelectMany(route => route.WatchedLegs()).ToArray();
     }
 
     public string Name => "route";
@@ -497,9 +498,10 @@ public sealed partial class RouteFeature : IBoardFeature
             CheckAutopilotStop(fix, now);
             if (Watch.Current is not { } route || State(fix, route) != "watching" || fix.Sde is not { } sde) return;
             var threats = _owner._killfeed.Threats;
-            var camps = threats.Camps(now);
+            var legs = RouteWatch.TravelLegs(route.Systems, route.Index, 3).ToList();
+            var camps = _owner._killfeed.RouteCamps(legs, sde, now);
             var kills = threats.Recent(now - TimeSpan.FromMinutes(20));
-            foreach (var leg in RouteWatch.TravelLegs(route.Systems, route.Index, 3))
+            foreach (var leg in legs)
             {
                 bool OnPath(long gate) => leg.Side(sde, gate) is not null;
                 var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
@@ -669,8 +671,9 @@ public sealed partial class RouteFeature : IBoardFeature
                 key: $"route-camp:{camp.GateId}:{stage}:{camp.Probability >= 0.7}", cooldown: TimeSpan.FromMinutes(20),
                 facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
                     new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
-                        last_kill = camp.LastKill, smartbombs = camp.Smartbombs, route = route.Source }, fix.Who?.CharacterId), delivery: delivery);
-            RecordWarning(fix, leg, side!, "Killmails", camp.LastKill, camp.Received, alert);
+                        last_kill = camp.LastKill, smartbombs = camp.Smartbombs, route = route.Source,
+                        attribution = camp.Cyno }, fix.Who?.CharacterId), delivery: delivery);
+            RecordWarning(fix, leg, side!, GateReport.CampSource(camp), camp.LastKill, camp.Received, alert);
             return alert is not null;
         }
     }

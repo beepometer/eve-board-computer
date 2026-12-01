@@ -24,22 +24,40 @@ public sealed partial class KillfeedFeature
     // This callback takes the route lock, so call it outside the coverage lock.
     internal Func<IEnumerable<long>>? BackfillRouteSystems { get; set; }
 
-    internal sealed record SourceHealth(string State, DateTime? Through);
-    internal sealed record FeedHealth(SourceHealth R2z2, SourceHealth EveKill, string Backfill);
+    internal sealed record SourceHealth(string State, DateTime? Through, ArrivalStats? Arrivals = null);
+    internal sealed record FeedHealth(SourceHealth R2z2, SourceHealth EveKill, string Backfill,
+        SourceHealth? EveKillSse = null, SourceHealth? KillmailStream = null);
 
     internal FeedHealth Diagnostics()
     {
+        lock (_receiptsGate)
         lock (_coverageGate)
-            return new(Health(_r2z2), Health(_eveKillSource), Listening ? _historyState : "Off");
+            return new(Health(_r2z2, ArrivalSource.R2z2, _settings.Current.ZkillR2z2, Freshness),
+                Health(_eveKillSource, ArrivalSource.EveKillPoll, PollEnabled, Freshness),
+                Listening && _settings.Current.ZkillR2z2 ? _historyState : "Off",
+                Health(_eveKillPush, ArrivalSource.EveKillSse, SseEnabled, Freshness),
+                Health(_killmailStreamSource, ArrivalSource.KillmailStream, KillmailStreamEnabled, LongPollFreshness));
 
-        SourceHealth Health(Source source)
+        SourceHealth Health(Source source, ArrivalSource transport, bool enabled, TimeSpan fresh)
         {
-            var state = !_settings.Current.Enabled || !_settings.Current.Killfeed ? "Off"
+            var state = !enabled || !_settings.Current.Enabled || !_settings.Current.Killfeed ? "Off"
                 : !Listening ? "Waiting"
-                : source.State == "Live" && source.LastHeadAt < Now - Freshness ? "Catching up" : source.State;
-            return new(state, source.Through);
+                : source.State == "Live" && !Current(source, fresh) ? "Catching up" : source.State;
+            return new(state, source.Through, Arrivals(transport));
         }
     }
+
+    internal bool FeedsDown()
+    {
+        lock (_coverageGate)
+            return !((_settings.Current.ZkillR2z2 && Current(_r2z2, Freshness))
+                || (PollEnabled && Current(_eveKillSource, Freshness))
+                || (SseEnabled && Current(_eveKillPush, Freshness))
+                || (KillmailStreamEnabled && Current(_killmailStreamSource, LongPollFreshness)));
+    }
+
+    private bool Current(Source source, TimeSpan fresh) => source.State == "Live"
+        && (source == _eveKillPush ? _sseContactAt : source.LastHeadAt) >= Now - fresh;
 
     private void AddWindow(List<Window> windows, Window window)
     {
@@ -101,10 +119,10 @@ public sealed partial class KillfeedFeature
     {
         if (!Listening) return false;
         lock (_coverageGate)
-            return (!requireLiveSource || Current(_r2z2) || Current(_eveKillSource))
+            return (!requireLiveSource || (_settings.Current.ZkillR2z2 && Current(_r2z2, Freshness))
+                    || (PollEnabled && Current(_eveKillSource, Freshness))
+                    || (includeSequences && SseEnabled && Current(_eveKillPush, Freshness) && _eveKillPush.LastHeadAt >= Now - Freshness))
                 && systems.All(system => Coverage(system, includeSequences).Any(window => window.From <= from && window.Through >= through));
-
-        bool Current(Source source) => source.State == "Live" && source.LastHeadAt >= Now - Freshness;
     }
 
     private Window? MissingWindow(long system, DateTime now)
@@ -126,7 +144,7 @@ public sealed partial class KillfeedFeature
     internal async Task<TimeSpan> StepBackfillAsync(CancellationToken stop)
     {
         var fix = _pilot.Now;
-        if (_history is null || !Listening || fix.Sde is not { } map)
+        if (_history is null || !_settings.Current.ZkillR2z2 || !Listening || fix.Sde is not { } map)
         {
             _historyBatch.Clear();
             return TimeSpan.FromSeconds(10);

@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
@@ -7,10 +8,11 @@ namespace EveBoardComputer.WebUi;
 internal static partial class WebUiEndpoints
 {
     internal sealed record Cue(string Tone, string Title, string? Place = null, string? Source = null,
-        int? ExtraJumps = null, string? Detail = null, int? Crossing = null, string? Pilot = null, long? PilotId = null, DateTime? At = null);
+        int? ExtraJumps = null, string? Detail = null, int? Crossing = null, string? Pilot = null, long? PilotId = null,
+        DateTime? At = null, CynoAttribution? Attribution = null);
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record GateEvidence(string Kind, string? Source, string Gate, string System, DateTime? At,
-        string Side, int? Kills = null, int? SpanMinutes = null);
+        string Side, int? Kills = null, int? SpanMinutes = null, CynoAttribution? Attribution = null);
     internal sealed record Gate(string System, string State, bool Checked = false, GateEvidence? Evidence = null);
     internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
         int Passed = 0, string? SetBy = null, int? WatchCrossing = null, bool WatchOnly = false, string? Issue = null, IReadOnlyList<string>? Stops = null);
@@ -113,20 +115,21 @@ internal static partial class WebUiEndpoints
     internal static Cue? RouteCue(RouteFeature.RerouteState? reroute, Route? route)
     {
         if (reroute?.Warning is { Braked: true } brake)
-            return new("waypoint-warning", brake.Title, brake.Place, Crossing: brake.Crossing);
+            return new("waypoint-warning", brake.Title, brake.Place, Crossing: brake.Crossing, Attribution: brake.Attribution);
         if (reroute?.Change is { Title: "Reroute failed" } failure)
         {
             var failureCrossing = GateAt(route, failure.Crossing) is { State: "camp" } gate && gate.System == failure.CampSystem
                 ? failure.Crossing : null;
             return new("waypoint-warning", failure.Detail ?? RouteFeature.NotRerouted, failure.Place,
-                Detail: failure.Reason, Crossing: failureCrossing);
+                Detail: failure.Reason, Crossing: failureCrossing, Attribution: failure.Attribution);
         }
         if (reroute?.Warning is { Crossing: { } crossing, Reason: { } reason }
             && GateAt(route, crossing) is { State: "camp" } warnedGate)
-            return new("warning", reroute.Warning.Title, warnedGate.System, Detail: reason, Crossing: crossing);
+            return new("warning", reroute.Warning.Title, warnedGate.System, Detail: reason, Crossing: crossing,
+                Attribution: reroute.Warning.Attribution);
         if (reroute?.Change is { Title: "Rerouted" } change)
             return new("reroute", change.Title, change.CampSystem, ExtraJumps: change.ExtraJumps,
-                Detail: change.Crossing is { } avoided ? $"{avoided} ahead" : null);
+                Detail: change.Crossing is { } avoided ? $"{avoided} ahead" : null, Attribution: change.Attribution);
         return null;
     }
 
@@ -140,13 +143,13 @@ internal static partial class WebUiEndpoints
             var evidence = gate.Report is { } report ? Evidence(report) :
                 warning?.Crossing == index + 1 && warning.CampSide is { } side
                     ? new("likely_camp", null, warning.Place ?? gate.System,
-                        warning.CampSystem ?? gate.System, warning.Expires?.AddMinutes(-5), side)
+                        warning.CampSystem ?? gate.System, warning.Expires?.AddMinutes(-5), side, Attribution: warning.Attribution)
                     : null;
             return new Gate(gate.System, gate.State, gate.Checked, evidence);
         }).ToArray();
 
         static GateEvidence Evidence(GateReport report) => new(report.Kind, report.Source, report.Gate, report.System,
-            report.At, report.Side, report.Kills, report.SpanMinutes);
+            report.At, report.Side, report.Kills, report.SpanMinutes, report.Attribution);
     }
 
     internal static PhoneEvent Event(Alert alert)

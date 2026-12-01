@@ -13,6 +13,8 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 - **Wormhole statics table** (`system_static.csv`) — from [Pathfinder](https://github.com/exodus4d/pathfinder), MIT, Copyright (c) 2017 Mark Friedrich. Its license is saved next to the file (`PATHFINDER-LICENSE.txt`).
 - **Wormhole systems, wormhole types, effects and signature sites** — from [WormholeSystems](https://github.com/wormholesystems/wormholesystems), MIT, Copyright (c) 2026 WormholeSystems. Its license is saved next to the files (`WORMHOLESYSTEMS-LICENSE.txt`).
 - **Killmails and pilot statistics** — [zKillboard](https://zkillboard.com).
+- **Live killmails** — [killmail.stream](https://killmail.stream/) and [EVE-KILL](https://api.eve-kill.com/api/feed).
+- **Gate camp cross-check** — [EVE-CYNO DATA](https://data.eve-cyno.dev/docs/tools/get_gate_camps). Camp displays include the upstream source and licence information from the API under the [EVE-CYNO terms](https://data.eve-cyno.dev/terms).
 - **Pilot behaviour profiles** (cyno deaths, bait, awoxing) — [EVE-KILL](https://eve-kill.com), open source.
 - **Price history and live prices** — [Mokaam](https://www.mokaam.dk) and [EVE Tycoon](https://evetycoon.com).
 - **Monthly kill baseline** — CCP's Monthly Economic Report data (kill dump), downloaded monthly and reduced to per-system hourly counts.

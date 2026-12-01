@@ -236,7 +236,7 @@ public sealed class ZkillLiveTests
 
         Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
         Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
-        Assert.Equal(before with { State = "Catching up" }, feature.Diagnostics().R2z2);
+        Assert.Equal(before with { State = "Catching up", Arrivals = new(2, null) }, feature.Diagnostics().R2z2);
         Assert.Equal(TimeSpan.FromSeconds(6), await feature.StepAsync(default));
         Assert.Equal([101L, 102L], seen);
         Assert.Equal(["sequence", "101", "101", "101", "102", "103", "sequence"], handler.Requests.Select(r => r.Path));
