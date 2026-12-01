@@ -4,6 +4,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace EveBoardComputer.Esi;
 
@@ -32,10 +35,15 @@ public sealed partial class EsiClient : IDisposable
     // contract scan of a busy region cannot evict the small polled routes and their ETags.
     private readonly MemoryCache _bulkCache;
 
-    // ESI error-limit state (shared across concurrent tool calls)
-    private readonly object _errorLimitLock = new();
-    private int _errorLimitRemaining = 100;
-    private DateTimeOffset _errorLimitReset = DateTimeOffset.MinValue;
+    private readonly object _readsLock = new();
+    private readonly Dictionary<CacheKey, PendingRead> _reads = [];
+
+    private sealed class PendingRead
+    {
+        internal readonly CancellationTokenSource Stop = new();
+        internal readonly TaskCompletionSource<CachedResponse?> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Waiters;
+    }
 
     /// <summary>The ESI compatibility date this build pins.</summary>
     public string CompatibilityDate => _options.CompatibilityDate;
@@ -61,14 +69,19 @@ public sealed partial class EsiClient : IDisposable
         };
     }
 
-    private readonly record struct CacheKey(string Url, Caller Caller);
+    private readonly record struct CacheKey(string Url, Caller Caller, Guid? Grant, string? Scopes);
 
-    public EsiClient(HttpClient httpClient, EsiClientOptions options, ILogger<EsiClient> logger, TimeProvider? time = null)
+    public EsiClient(HttpClient httpClient, EsiClientOptions options, ILogger<EsiClient> logger, TimeProvider? time = null, string? sharedRateFolder = null)
     {
         _httpClient = httpClient;
         _options = options;
         _logger = logger;
         _time = time ?? TimeProvider.System;
+        if (sharedRateFolder is not null)
+        {
+            _rateFile = Path.Combine(Path.GetFullPath(sharedRateFolder), $"esi-limits-{RateStateId(_options.BaseUrl)}.json");
+            _rateMutex = $@"Local\EveBoardComputer.ESI.{RateStateId(_rateFile.ToUpperInvariant())}";
+        }
 
         _httpClient.BaseAddress = new Uri(_options.BaseUrl);
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(_options.UserAgent);
@@ -106,23 +119,77 @@ public sealed partial class EsiClient : IDisposable
     /// </summary>
     public async Task<EsiPage<T>> GetPageAsync<T>(string path, EsiAuth? auth, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        auth?.CheckGrant();
         var url = AppendDatasource(path);
-        var route = new RateRoute("GET", Template(path));
         var caller = Caller.For(auth);
-        var cacheKey = new CacheKey(url, caller);
+        var key = new CacheKey(url, caller, auth?.GrantId, auth?.CachePartition);
         var cache = IsBulkRoute(path) ? _bulkCache : _cache;
-        var cached = cache.Get<CachedResponse>(cacheKey);
-
-        if (cached?.FreshUntil is { } expires && Now < expires)
+        PendingRead? read = null;
+        var start = false;
+        CachedResponse? cached;
+        lock (_readsLock)
         {
-            _logger.LogDebug("ESI cache hit (fresh until {Expires}) for {Url}", expires, url);
-            return cached.Read<T>();
+            cached = cache.Get<CachedResponse>(key);
+            if (!(cached?.FreshUntil is { } expires && Now < expires))
+            {
+                start = !_reads.TryGetValue(key, out read);
+                if (start) _reads[key] = read = new PendingRead();
+                read!.Waiters++;
+            }
         }
 
+        if (read is null)
+        {
+            auth?.CheckGrant();
+            return cached!.Read<T>();
+        }
+        if (start) _ = CompleteReadAsync();
+        try
+        {
+            var response = await read.Result.Task.WaitAsync(ct);
+            auth?.CheckGrant();
+            return response is null ? new EsiPage<T>(default, 0) : response.Read<T>();
+        }
+        finally
+        {
+            lock (_readsLock)
+            {
+                if (--read.Waiters == 0 && _reads.GetValueOrDefault(key) == read)
+                {
+                    _reads.Remove(key);
+                    read.Stop.Cancel();
+                }
+            }
+        }
+
+        async Task CompleteReadAsync()
+        {
+            CachedResponse? response = null;
+            Exception? error = null;
+            try { response = await ReadResponseAsync(path, key, cache, cached, auth, read.Stop.Token); }
+            catch (Exception ex) { error = ex; }
+            lock (_readsLock)
+            {
+                if (_reads.GetValueOrDefault(key) == read) _reads.Remove(key);
+                read.Stop.Dispose();
+            }
+            if (error is OperationCanceledException canceled) read.Result.TrySetCanceled(canceled.CancellationToken);
+            else if (error is not null) read.Result.TrySetException(error);
+            else read.Result.TrySetResult(response);
+        }
+    }
+
+    private async Task<CachedResponse?> ReadResponseAsync(string path, CacheKey cacheKey, MemoryCache cache,
+        CachedResponse? cached, EsiAuth? auth, CancellationToken ct)
+    {
+        var url = cacheKey.Url;
+        var route = new RateRoute("GET", Template(path));
+        var caller = cacheKey.Caller;
         for (var attempt = 0; ; attempt++)
         {
-            await WaitIfErrorLimitExhaustedAsync(ct);
             await GuardAsync(route, caller, ct);
+            auth?.CheckGrant();
 
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             if (auth is not null)
@@ -143,7 +210,8 @@ public sealed partial class EsiClient : IDisposable
             {
                 _logger.LogDebug("ESI cache hit (304) for {Url}", url);
                 var pages304 = ReadPages(response) ?? cached.Pages;
-                return Cache(cache, cacheKey, response, cached with { Pages = pages304 }).Read<T>();
+                ct.ThrowIfCancellationRequested();
+                return Cache(cache, cacheKey, auth, response, cached with { Pages = pages304 });
             }
 
             if (retryAt is { } deadline)
@@ -154,14 +222,15 @@ public sealed partial class EsiClient : IDisposable
 
             if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NoContent)
             {
-                return new EsiPage<T>(default, 0);
+                return null;
             }
 
             await EnsureSuccessAsync(response, url, ct);
 
             var body = await response.Content.ReadAsByteArrayAsync(ct);
             var pages = ReadPages(response);
-            return Cache(cache, cacheKey, response, new CachedResponse(null, body, pages)).Read<T>();
+            ct.ThrowIfCancellationRequested();
+            return Cache(cache, cacheKey, auth, response, new CachedResponse(null, body, pages));
         }
     }
 
@@ -175,7 +244,6 @@ public sealed partial class EsiClient : IDisposable
 
         for (var attempt = 0; ; attempt++)
         {
-            await WaitIfErrorLimitExhaustedAsync(ct);
             await GuardAsync(route, default, ct);
 
             using var request = new HttpRequestMessage(HttpMethod.Post, url);
@@ -212,7 +280,6 @@ public sealed partial class EsiClient : IDisposable
         var caller = Caller.For(auth);
         for (var attempt = 0; ; attempt++)
         {
-            await WaitIfErrorLimitExhaustedAsync(ct);
             await GuardAsync(route, caller, ct);
             using var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", auth.AccessToken);
@@ -303,8 +370,9 @@ public sealed partial class EsiClient : IDisposable
     // so a shared memoized instance would leak one caller's changes into the next.
     private static T? Deserialize<T>(byte[] body) => JsonSerializer.Deserialize<T>(body, JsonOptions);
 
-    private CachedResponse Cache(MemoryCache cache, CacheKey key, HttpResponseMessage response, CachedResponse entry)
+    private CachedResponse Cache(MemoryCache cache, CacheKey key, EsiAuth? auth, HttpResponseMessage response, CachedResponse entry)
     {
+        auth?.CheckGrant();
         var policy = response.Headers.CacheControl ?? entry.Policy;
         var expires = response.Content.Headers.Expires ?? entry.Expires;
         var etag = response.Headers.ETag?.ToString() ?? entry.ETag;
@@ -327,60 +395,30 @@ public sealed partial class EsiClient : IDisposable
             return entry;
         }
 
-        cache.Set(key, entry, new MemoryCacheEntryOptions
+        var options = new MemoryCacheEntryOptions
         {
             // In-memory footprint: UTF-8 body, UTF-16 key, plus entry overhead
             Size = entry.Body.Length + key.Url.Length * sizeof(char) + 64,
             SlidingExpiration = CacheSlidingExpiration
-        });
+        };
+        if (auth?.Retired is { CanBeCanceled: true } retired)
+            options.AddExpirationToken(new CancellationChangeToken(retired));
+        cache.Set(key, entry, options);
         return entry;
-    }
-
-    private async Task WaitIfErrorLimitExhaustedAsync(CancellationToken ct)
-    {
-        TimeSpan delay;
-        lock (_errorLimitLock)
-        {
-            var now = Now;
-            if (_errorLimitRemaining > 5 || now >= _errorLimitReset)
-            {
-                return;
-            }
-            delay = _errorLimitReset - now;
-        }
-
-        _logger.LogWarning("ESI error limit nearly exhausted. Waiting {Delay}s before next request.", delay.TotalSeconds);
-        await Task.Delay(delay, _time, ct);
     }
 
     private void TrackErrorLimits(HttpResponseMessage response)
     {
-        int? remain = null;
-        int? resetSeconds = null;
+        if (!response.Headers.TryGetValues("X-ESI-Error-Limit-Remain", out var remainValues)
+            || !int.TryParse(remainValues.FirstOrDefault(), out var remaining) || remaining > 5
+            || !response.Headers.TryGetValues("X-ESI-Error-Limit-Reset", out var resetValues)
+            || !int.TryParse(resetValues.FirstOrDefault(), out var seconds) || seconds <= 0) return;
 
-        if (response.Headers.TryGetValues("X-ESI-Error-Limit-Remain", out var remainValues)
-            && int.TryParse(remainValues.FirstOrDefault(), out var r))
+        WithRateState(state =>
         {
-            remain = r;
-        }
-        if (response.Headers.TryGetValues("X-ESI-Error-Limit-Reset", out var resetValues)
-            && int.TryParse(resetValues.FirstOrDefault(), out var s))
-        {
-            resetSeconds = s;
-        }
-
-        if (remain is null && resetSeconds is null)
-        {
-            return;
-        }
-
-        lock (_errorLimitLock)
-        {
-            if (remain is not null)
-                _errorLimitRemaining = remain.Value;
-            if (resetSeconds is not null)
-                _errorLimitReset = Now.AddSeconds(resetSeconds.Value);
-        }
+            state.ErrorRetryAt = Latest(state.ErrorRetryAt, Now.AddSeconds(seconds));
+            return (true, true);
+        });
     }
 
     private static int? ReadPages(HttpResponseMessage response)
@@ -401,7 +439,20 @@ public sealed partial class EsiClient : IDisposable
 }
 
 /// <summary>An SSO access token for one character.</summary>
-public sealed record EsiAuth(long CharacterId, string AccessToken, string? ApplicationId = null);
+public sealed record EsiAuth(long CharacterId, string AccessToken, string? ApplicationId = null)
+{
+    internal Guid? GrantId { get; init; }
+    internal string? ScopeKey { get; init; }
+    internal CancellationToken Retired { get; init; }
+    internal string CachePartition => ScopeKey ?? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AccessToken)));
+    internal static string ScopePartition(IEnumerable<string> scopes) => string.Join(' ', scopes.Distinct().Order(StringComparer.Ordinal));
+
+    internal void CheckGrant()
+    {
+        if (Retired.IsCancellationRequested)
+            throw new Auth.SsoException("The EVE login changed.");
+    }
+}
 
 /// <summary>One ESI response plus the route's total page count (X-Pages).</summary>
 public sealed record EsiPage<T>(T? Data, int TotalPages)

@@ -58,6 +58,8 @@ public sealed class DataSetup
     public string? Progress { get; private set; }
     internal int? DownloadPercent { get; private set; }
     public string? DownloadProblem { get; private set; }
+    internal long SdeDownloadLimit { get; init; } = 512L * 1024 * 1024;
+    internal TimeSpan SdeDownloadDeadline { get; init; } = TimeSpan.FromMinutes(15);
     internal TimeSpan BodyInactivityTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     public bool SdeInstalled => _sde.HasArchive;
@@ -134,7 +136,7 @@ public sealed class DataSetup
     private async Task DownloadSdeCoreAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_sde.ZipPath)!);
-        await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", ct, async (archive, stop) =>
+        await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", ct, SdeDownloadLimit, SdeDownloadDeadline, async (archive, stop) =>
         {
             DownloadPercent = null;
             Progress = "Validating static data…";
@@ -150,11 +152,11 @@ public sealed class DataSetup
     private async Task DownloadStaticsCoreAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(_paths.Wormholes);
-        await DownloadAsync(StaticsUrl, Path.Combine(_paths.Wormholes, "system_static.csv"), "wormhole statics", ct);
-        await DownloadAsync(StaticsLicenseUrl, Path.Combine(_paths.Wormholes, "PATHFINDER-LICENSE.txt"), "wormhole statics license", ct);
+        await DownloadTableAsync(StaticsUrl, Path.Combine(_paths.Wormholes, "system_static.csv"), "wormhole statics", ct);
+        await DownloadTableAsync(StaticsLicenseUrl, Path.Combine(_paths.Wormholes, "PATHFINDER-LICENSE.txt"), "wormhole statics license", ct);
         foreach (var file in WormholeData.Files)
-            await DownloadAsync($"{WormholeSystemsBase}data/static/{file}", Path.Combine(_paths.Wormholes, file), $"wormhole data ({file})", ct);
-        await DownloadAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(_paths.Wormholes, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", ct);
+            await DownloadTableAsync($"{WormholeSystemsBase}data/static/{file}", Path.Combine(_paths.Wormholes, file), $"wormhole data ({file})", ct);
+        await DownloadTableAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(_paths.Wormholes, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", ct);
         RaiseUpdated(StaticDataKind.Wormholes);
     }
 
@@ -177,7 +179,7 @@ public sealed class DataSetup
             var zip = Path.Combine(_paths.Root, "mer.zip");
             try
             {
-                await DownloadAsync(url, zip, $"CCP economic report {month}", ct);
+                await DownloadAsync(url, zip, $"CCP economic report {month}", ct, 512L * 1024 * 1024, TimeSpan.FromMinutes(15));
                 Progress = "Building the danger baseline…";
                 var baseline = await Task.Run(() => DangerBaseline.FromMerZip(zip, month), ct);
                 baseline.SaveTo(_paths.DangerBaseline);
@@ -195,9 +197,12 @@ public sealed class DataSetup
         return current?.Month;
     }
 
+    private Task DownloadTableAsync(string url, string target, string label, CancellationToken ct)
+        => DownloadAsync(url, target, label, ct, 32L * 1024 * 1024, TimeSpan.FromMinutes(2));
+
     /// <summary>Stream a file to disk via a temp name, reporting progress.</summary>
     private async Task DownloadAsync(string url, string target, string label, CancellationToken ct,
-        Func<string, CancellationToken, Task>? install = null)
+        long maxBytes, TimeSpan deadline, Func<string, CancellationToken, Task>? install = null)
     {
         // The tray and the MCP process may both be downloading.
         var tmp = $"{target}.{Environment.ProcessId}.{Guid.NewGuid():N}.download";
@@ -205,11 +210,21 @@ public sealed class DataSetup
         Progress = $"Downloading {label}…";
         try
         {
-            using var client = Client();
-            using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
+            using (var download = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                response.EnsureSuccessStatusCode();
-                await DownloadBodyAsync(response.Content, tmp, label, ct);
+                download.CancelAfter(deadline);
+                try
+                {
+                    using var client = Client();
+                    using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, download.Token);
+                    response.EnsureSuccessStatusCode();
+                    await DownloadBodyAsync(response.Content, tmp, label, maxBytes, download.Token);
+                    download.Token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && download.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"Download took too long for {label}.", ex);
+                }
             }
             if (install is not null)
             {
@@ -239,8 +254,10 @@ public sealed class DataSetup
         }
     }
 
-    private async Task DownloadBodyAsync(HttpContent content, string path, string label, CancellationToken ct)
+    private async Task DownloadBodyAsync(HttpContent content, string path, string label, long maxBytes, CancellationToken ct)
     {
+        var total = content.Headers.ContentLength;
+        if (total > maxBytes) throw new InvalidDataException($"Download too large for {label}.");
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
@@ -248,7 +265,6 @@ public sealed class DataSetup
             await using var src = await content.ReadAsStreamAsync(idle.Token);
             idle.CancelAfter(Timeout.InfiniteTimeSpan);
             await using var dst = File.Create(path);
-            var total = content.Headers.ContentLength;
             var buffer = new byte[1 << 16];
             long done = 0;
             while (true)
@@ -257,8 +273,9 @@ public sealed class DataSetup
                 var read = await src.ReadAsync(buffer.AsMemory(), idle.Token);
                 idle.CancelAfter(Timeout.InfiniteTimeSpan);
                 if (read == 0) return;
-                await dst.WriteAsync(buffer.AsMemory(0, read), ct);
                 done += read;
+                if (done > maxBytes) throw new InvalidDataException($"Download too large for {label}.");
+                await dst.WriteAsync(buffer.AsMemory(0, read), ct);
                 DownloadPercent = total is > 0 ? (int)Math.Clamp(done * 100 / total.Value, 0, 100) : null;
                 Progress = DownloadPercent is { } percent ? $"Downloading {label}: {percent}%" : $"Downloading {label}: {done / 1_048_576} MB";
             }

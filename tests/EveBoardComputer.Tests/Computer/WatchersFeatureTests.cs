@@ -48,8 +48,8 @@ public sealed class WatchersFeatureTests
             };
         });
         using var replay = new ReplayEngine(Start, new ComputerConfig(), esi);
-        var first = Login(replay, 1);
-        var second = Login(replay, 2);
+        var first = Login(replay, 1, SsoOptions.DefaultReadScopes);
+        var second = Login(replay, 2, SsoOptions.DefaultReadScopes);
         replay.Pilot.SetWho(first);
         var watch = replay.Get<WatchersFeature>();
 
@@ -221,9 +221,105 @@ public sealed class WatchersFeatureTests
         }
     }
 
-    private static StoredCharacter Login(ReplayEngine replay, long id)
+    [Fact]
+    public async Task TrackingGrantDoesNotPollDeadlinesAndANewGrantOnlyPollsItsAllowedSource()
     {
-        var pilot = new StoredCharacter(id, $"Pilot {id}", $"refresh-{id}", [TradingOrderService.OrdersScope], Start);
+        var clock = new FakeTimeProvider(Start);
+        var paths = new List<string>();
+        using var esi = Client(clock, request =>
+        {
+            paths.Add(request.RequestUri!.AbsolutePath);
+            return Json(Array.Empty<object>());
+        });
+        using var replay = new ReplayEngine(Start, new ComputerConfig(), esi);
+        var watch = replay.Get<WatchersFeature>();
+        var tracking = Login(replay, 1, SsoOptions.DefaultScopes);
+        await watch.CheckDeadlinesAsync(tracking, default);
+        Assert.Empty(paths);
+        Assert.All(Assert.Single(watch.Deadlines()).Checks, check => Assert.Equal("permission_required", check.State));
+
+        var skills = Login(replay, 1, ["esi-skills.read_skillqueue.v1"]);
+        await watch.CheckDeadlinesAsync(skills, default);
+        Assert.Equal(["/characters/1/skillqueue"], paths);
+        Assert.Equal("ready", Assert.Single(watch.Deadlines()).Checks.Single(c => c.Source == "Skills").State);
+
+        Login(replay, 1, SsoOptions.DefaultScopes);
+        await watch.CheckDeadlinesAsync(skills, default);
+        Assert.Single(paths);
+        Assert.All(Assert.Single(watch.Deadlines()).Checks, check => Assert.Equal("permission_required", check.State));
+    }
+
+    [Fact]
+    public async Task ChangelogReportsBreakingAndRemovedEntriesNewerThanThePinnedDate()
+    {
+        var clock = new FakeTimeProvider(Start);
+        using var esi = Client(clock, _ => Json(new
+        {
+            changelog = new Dictionary<string, object>
+            {
+                ["2026-11-21"] = new[]
+                {
+                    Entry("breaking", "/breaking", "2026-11-21"),
+                    Entry("removed", "/removed", "2026-11-21"),
+                    Entry("added", "/added", "2026-11-21"),
+                    Entry("breaking", "/pinned", "2026-11-19")
+                }
+            }
+        }));
+        using var replay = new ReplayEngine(Start, new ComputerConfig(), esi);
+        var watchers = replay.Get<WatchersFeature>();
+        await watchers.CheckEsiChangelogAsync(default);
+        var alert = Assert.Single(replay.Alerts.All, alert => alert.RuleId == "esi.changelog");
+        Assert.Contains("GET /breaking", alert.Text);
+        Assert.Contains("GET /removed", alert.Text);
+        Assert.DoesNotContain("GET /added", alert.Text);
+        Assert.DoesNotContain("GET /pinned", alert.Text);
+        replay.Time.Advance(TimeSpan.FromDays(1));
+        await watchers.CheckEsiChangelogAsync(default);
+        Assert.Single(replay.Alerts.All, alert => alert.RuleId == "esi.changelog");
+
+        static object Entry(string type, string path, string date)
+            => new { type, path, method = "GET", compatibility_date = date };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrivateCacheCannotOutliveAReplacementLogin(bool sameGrant)
+    {
+        const string path = "/characters/1/wallet";
+        var (esi, handler) = TestEsiClientFactory.Create();
+        using (esi)
+        using (var replay = new ReplayEngine(Start, new ComputerConfig(), esi))
+        {
+            handler.QueueResponse(HttpStatusCode.OK, 100, etag: "private", cacheControl: "max-age=3600");
+            var broad = Login(replay, 1, ["esi-wallet.read_character_wallet.v1"]);
+            var sso = replay.Get<EveSsoService>();
+            var me = replay.Get<CharacterDataService>();
+            var oldAuth = await sso.GetAuthAsync(1, default);
+            Assert.Equal(100, (await me.GetRawAsync(broad, path, default)).Data.GetInt32());
+            Assert.Equal(100, (await me.GetRawAsync(broad, path, default)).Data.GetInt32());
+            Assert.Single(handler.Requests);
+
+            var narrow = broad with
+            {
+                GrantId = sameGrant ? broad.GrantId : Guid.NewGuid(),
+                Scopes = SsoOptions.DefaultScopes.ToList()
+            };
+            replay.Get<TokenStore>().Upsert(narrow);
+            sso.SeedAccessToken(1, "narrow", TimeSpan.FromHours(1));
+            handler.QueueResponse(HttpStatusCode.Forbidden);
+            var forbidden = await Assert.ThrowsAsync<EsiApiException>(() => me.GetRawAsync(narrow, path, default));
+            Assert.Equal(403, forbidden.StatusCode);
+            Assert.Empty(handler.LastRequest.Headers.IfNoneMatch);
+            await Assert.ThrowsAsync<SsoException>(() => esi.GetAsync<int>(path, oldAuth));
+            Assert.Equal(2, handler.Requests.Count);
+        }
+    }
+
+    private static StoredCharacter Login(ReplayEngine replay, long id, IEnumerable<string>? scopes = null)
+    {
+        var pilot = new StoredCharacter(id, $"Demo Pilot {id}", $"refresh-{id}", scopes?.ToList() ?? [TradingOrderService.OrdersScope], Start);
         replay.Get<TokenStore>().Upsert(pilot);
         replay.Get<EveSsoService>().SeedAccessToken(id, $"token-{id}", TimeSpan.FromHours(1));
         return pilot;

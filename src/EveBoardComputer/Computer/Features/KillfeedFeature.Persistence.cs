@@ -5,13 +5,16 @@ namespace EveBoardComputer.Computer;
 
 public sealed partial class KillfeedFeature
 {
-    private sealed record SourceCursor(long Cursor, DateTime? From, DateTime? Through);
+    private sealed record SourceCursor(long Cursor, DateTime? From, DateTime? Through, SequenceProgress? Progress,
+        DateTime? SequenceThrough);
     private sealed record Checkpoint(SourceCursor R2z2, SourceCursor EveKill, DateTime? Started,
-        List<Window> Live, Dictionary<long, List<Window>> Systems, List<ThreatField.Kill> Sightings);
+        List<Window> Live, List<Window>? Sequences, Dictionary<long, List<Window>> Systems, List<ThreatField.Kill> Sightings);
 
     private readonly string? _checkpointPath;
     private bool _restorePending = true;
-    private DateTime _checkpointAt;
+    private long _checkpointRevision;
+    private long _savedRevision;
+    private readonly SemaphoreSlim _checkpointWriter = new(1, 1);
 
     private void RestoreCheckpoint()
     {
@@ -32,6 +35,7 @@ public sealed partial class KillfeedFeature
                 Restore(_eveKillSource, saved.EveKill);
                 _coverageStarted = saved.Started;
                 _liveWindows = saved.Live.Where(Recent).ToList();
+                _sequenceWindows = saved.Sequences?.Where(Recent).ToList() ?? [];
                 _systemWindows = saved.Systems.ToDictionary(pair => pair.Key, pair => pair.Value.Where(Recent).ToList());
 
                 // Restore evidence without replaying alerts. Both routes need the kills
@@ -46,7 +50,8 @@ public sealed partial class KillfeedFeature
                 bool Recent(Window window) => window.Through <= now && window.Through >= now - ThreatField.Memory
                     && window.From <= window.Through;
                 bool ValidCursor(SourceCursor source) => source.Cursor is >= 0 and < long.MaxValue
-                    && !(source.From > now) && !(source.Through > now);
+                    && !(source.From > now) && !(source.Through > now) && !(source.SequenceThrough > now)
+                    && !(source.Progress?.Contact > now) && !(source.Progress?.Pending > now);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
@@ -60,37 +65,55 @@ public sealed partial class KillfeedFeature
         source.Cursor = cursor.Cursor;
         source.From = cursor.From;
         source.Through = cursor.Through;
+        source.Progress = cursor.Progress;
+        source.SequenceThrough = cursor.SequenceThrough;
         source.State = "Catching up";
     }
 
-    private void SaveCheckpoint(bool force = false)
+    private async Task<TimeSpan> StepCheckpointAsync(CancellationToken stop)
     {
-        lock (_coverageGate)
-        {
-            if (_checkpointPath is not { } path || _r2z2.Cursor == 0 && _eveKillSource.Cursor == 0) return;
-            var now = Now;
-            // Catch-up can replay this batch after a sudden exit.
-            if (!force && now - _checkpointAt < TimeSpan.FromSeconds(6)) return;
-            _checkpointAt = now;
-            try
-            {
-                foreach (var (system, windows) in _systemWindows.ToArray())
-                {
-                    windows.RemoveAll(window => now - window.Through > ThreatField.Memory);
-                    if (windows.Count == 0) _systemWindows.Remove(system);
-                }
-                var sightings = _threats.Recent(now - ThreatField.Memory).FindAll(kill => kill.KillmailId > 0);
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(new Checkpoint(
-                    Cursor(_r2z2), Cursor(_eveKillSource), _coverageStarted, _liveWindows, _systemWindows, sightings)));
-                File.Move(path + ".tmp", path, overwrite: true);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogWarning(ex, "Could not save killfeed checkpoint");
-            }
-        }
+        await FlushCheckpointAsync();
+        return TimeSpan.FromMinutes(1);
     }
 
-    private static SourceCursor Cursor(Source source) => new(source.Cursor, source.From, source.Through);
+    internal async Task FlushCheckpointAsync()
+    {
+        if (_checkpointPath is not { } path) return;
+        await _checkpointWriter.WaitAsync();
+        try
+        {
+            Checkpoint snapshot;
+            long revision;
+            lock (_coverageGate)
+            {
+                revision = _checkpointRevision;
+                if (revision == _savedRevision) return;
+                var cutoff = Now - ThreatField.Memory;
+                foreach (var (system, windows) in _systemWindows.ToArray())
+                {
+                    windows.RemoveAll(window => window.Through < cutoff);
+                    if (windows.Count == 0) _systemWindows.Remove(system);
+                }
+                snapshot = new(Cursor(_r2z2), Cursor(_eveKillSource), _coverageStarted,
+                    _liveWindows.Where(window => window.Through >= cutoff).ToList(),
+                    _sequenceWindows.Where(window => window.Through >= cutoff).ToList(),
+                    _systemWindows.ToDictionary(pair => pair.Key, pair => pair.Value.ToList()),
+                    _threats.Recent(cutoff).FindAll(kill => kill.KillmailId > 0));
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await using (var file = File.Create(path + ".tmp"))
+                await JsonSerializer.SerializeAsync(file, snapshot);
+            File.Move(path + ".tmp", path, overwrite: true);
+            _savedRevision = revision;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not save killfeed checkpoint");
+        }
+        finally { _checkpointWriter.Release(); }
+    }
+
+    private static SourceCursor Cursor(Source source)
+        => new(source.Cursor, source.From, source.Through, source.Progress, source.SequenceThrough);
 }

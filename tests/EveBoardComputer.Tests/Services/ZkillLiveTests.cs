@@ -192,7 +192,7 @@ public sealed class ZkillLiveTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AFeedPauseRetainsTheVerifiedWindowUntilTheSameSequenceIsRead(bool throttled)
+    public async Task AFeedPauseRetainsTheCursorUntilTheSameSequenceIsRead(bool throttled)
     {
         using var replay = new ReplayEngine(Now, new ComputerConfig());
         replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
@@ -241,7 +241,7 @@ public sealed class ZkillLiveTests
         Assert.Equal([101L, 102L], seen);
         Assert.Equal(["sequence", "101", "101", "101", "102", "103", "sequence"], handler.Requests.Select(r => r.Path));
         Assert.Equal("Live", feature.Diagnostics().R2z2.State);
-        Assert.Equal(feature.Diagnostics().R2z2.Through, feature.CoveredThrough(ReplayEngine.Tama, before.Through!.Value));
-        Assert.True(feature.Diagnostics().R2z2.Through > before.Through);
+        Assert.Null(feature.Diagnostics().R2z2.Through);
+        Assert.Null(feature.CoveredThrough(ReplayEngine.Tama, Now));
     }
 }

@@ -7,11 +7,16 @@ namespace EveBoardComputer.Computer;
 
 public sealed partial class KillfeedFeature
 {
+    private sealed record SequenceProgress(DateTime From, DateTime Contact, DateTime? Pending = null);
+
     private sealed class Source
     {
         public long Cursor { get; set; }
         public DateTime? From { get; set; }
         public DateTime? Through { get; set; }
+        public DateTime? LastHeadAt { get; set; }
+        public SequenceProgress? Progress { get; set; }
+        public DateTime? SequenceThrough { get; set; }
         public string State { get; set; } = "Waiting";
         public TimeSpan Backoff { get; set; }
     }
@@ -19,7 +24,6 @@ public sealed partial class KillfeedFeature
     private readonly Source _r2z2 = new();
     private readonly Source _eveKillSource = new();
     private int _misses;
-    private bool _missingR2z2Entry;
 
     private bool Listening => _settings.Current is { Enabled: true, Killfeed: true } && _pilot.Now.Near.Count > 0;
 
@@ -27,14 +31,14 @@ public sealed partial class KillfeedFeature
     {
         using var run = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var loops = new[] { FollowAsync(StepAsync, run.Token), FollowAsync(StepEveKillAsync, run.Token),
-            FollowAsync(StepBackfillAsync, run.Token) };
+            FollowAsync(StepBackfillAsync, run.Token), FollowAsync(StepCheckpointAsync, run.Token) };
         try
         {
             await Task.WhenAny(loops);
             await run.CancelAsync();
             await Task.WhenAll(loops);
         }
-        finally { SaveCheckpoint(force: true); }
+        finally { await FlushCheckpointAsync(); }
     }
 
     private async Task FollowAsync(Func<CancellationToken, Task<TimeSpan>> step, CancellationToken stop)
@@ -52,7 +56,10 @@ public sealed partial class KillfeedFeature
         if (listening) RestoreCheckpoint();
         lock (_coverageGate)
         {
-            if (!listening || !(source.Through >= Now - Freshness))
+            var now = Now;
+            if (!listening || source.Progress?.Contact < now - Freshness)
+                BreakSequence(source);
+            if (!listening || !(source.LastHeadAt >= now - Freshness))
                 source.State = "Catching up";
         }
         return listening;
@@ -64,11 +71,11 @@ public sealed partial class KillfeedFeature
         if (!StartStep(_r2z2)) return TimeSpan.FromSeconds(10);
         try
         {
-            long? head = null;
+            KillFeedHead? head = null;
             if (_r2z2.Cursor == 0)
             {
                 head = await _feed.LiveSequenceAsync(stop);
-                ResetSource(_r2z2, head.Value + 1, Now);
+                ResetSource(_r2z2, head.Sequence + 1, Now);
             }
 
             LiveKill? kill;
@@ -90,12 +97,12 @@ public sealed partial class KillfeedFeature
 
             ProcessKill(kill, notify: Listening);
             _misses = 0;
-            _missingR2z2Entry = false;
             lock (_coverageGate)
             {
                 _r2z2.Cursor++;
+                NoteSequenceContact(_r2z2, processed: true);
                 _r2z2.Backoff = TimeSpan.Zero;
-                SaveCheckpoint();
+                _checkpointRevision++;
             }
             return TimeSpan.Zero;
         }
@@ -109,36 +116,31 @@ public sealed partial class KillfeedFeature
     {
         _logger.LogWarning("Killfeed: R2Z2 sequence {Sequence} ({Reason}); resuming at {Next}", _r2z2.Cursor, reason, next);
         ResetSource(_r2z2, next, Now);
-        _missingR2z2Entry = false;
         _misses = 0;
     }
 
-    private async Task<TimeSpan> CheckR2z2FrontierAsync(long? head, CancellationToken stop)
+    private async Task<TimeSpan> CheckR2z2FrontierAsync(KillFeedHead? head, CancellationToken stop)
     {
-        var observed = Now;
         var online = _pilot.Now.Online;
         var wait = TimeSpan.FromSeconds(online ? 6 : 30);
-        var recheck = ++_misses >= (online ? 30 : 6);
-        var wasMissing = _missingR2z2Entry;
-        if (recheck || !wasMissing && _r2z2.State != "Live")
+        head ??= await _feed.LiveSequenceAsync(stop);
+        if (head.Sequence >= _r2z2.Cursor)
         {
-            head ??= await _feed.LiveSequenceAsync(stop);
-            _missingR2z2Entry = head.Value >= _r2z2.Cursor;
-            if (recheck && wasMissing && _missingR2z2Entry)
+            lock (_coverageGate)
             {
-                SkipR2z2("entry unavailable", head.Value + 1);
-                return wait;
+                BreakSequence(_r2z2);
+                _r2z2.State = "Catching up";
             }
-            if (_missingR2z2Entry && !wasMissing) _misses = 1;
-            else if (recheck) _misses = 0;
-        }
-
-        if (_missingR2z2Entry)
-        {
-            lock (_coverageGate) _r2z2.State = "Catching up";
+            if (++_misses >= (online ? 30 : 6))
+                SkipR2z2("entry unavailable", head.Sequence + 1);
         }
         else
-            ReachedHead(_r2z2, observed);
+        {
+            _misses = 0;
+            // The coarse R2Z2 pointer can trail the cursor. A 404 can release the
+            // pending, processed prefix, but cannot add a new observation to it.
+            ReachedHead(_r2z2, head.Sequence == _r2z2.Cursor - 1 ? head.CompleteThrough : null);
+        }
         return wait;
     }
 
@@ -154,26 +156,34 @@ public sealed partial class KillfeedFeature
             if (source.Cursor == 0)
             {
                 ResetSource(source, page.Head, requested);
-                ReachedHead(source, requested);
+                ReachedHead(source, page.UnsequencedRows ? null : page.CompleteThrough);
                 return TimeSpan.FromSeconds(6);
             }
 
+            if (page.UnsequencedRows)
+                ResetSource(source, source.Cursor, requested);
             foreach (var entry in page.Entries)
             {
                 var valid = Valid(entry.Kill);
                 if (entry.Sequence != source.Cursor + 1 || !valid)
                     ResetSource(source, valid ? entry.Sequence - 1 : entry.Sequence, requested);
-                if (valid) ProcessKill(entry.Kill, notify: Listening);
-                lock (_coverageGate) source.Cursor = entry.Sequence;
+                if (valid) ProcessKill(entry.Kill!, notify: Listening);
+                lock (_coverageGate)
+                {
+                    source.Cursor = entry.Sequence;
+                    if (valid && !page.UnsequencedRows)
+                        NoteSequenceContact(source, processed: true);
+                    _checkpointRevision++;
+                }
             }
 
-            if (source.Cursor == page.Head)
-                ReachedHead(source, requested);
+            if (source.Cursor == page.Head && !page.UnsequencedRows)
+                ReachedHead(source, page.CompleteThrough, page.Entries.Count == 0 ? page.ObservedAt : null);
             else if (page.Entries.Count == 0)
                 ResetSource(source, page.Head, requested);
             else
             {
-                lock (_coverageGate) SaveCheckpoint();
+                lock (_coverageGate) source.State = "Catching up";
             }
 
             return TimeSpan.FromSeconds(source.Cursor == page.Head ? 6 : 1);
@@ -188,26 +198,48 @@ public sealed partial class KillfeedFeature
     {
         lock (_coverageGate)
         {
-            var reset = source.Cursor != 0;
+            if (source.Cursor == 0)
+                NoteSequenceContact(source);
+            else
+                BreakSequence(source);
             source.Cursor = cursor;
             source.From = from;
             source.State = "Catching up";
-            if (reset) SaveCheckpoint(force: true);
+            _coverageStarted ??= from;
+            _checkpointRevision++;
         }
     }
 
-    private void ReachedHead(Source source, DateTime observed)
+    private void ReachedHead(Source source, DateTime? completeThrough, DateTime? emptySnapshotAt = null)
     {
         lock (_coverageGate)
         {
-            var first = source.Through is null;
-            source.From ??= observed;
-            source.Through = observed;
+            var now = Now;
             source.State = "Live";
+            source.LastHeadAt = now;
             source.Backoff = TimeSpan.Zero;
-            _coverageStarted ??= source.From.Value;
-            AddWindow(_liveWindows, new(source.From.Value, observed));
-            SaveCheckpoint(force: first);
+            var progress = NoteSequenceContact(source);
+            var throughSequence = progress.Pending;
+            // EVE-KILL's exact head can confirm a quiet publication interval once this
+            // segment has processed entries. A stale snapshot or R2Z2 pointer cannot.
+            if (throughSequence is null && source.SequenceThrough >= progress.From
+                && emptySnapshotAt is { } observed && observed >= now - Freshness && observed <= now)
+                throughSequence = observed;
+            if (throughSequence is { } processed && processed >= progress.From
+                && (source.SequenceThrough is null || processed > source.SequenceThrough))
+            {
+                source.SequenceThrough = processed;
+                source.Progress = progress with { Pending = null };
+                AddWindow(_sequenceWindows, new(progress.From, processed));
+                if (progress.Pending is not null) _checkpointRevision++;
+            }
+
+            if (completeThrough is not { } through || through > now || through <= source.Through
+                || source.From is not { } from || through < from) return;
+
+            source.Through = through;
+            AddWindow(_liveWindows, new(from, through));
+            _checkpointRevision++;
         }
     }
 
@@ -216,11 +248,29 @@ public sealed partial class KillfeedFeature
         lock (_coverageGate)
         {
             source.State = "Retrying";
+            BreakSequence(source);
             source.Backoff = DelayAfter(ex, source.Backoff);
-            SaveCheckpoint();
             _logger.LogWarning("Killfeed: {Source}: {Error}; retry in {Seconds:0}s", name, ex.Message, source.Backoff.TotalSeconds);
             return source.Backoff;
         }
+    }
+
+    // Receipt time measures a fully processed publication stream, independently of the kill's event time.
+    private SequenceProgress NoteSequenceContact(Source source, bool processed = false)
+    {
+        var now = Now;
+        if (source.Progress?.Contact < now - Freshness)
+            BreakSequence(source);
+        var start = source.SequenceThrough is { } previous && now <= previous ? previous.AddTicks(1) : now;
+        var progress = source.Progress ?? new(start, now);
+        return source.Progress = progress with { Contact = now, Pending = processed ? now : progress.Pending };
+    }
+
+    private void BreakSequence(Source source)
+    {
+        if (source.Progress is not { } progress) return;
+        if (source.SequenceThrough >= progress.From || progress.Pending is not null) _checkpointRevision++;
+        source.Progress = null;
     }
 
     private static bool IsUpstreamFailure(Exception ex)
