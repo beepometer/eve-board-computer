@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Tests.Computer.Replay;
 using EveBoardComputer.WebUi;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -145,6 +146,55 @@ public sealed class WebUiServerTests : IDisposable
         using var current = JsonDocument.Parse(await client.GetStringAsync("/api/status?characterId=202", stop.Token));
         Assert.Equal(202, current.RootElement.GetProperty("CharacterId").GetInt64());
         Assert.Equal(JsonValueKind.Null, current.RootElement.GetProperty("Route").ValueKind);
+    }
+
+    [Fact]
+    public async Task PairedPhoneShowsTheHaulersPhoneOnlyWatchWhileFollowingTheScout()
+    {
+        var now = new DateTime(2026, 11, 30, 16, 0, 0, DateTimeKind.Utc);
+        var config = new ComputerConfig { Killfeed = false, ChatIntel = true, IntelChannels = ["Demo Intel"] };
+        using var replay = new ReplayEngine(now, config);
+        var board = replay.Get<BoardComputer>();
+        board.UseDemoData();
+        board.Settings.Freeze(config);
+        var hauler = new StoredCharacter(101, "Demo Hauler", "hauler", [], now);
+        var scout = new StoredCharacter(202, "Demo Scout", "scout", [], now);
+        replay.Pilot.SetRoster([hauler, scout], hauler);
+        replay.Pilot.SetOnline(true, hauler.CharacterId);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(ReplayEngine.Sujarento, WatchOnly: true));
+        var watches = replay.Get<AssistantWatches>();
+        var rule = watches.Propose(new(hauler.CharacterId, route.Watch.Current!.TripId, AssistantWatches.FreshCamp, 2, "phone", null), "Codex");
+        watches.SetState(hauler.CharacterId, rule.Id, "proposed", "armed");
+        replay.Chat.HandleIntel("Demo Intel", "[ 2026.11.30 16:00:00 ] Demo Pilot > Okkamon gate in Kedama +3 reds");
+        replay.Pilot.SetRoster([hauler, scout], scout);
+        replay.Pilot.SetOnline(true, scout.CharacterId);
+        replay.Pilot.MoveTo(ReplayEngine.Nourvukaiken, 5);
+        watches.Step();
+        Assert.Null(watches.CurrentAlert(hauler.CharacterId, phone: false));
+        Assert.True(route.View(replay.Pilot.FixFor(hauler.CharacterId))?.WatchOnly);
+
+        using var server = new WebUiServer(board, NullLogger<WebUiServer>.Instance);
+        await using var app = CreateStreamApp(server);
+        app.MapPhoneEndpoints(board);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await app.StartAsync(stop.Token);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone")!;
+        using var connection = await Connect(client, session, stop.Token);
+        using var stream = new StreamReader(await connection.Content.ReadAsStreamAsync(stop.Token));
+        var phone = JsonSerializer.Deserialize<WebUiEndpoints.PhoneStatus>(await ReadEvent(stream, "status", stop.Token))!;
+        Assert.Equal(scout.CharacterId, phone.CharacterId);
+        Assert.Null(phone.Route);
+        Assert.Equal(new("watch-warning", "Hostiles reported", "Kedama / Okkamon gate", "Demo Intel",
+            Crossing: 2, Pilot: hauler.Name, PilotId: hauler.CharacterId, At: now), phone.Cue);
+
+        replay.Pilot.MoveTo(ReplayEngine.Kedama, () => 5, characterId: hauler.CharacterId);
+        route.Step();
+        Assert.Equal(1, WebUiEndpoints.StatusForPage(board).Cue?.Crossing);
+        replay.Time.Advance(TimeSpan.FromMinutes(5));
+        Assert.Null(WebUiEndpoints.StatusForPage(board).Cue);
     }
 
     [Fact]

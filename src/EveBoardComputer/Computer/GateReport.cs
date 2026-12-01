@@ -13,11 +13,13 @@ internal sealed record GateReport(string System, string Gate, int Jumps, string 
 
     internal static GateReport FromCamp(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde)
         => new(sde.Systems[leg.System].Name, sde.GateName(camp.GateId)!, leg.Jumps,
-            leg.Side(sde, camp.GateId)!, camp.Probability >= 0.7 ? "likely_camp" :
-                camp.Probability >= 0.5 ? "possible_camp" : "gate_kill",
+            leg.Side(sde, camp.GateId)!, CampKind(camp),
             camp.LastKill, camp.Received, "Killmails", camp.Reasons,
             camp.Elsewhere is { } id ? sde.Systems.GetValueOrDefault(id)?.Name : null, camp.ElsewhereAt)
             { Kills = camp.ObservedKills, SpanMinutes = camp.ObservedKills > 1 ? camp.SpanMinutes : null };
+
+    internal static string CampKind(ThreatField.Camp camp) => camp.Probability >= 0.7 ? "likely_camp" :
+        camp.Probability >= 0.5 ? "possible_camp" : "gate_kill";
 
     internal static long? GateId(SdeLite sde, LiveKill kill)
     {

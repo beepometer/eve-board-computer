@@ -37,7 +37,7 @@ public sealed class PhoneSnapshotTests
             {
                 Assert.Equal("Kari", first.System);
                 Assert.Equal("camp", first.State);
-                Assert.Equal(new(7, 22, Now, "departure"), first.Camp);
+                Assert.Equal(new("likely_camp", "Intel", "Gate", "System", Now, "departure", 7, 22), first.Evidence);
             },
             second =>
             {
@@ -46,6 +46,18 @@ public sealed class PhoneSnapshotTests
                 Assert.True(second.Checked);
             },
             third => Assert.Equal("camp", third.State));
+    }
+
+    [Theory]
+    [InlineData("intel_report", "camp")]
+    [InlineData("possible_camp", "camp")]
+    [InlineData("gate_kill", "kill")]
+    public void TheStripKeepsTheKindSourceGateSideAndTimeForEvidenceOutsideTheFirstTwoRows(string kind, string state)
+    {
+        var report = Report(3, "arrival", kind) with { Source = kind == "intel_report" ? "Demo Intel" : "Killmails" };
+        var gates = WebUiEndpoints.NextGates(Route(report));
+        Assert.Equal(["unreported", "unreported", state], gates.Select(gate => gate.DisplayState));
+        Assert.Equal(new(kind, report.Source, "Gate", "System", Now, "arrival"), gates[2].Evidence);
     }
 
     [Fact]
@@ -168,11 +180,12 @@ public sealed class PhoneSnapshotTests
 
         var failure = result with { Title = "Reroute failed", ExtraJumps = null, Reason = RouteFeature.WaypointAccess, Crossing = 1 };
         var failed = WebUiEndpoints.FlightCue(null, new(null, failure), route);
-        Assert.Equal("Reroute failed", failed?.Title);
+        Assert.Equal(RouteFeature.NotRerouted, failed?.Title);
+        Assert.Equal("waypoint-warning", failed?.Tone);
         Assert.Equal("WAYPOINT ACCESS", failed?.Detail);
 
-        var snapshot = new WebUiEndpoints.PhoneStatus(true, true, Now, 1, "Pilot", "Sist", "space",
-            failed, null, route, new(2, "Codex"));
+        var snapshot = new WebUiEndpoints.PhoneStatus(true, true, Now, 1, "Demo Pilot", "Sist", "space",
+            failed, route, new(2, "Codex"));
         var json = JsonSerializer.Serialize(snapshot, WebUiEndpoints.Json);
         Assert.DoesNotContain("Soon", json);
         Assert.DoesNotContain("WatchRules", json);

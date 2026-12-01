@@ -25,6 +25,7 @@ class Element {
   replaceChildren(...children) { this.children = children; }
   setAttribute(key, value) { this.attributes[key] = value; }
   addEventListener(name, listener) { this.listeners[name] = listener; }
+  get id() { return this.attributes.id; }
   get textContent() { return this.children.map(child => child instanceof Element ? child.textContent : child).join(""); }
   set textContent(text) { this.children = [text]; }
 }
@@ -32,6 +33,7 @@ class Element {
 function board(...responses) {
   const elements = new Map();
   const requests = [];
+  const posts = [];
   let stream;
   let tick;
   let elapsed = 0;
@@ -48,32 +50,37 @@ function board(...responses) {
 
   runInNewContext(app, {
     document: {
-      querySelector: element, querySelectorAll: () => [],
+      querySelector: element, querySelectorAll: () => [], addEventListener() {},
       createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag)
     },
     Node: Element, location, URLSearchParams, EventSource,
     performance: { now: () => elapsed }, window: new Element("window"),
     history: { replaceState() { location.hash = ""; } },
     setInterval: callback => { tick = callback; },
-    fetch: async path => {
+    fetch: async (path, options) => {
       requests.push(path);
+      if (options.method === "POST") posts.push(JSON.parse(options.body));
       assert.ok(responses.length, "Unexpected fetch " + path);
       const body = responses.shift();
       return { ok: typeof body !== "number", status: typeof body === "number" ? body : 200, json: async () => body };
     }
   });
 
+  function find(selector, predicate) {
+    const visit = node => node instanceof Element
+      ? predicate(node) ? node : node.children.map(visit).find(Boolean)
+      : null;
+    return visit(element(selector));
+  }
+
   return {
-    element, requests,
+    element, requests, posts, find,
     status: snapshot => stream.status({ data: JSON.stringify(snapshot) }),
     advance: ms => { elapsed += ms; tick(); },
-    click: label => {
-      const find = node => node instanceof Element
-        ? node.tag === "button" && node.textContent === label ? node : node.children.map(find).find(Boolean)
-        : null;
-      const button = find(element("#event"));
+    click: (label, selector = "#event") => {
+      const button = find(selector, node => node.tag === "button" && node.textContent === label);
       assert.ok(button, label);
-      button.listeners.click();
+      return button.listeners.click();
     }
   };
 }
@@ -120,4 +127,54 @@ test("mute expiry is visible alongside an armed watch and clears when the mute e
   ui.advance(5000);
   assert.equal(ui.element("#alert-mute").hidden, true);
   assert.match(ui.element("#watch").textContent, /ARMED/);
+});
+
+test("STOP stays with live combat on an open event and keeps retry state across status updates", async () => {
+  const routeId = "16700000-0000-0000-0000-000000000011";
+  const combat = {
+    ...flight, CharacterId: 1, Character: "Demo Pilot", Cue: { Tone: "scram", Title: "Scrambled" },
+    Route: { Destination: "Kedama", JumpsLeft: 1, Gates: [] },
+    RouteControl: { PilotId: 1, Pilot: "Demo Pilot", Destination: "Kedama", StopRouteId: routeId, ExtraJumps: 2 }
+  };
+  const stopped = { ...combat, RouteControl: { ...combat.RouteControl, StopRouteId: null, Stopped: true } };
+  const ui = board(flight, event, 503, stopped);
+  await settled();
+  ui.status(combat);
+  assert.equal(ui.element("#board").hidden, true);
+  assert.match(ui.element("#flight").textContent, /Scrambled.*STOP/);
+  await ui.click("STOP", "#flight");
+  ui.status(combat);
+  assert.ok(ui.find("#flight", node => node.attributes["aria-label"] === "Retry stop · Demo Pilot · Kedama"));
+  await ui.click("STOP", "#flight");
+  assert.deepEqual(ui.posts, [{ pilotId: 1, routeId }, { pilotId: 1, routeId }]);
+  assert.doesNotMatch(ui.element("#flight").textContent, /STOP/);
+  assert.match(ui.element("#event").textContent, /Demo event/);
+  ui.click("Close");
+  assert.match(ui.element("#route").textContent, /Auto reroute off/);
+});
+
+test("the combat route shows STOP and REPORTED, with gate-kill evidence on the strip", async () => {
+  const ui = board(flight, event);
+  await settled();
+  ui.click("Close");
+  ui.status({
+    ...flight, CharacterId: 1, Character: "Demo Pilot", Cue: { Tone: "scram", Title: "Scrambled" },
+    RouteControl: { PilotId: 1, Pilot: "Demo Pilot", Destination: "Kedama", StopRouteId: id },
+    Route: { Destination: "Kedama", JumpsLeft: 3, Gates: [
+      { System: "Nisuwa", State: "camp", DisplayState: "camp",
+        Evidence: { Kind: "intel_report", Source: "Demo Intel", Side: "arrival", At: at } },
+      { System: "Nourvukaiken", State: "clear", DisplayState: "clear" },
+      { System: "Kedama", State: "kill", DisplayState: "kill",
+        Evidence: { Kind: "gate_kill", System: "Kedama", Gate: "the Tama gate", Side: "departure", At: at } }
+    ]}
+  });
+  assert.match(ui.element("#flight").textContent, /Scrambled/);
+  assert.match(ui.element("#route").textContent, /STOP.*REPORTED.*Demo Intel/);
+  const button = ui.find("#route", node => node.attributes["aria-label"] === "Jump 3, gate kill");
+  const popover = ui.find("#route", node => node.id === "gate-popover");
+  assert.equal(button.attributes["aria-expanded"], "false");
+  button.listeners.click();
+  assert.equal(button.attributes["aria-expanded"], "true");
+  assert.equal(popover.hidden, false);
+  assert.match(popover.textContent, /Kedama · the Tama gate.*Before jump/);
 });
