@@ -5,7 +5,7 @@ namespace EveBoardComputer.Services;
 
 internal static class FitCharges
 {
-    private static readonly int[] ChargeGroups = [604, 605, 606, 609, 610];
+    internal static readonly int[] ChargeGroups = [604, 605, 606, 609, 610];
 
     internal sealed record MissingCharge(string Module, string Slot);
 

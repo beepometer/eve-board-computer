@@ -131,33 +131,14 @@ public static partial class KnowledgeTools
                 throw new ArgumentException("Use /results, or enable read for /page/text.", nameof(detail));
             var page = new ReferencePage(new { tool = "eve_wiki", query, read, detail }, limit, cursor, ct);
             using var http = ThirdPartyHttp.Create(httpFactory);
-            const string api = "https://wiki.eveuniversity.org/api.php";
-            var q = Uri.EscapeDataString(query.Trim());
-
-            // Title matches first (opensearch), then full-text search
-            var titles = new List<string>();
-            using (var open = JsonDocument.Parse(await http.GetStringAsync($"{api}?action=opensearch&search={q}&limit=5&format=json", ct)))
-                if (open.RootElement.GetArrayLength() > 1)
-                    titles.AddRange(open.RootElement[1].EnumerateArray().Select(t => t.GetString()!).Where(t => t is not null));
-            using (var search = JsonDocument.Parse(await http.GetStringAsync($"{api}?action=query&list=search&srsearch={q}&srwhat=text&srlimit=5&format=json", ct)))
-                if (search.RootElement.TryGetProperty("query", out var qq))
-                    titles.AddRange(qq.GetProperty("search").EnumerateArray().Select(r => r.GetProperty("title").GetString()!));
-            titles = titles.Distinct().ToList();
-            string? text = null;
-            if (read && detail != "/results" && titles.Count > 0)
-            {
-                var title = Uri.EscapeDataString(titles[0]);
-                using var article = JsonDocument.Parse(await http.GetStringAsync($"{api}?action=query&prop=extracts&explaintext=1&redirects=1&titles={title}&format=json", ct));
-                foreach (var p in article.RootElement.GetProperty("query").GetProperty("pages").EnumerateObject())
-                    if (p.Value.TryGetProperty("extract", out var ex))
-                        text = ex.GetString();
-                if (text is not null)
-                    text = Regex.Replace(text, @"\n{3,}", "\n\n").Trim();
-            }
+            var titles = await UniversityWiki.Search(http, query, ct);
+            var article = read && detail != "/results" && titles.Length > 0
+                ? (await UniversityWiki.Read(http, titles[0], ct)).FirstOrDefault() : null;
+            var text = article?.Text;
             var result = new
             {
-                results = titles.Select(t => new { title = t, url = "https://wiki.eveuniversity.org/" + t.Replace(' ', '_') }).ToArray(),
-                page = text is null ? null : new { title = titles[0], text },
+                results = titles.Select(t => new { title = t, url = UniversityWiki.Url(t) }).ToArray(),
+                page = article is null ? null : new { title = article.Title, text },
                 note = "EVE University wiki (CC BY-SA)."
             };
             if (detail == "/page/text" && text is null)

@@ -81,7 +81,7 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
         Assert.False(destination.GetProperty("addWaypoint").GetProperty("default").GetBoolean());
         Assert.True(destination.GetProperty("checkedRoute").GetProperty("properties").TryGetProperty("systems", out _));
         Assert.True(destination.TryGetProperty("checkedRouteRef", out _));
-        Assert.Equal(87, tools.Count);
+        Assert.Equal(88, tools.Count);
         Assert.True(tools["eve_fleet"].ProtocolTool.Annotations!.ReadOnlyHint);
         var save = tools["eve_board_save"].ProtocolTool;
         Assert.False(save.Annotations!.ReadOnlyHint);

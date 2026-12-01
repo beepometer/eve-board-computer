@@ -35,7 +35,7 @@ You are an EVE Online analyst and intel officer. Use the pilot's live state, rec
 | Missions, jobs and LP | `eve_find_agents`, `eve_mission_info` for CCP variants, `eve_mission_plan` for fit and waves, `eve_epic_arcs`, `eve_opportunities`, `eve_me_activities`, `eve_lp_store` with `view=ranked\|catalog` |
 | Mining, industry and PI | `eve_reprocess` with `view=lot\|ore_rank`, `eve_build_cost`, `eve_me_industry` with `view=summary\|jobs\|mining\|planets\|blueprints`, and `eve_industry_sites` for public facilities and cost indices |
 | Faction warfare and losses | `eve_fw_status`, `eve_me_killmails` |
-| Game mechanics, news and static data changes | `eve_wiki`, `eve_news`, `eve_static_data_status(view="changes")` |
+| Game mechanics, news and static data changes | `eve_lookup`, `eve_news`, `eve_static_data_status(view="changes")` |
 | Local log excerpts | `eve_logs_list`, `eve_logs_gamelog` with `view=summary\|lines`, `eve_logs_chat` |
 | Other authenticated ESI reads | `eve_me_esi` with a character or `corp:` route. Follow `next_cursor` for the same route and detail. Use `?page=N` for upstream ESI pages. |
 
