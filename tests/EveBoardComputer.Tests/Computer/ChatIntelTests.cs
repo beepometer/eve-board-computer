@@ -8,6 +8,37 @@ public sealed class ChatIntelTests
 {
     private static readonly DateTime Now = new(2026, 11, 29, 19, 0, 0, DateTimeKind.Utc);
 
+    [Theory]
+    [InlineData("Tama_Intel_20261128_230322.txt", "Test Pilot", true)]
+    [InlineData("Tama_Intel_20261128_230322.txt", "Other Pilot", false)]
+    [InlineData("Tama_Intel_20261128_230322_90000001.txt", "Other Pilot", true)]
+    [InlineData("Tama_Intel_20261128_230322_90000002.txt", "Test Pilot", false)]
+    public void LiveIntelUsesTheChatLogIdOrListener(string fileName, string listener, bool matches)
+    {
+        var now = DateTime.UtcNow;
+        using var replay = new ReplayEngine(now, new ComputerConfig());
+        const long pilotId = 90000001;
+        replay.Pilot.SetWho(new(pilotId, "Test Pilot", "", [], now));
+        replay.Pilot.MoveTo(ReplayEngine.Nourvukaiken, 5);
+        var log = Path.Combine(replay.ChatLogs, fileName);
+        File.WriteAllLines(log, ["Channel Name: Tama Intel", $"Listener: {listener}"], Encoding.Unicode);
+        replay.Chat.ReadOnce();
+        File.AppendAllLines(log, [$"[ {now:yyyy.MM.dd HH:mm:ss} ] Scout > Nourvukaiken gate in Tama +3 reds"], Encoding.Unicode);
+
+        replay.Chat.ReadOnce();
+
+        if (matches)
+        {
+            Assert.Equal(pilotId, Assert.Single(replay.Alerts.All).CharacterId);
+            Assert.True(Assert.Single(replay.Chat.Gates(pilotId, now)).Hostile);
+        }
+        else
+        {
+            Assert.Empty(replay.Alerts.All);
+            Assert.Empty(replay.Chat.Gates(pilotId, now));
+        }
+    }
+
     [Fact]
     public void RescanReadsChatThatGrewAfterItsEmptyHeaderWasSeen()
     {
@@ -41,7 +72,7 @@ public sealed class ChatIntelTests
         var first = replay.Pilot.Now with { Who = new(101, "One", "", [], DateTimeOffset.UtcNow) };
         var second = first with { Who = new(202, "Two", "", [], DateTimeOffset.UtcNow) };
         var pilot = new SwitchingPilot(first, second);
-        var source = new OneChatLog(new(new("Tama_Intel_20261129_185500_101.txt", "Tama Intel"),
+        var source = new OneChatLog(new(new("Tama_Intel_20261129_185500_101.txt", "Tama Intel", CharacterId: 101),
             ["[ 2026.11.29 19:00:00 ] Scout > Nourvukaiken gate in Tama +3 reds"]));
         var chat = new ChatIntelFeature(source, replay.Get<SettingsStore>(), replay.Get<AlertBus>(), pilot,
             replay.Get<EveClientProbe>(), replay.Time);

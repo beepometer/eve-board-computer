@@ -80,7 +80,8 @@ public sealed class StaticDataCacheTests : IDisposable
         // In download order: Pathfinder's table and licence, WormholeSystems' four tables and licence
         var raw = new RawHandler(
             "id;systemId;typeId\n1;31000001;30583\n", "MIT",
-            """{"systems": []}""", """{"wormholes": {}}""", "{}", """{"types": []}""", "MIT");
+            """{"systems":[{"id":31000001,"name":"J001025","class":1}]}""",
+            """{"wormholes":{"N110":{"dest":1}}}""", "{}", """{"types": []}""", "MIT");
         var sde = new SdeService(new SdeOptions { Path = Path.Combine(_dir, "sde") }, NullLogger<SdeService>.Instance);
         var setup = new DataSetup(sde, new Factory(raw), NullLogger<DataSetup>.Instance, [sdeCache, whCache, wormholes], _paths);
         var raised = new List<StaticDataKind>();

@@ -1,7 +1,10 @@
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tests.Computer.Replay;
 using EveBoardComputer.Tools;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Services;
@@ -22,6 +25,47 @@ public sealed class TradingOpportunitiesTests
         Assert.Null(TradingOpportunities.Sell(quote, 11));
         Assert.Null(TradingOpportunities.Sell(quote with { Coverage = "partial" }, 5));
         Assert.Null(TradingOpportunities.Sell(quote with { FreshUntil = now.AddMinutes(-1) }, 5));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HaulFreshnessEndsAtTheFirstSupportingOrderExpiry(bool saved)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var expires = now.AddMinutes(1);
+        var origin = TradeHubs.Resolve("amarr");
+        var destination = TradeHubs.Resolve("jita");
+        var pilot = new StoredCharacter(90000001, "Test Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), now);
+        using var data = new FakeSde();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        using var client = esi;
+        using var replay = new ReplayEngine(now.UtcDateTime, new ComputerConfig(), esi,
+            configure: b => b.Services.AddSingleton(data.Service));
+        replay.Get<TokenStore>().Upsert(pilot);
+        replay.Get<EveSsoService>().SeedAccessToken(pilot.CharacterId, "test", TimeSpan.FromMinutes(20));
+        handler.QueueJsonResponse(new { skills = Array.Empty<object>() }, expiresIn: TimeSpan.FromMinutes(5));
+        handler.QueueJsonResponse(new[]
+        {
+            new MarketOrder { OrderId = 1, LocationId = origin.StationId, Price = 5, VolumeRemain = 2,
+                Issued = expires.UtcDateTime.AddDays(-1).AddMinutes(1), Duration = 1 }
+        }, expiresIn: TimeSpan.FromMinutes(5));
+        handler.QueueJsonResponse(new[]
+        {
+            new MarketOrder { OrderId = 2, LocationId = destination.StationId, Price = 10, VolumeRemain = 2,
+                IsBuyOrder = true, Issued = expires.UtcDateTime.AddDays(-1), Duration = 1 }
+        }, expiresIn: TimeSpan.FromMinutes(5));
+        var plan = saved ? new HaulBoardRoute(origin.Key, destination.Key, 34, 2) : null;
+
+        var result = await replay.Get<TradingOpportunities>().HaulAsync("Tritanium", origin, destination, 100,
+            1, 0, pilot, default, plan);
+
+        var row = Assert.Single(result.Rows);
+        Assert.Equal(2, row.Units);
+        Assert.Equal(2, row.SellDepth);
+        Assert.Equal(expires, row.Books.FreshUntil);
+        Assert.Null(row.Books.State(now));
+        Assert.Equal("Stale", row.Books.State(expires));
     }
 
     [Fact]

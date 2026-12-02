@@ -122,8 +122,11 @@ public sealed class DataSetupTests : IDisposable
         Assert.Equal(42, (await sde.GetAsync()).Build);
     }
 
-    [Fact]
-    public async Task MalformedWormholeUpdatePreservesWorkingTablesAndStartupRepairsInvalidFiles()
+    [Theory]
+    [InlineData("signatures.json", "{}")]
+    [InlineData("wormhole_systems.json", """{"systems":[]}""")]
+    [InlineData("wormholes.json", """{"wormholes":{}}""")]
+    public async Task InvalidWormholeUpdatePreservesWorkingTablesAndStartupRepairsInvalidFiles(string file, string invalid)
     {
         var tables = WormholeTables();
         var sde = NewSde();
@@ -142,7 +145,7 @@ public sealed class DataSetupTests : IDisposable
         var original = Directory.GetFiles(_paths.Wormholes).ToDictionary(path => path, File.ReadAllText);
 
         tables["system_static.csv"] = "id;systemId;typeId\n1;31000001;30584\n";
-        tables["signatures.json"] = "{}";
+        tables[file] = invalid;
         await Assert.ThrowsAsync<InvalidDataException>(() => setup.DownloadStaticsAsync(default));
         Assert.True(setup.StaticsInstalled);
         Assert.Equal([StaticDataKind.Wormholes], updates);
@@ -150,7 +153,8 @@ public sealed class DataSetupTests : IDisposable
             Assert.Equal(contents, File.ReadAllText(path));
         Assert.Empty(Directory.GetDirectories(_paths.Root, "wormholes-*"));
 
-        File.WriteAllText(Path.Combine(_paths.Wormholes, "signatures.json"), "{}");
+        tables[file] = original[Path.Combine(_paths.Wormholes, file)];
+        File.WriteAllText(Path.Combine(_paths.Wormholes, file), invalid);
         Assert.False(setup.StaticsInstalled);
         tables["signatures.json"] = """{"types":[{"name":"Replacement site"}]}""";
         await setup.EnsureRequiredAsync(default);
@@ -199,8 +203,8 @@ public sealed class DataSetupTests : IDisposable
     private static Dictionary<string, string> WormholeTables() => new()
     {
         ["system_static.csv"] = "id;systemId;typeId\n1;31000001;30583\n",
-        ["wormhole_systems.json"] = """{"systems":[]}""",
-        ["wormholes.json"] = """{"wormholes":{}}""",
+        ["wormhole_systems.json"] = """{"systems":[{"id":31000001,"name":"J001025","class":1}]}""",
+        ["wormholes.json"] = """{"wormholes":{"N110":{"dest":1},"J244":{"dest":2}}}""",
         ["wormhole_effects.json"] = "{}",
         ["signatures.json"] = """{"types":[]}"""
     };

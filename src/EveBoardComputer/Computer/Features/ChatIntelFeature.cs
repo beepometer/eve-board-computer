@@ -92,8 +92,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
             var fix = _pilot.Now;
             var who = fix.Who;
             if (who is null && config.Character is not null) continue;
-            var logPilot = EveLogService.GameLogCharacterId(file.File.Name);
-            if (who is not null && (logPilot is { } id ? id != who.CharacterId
+            if (who is not null && (file.File.CharacterId is { } id ? id != who.CharacterId
                 : !string.Equals(file.File.Listener, who.Name, StringComparison.OrdinalIgnoreCase))) continue;
             foreach (var line in file.Lines)
             {

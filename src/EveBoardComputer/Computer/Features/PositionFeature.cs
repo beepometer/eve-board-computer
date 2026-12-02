@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Services.Abyss;
@@ -293,7 +294,8 @@ public sealed class PositionFeature : IBoardFeature
         }
         var sec = Galaxy.DisplaySecurity(sys.Security);
         var band = sys.Security >= 0.45 ? "high-sec" : sys.Security > 0 ? "low-sec" : "null-sec";
-        var esi = (await _universe.GetSystemKillsAsync(stop) ?? []).FirstOrDefault(k => k.SystemId == systemId);
+        var hourly = await CharacterDataService.TryReadAsync(() => _universe.GetSystemKillsAsync(stop), stop);
+        var esi = hourly is null ? null : hourly.FirstOrDefault(k => k.SystemId == systemId) ?? new SystemKills { SystemId = systemId };
 
         // Real player-vs-player kills from zKillboard; ESI's hourly count includes gankers killed by CONCORD
         int? pvp = null, gateKills = null;
@@ -302,7 +304,7 @@ public sealed class PositionFeature : IBoardFeature
         try
         {
             var result = await _zkill.RecentSystemKillWindowAsync(sde, systemId, TimeSpan.FromHours(1), stop);
-            var recent = result.Kills.Where(k => k.Zkb?.Npc != true).ToList();
+            var recent = result.Kills.Where(k => !ZkillAttacker.NpcOnly(k.Attackers, k.Zkb)).ToList();
             coverageThrough = result.CoverageThrough;
             partial = result.IsPartial;
             pvp = recent.Count;
@@ -313,7 +315,8 @@ public sealed class PositionFeature : IBoardFeature
             _logger.LogDebug(ex, "zKillboard lookup for system report failed");
         }
 
-        string text, speech;
+        var text = $"Entered {sys.Name} ({band} {sec}).";
+        string speech;
         int priority;
         if (pvp is { } p && coverageThrough is { } through)
         {
@@ -321,7 +324,9 @@ public sealed class PositionFeature : IBoardFeature
             var gates = gateKills > 0 ? $", {(partial ? "at least " : "")}{gateKills} on stargates" : "";
             var window = $"in the hour ending at {EveTime.Clock(through)} UTC";
             var kills = $"{count} player {(p == 1 ? "kill" : "kills")}";
-            text = $"Entered {sys.Name} ({band} {sec}). {kills} {window}{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
+            text += $" {kills} {window}{gates} (zKillboard)";
+            if (esi is not null) text += $"; ESI hourly: {esi.ShipKills} ship / {esi.PodKills} pod kills";
+            text += ".";
             priority = sys.Security < 0.45 || p >= 3 || gateKills >= 2 ? 1 : 0;
             speech = p == 0 && !partial
                 ? $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec}" : "")}. Quiet."
@@ -329,8 +334,8 @@ public sealed class PositionFeature : IBoardFeature
         }
         else
         {
-            var shipKills = esi?.ShipKills ?? 0;
-            text = $"Entered {sys.Name} ({band} {sec}). {shipKills} ship kills and {esi?.PodKills ?? 0} pod kills in the last hour (ESI; includes CONCORD kills).";
+            if (esi is not null)
+                text += $" {esi.ShipKills} ship kills and {esi.PodKills} pod kills in the last hour (ESI; includes CONCORD kills).";
             priority = sys.Security < 0.45 ? 1 : 0;
             speech = $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec}" : "")}.";
         }

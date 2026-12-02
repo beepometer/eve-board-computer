@@ -1002,13 +1002,20 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task CampBrakeReplaysTheQueueOnceAndWaitsForLiveFeedsToClear(bool outage)
+    public async Task CampBrakeReplaysTheQueueOnceAndRequiresContinuousCoverage(bool outage)
     {
         using var test = new Flight();
-        var board = test.Engine.Get<BoardComputer>();
+        var engine = test.Engine;
+        var feed = engine.Killfeed;
+        engine.Feed.HasWatermark = engine.EveKill.HasWatermark = false;
+        engine.History.Kills = _ => [];
+        var board = engine.Get<BoardComputer>();
         board.UseDemoData();
-        test.Engine.Get<SettingsStore>().Update(config => config.Voice = true);
+        engine.Get<SettingsStore>().Update(config => config.Voice = true);
         await test.Cover();
+        await feed.StepEveKillAsync(default);
+        PublishContact(201);
+        await feed.StepEveKillAsync(default);
         await test.Set(Camp, Camp);
         await test.Set(Station, End, append: true, responses: 2);
         var route = test.Route.Watch.Current;
@@ -1042,8 +1049,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Check();
         Assert.Equal(5, test.Writes().Length);
         await test.Log("Autopilot disabled");
-        test.Engine.Time.Advance(TimeSpan.FromMinutes(1));
-        test.RefreshPosition();
+        await PollQuietFeedFor(TimeSpan.FromMinutes(1));
         test.Route.Step();
         await test.Check();
         Assert.Empty(test.Stops());
@@ -1051,30 +1057,64 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
 
         if (outage)
         {
-            await test.PauseFeed(TimeSpan.FromMinutes(5));
-            Assert.True(test.Engine.Killfeed.FeedsDown());
+            await test.PauseFeed(TimeSpan.FromMinutes(6));
+            Assert.True(feed.FeedsDown());
             test.Route.Step();
             await test.Check();
-            Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
-            test.Engine.Feed.BackingOff = false;
-            test.Engine.Time.Advance(TimeSpan.FromMinutes(1));
+            Assert.Null(test.View()?.Warning);
+            Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+
+            engine.EveKill.BackingOff = false;
+            var reconnected = engine.Time.GetUtcNow().UtcDateTime;
+            PublishContact(202);
+            await feed.StepEveKillAsync(default);
+            Assert.False(feed.FeedsDown());
+            Assert.Equal(reconnected, feed.RouteCoveredThrough(Next, reconnected));
+            await feed.StepBackfillAsync(default);
+            await test.Check();
+            Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
         }
-        else test.Engine.Time.Advance(TimeSpan.FromMinutes(5));
-        await test.Engine.Killfeed.StepAsync(default);
-        Assert.False(test.Engine.Killfeed.FeedsDown());
+
+        await PollQuietFeedFor(TimeSpan.FromMinutes(7));
+        engine.Time.Advance(TimeSpan.FromSeconds(30));
+        engine.EveKill.ObservationLag = TimeSpan.FromMinutes(1);
+        await feed.StepEveKillAsync(default);
         test.RefreshPosition();
         test.Route.Step();
         await test.Check();
         await test.Check();
-        var clear = Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+        var clear = Assert.Single(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
         Assert.Equal($"{Next} clear. Re-engage autopilot.", clear.Text);
         Assert.True(clear.Spoken);
         Assert.True(board.CanInterrupt(clear));
         Assert.False(board.CanInterrupt(brake));
         Assert.Equal(clear.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
         Assert.Empty(test.Stops());
+        engine.Time.Advance(TimeSpan.FromSeconds(16));
+        Assert.False(feed.FeedsDown());
+        Assert.False(board.CanInterrupt(clear));
+        engine.EveKill.ObservationLag = TimeSpan.Zero;
+        await feed.StepEveKillAsync(default);
+        Assert.True(board.CanInterrupt(clear));
         await test.Log("Autopilot engaged");
         Assert.False(board.CanInterrupt(clear));
+
+        void PublishContact(long id) => engine.EveKill.Publish(new LiveKill
+        {
+            KillmailId = id, Esi = new() { SolarSystemId = Spare, KillmailTime = engine.Time.GetUtcNow().UtcDateTime }
+        });
+
+        async Task PollQuietFeedFor(TimeSpan duration)
+        {
+            var until = engine.Time.GetUtcNow() + duration;
+            while (engine.Time.GetUtcNow() < until)
+            {
+                engine.Time.Advance(TimeSpan.FromSeconds(30));
+                await feed.StepEveKillAsync(default);
+                await feed.StepBackfillAsync(default);
+            }
+            test.RefreshPosition();
+        }
     }
 
     [Theory]
