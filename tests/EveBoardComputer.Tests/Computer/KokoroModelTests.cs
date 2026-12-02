@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -12,6 +13,27 @@ namespace EveBoardComputer.Tests.Computer;
 public sealed class KokoroModelTests : IDisposable
 {
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("evebc-model-test-");
+
+    [Fact]
+    public async Task FirstArchiveHashMismatchIsLoggedAtWarning()
+    {
+        var voices = _folder.CreateSubdirectory("voices");
+        var partial = Path.Combine(voices.FullName, KokoroModel.InstallName + ".tar.bz2.part");
+        using (var stream = File.Create(partial)) stream.SetLength(KokoroModel.ArchiveSize);
+        var logPath = Path.Combine(_folder.FullName, "test.log");
+        using var logger = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Warning)
+            .AddProvider(new FileLoggerProvider(logPath)));
+        using var transport = new DownloadStub(_ => throw new InvalidOperationException("Unexpected download"));
+        using var synth = new KokoroSynthesizer(new ComputerOptions { DataPath = _folder.FullName }, transport,
+            logger.CreateLogger<KokoroSynthesizer>());
+
+        Assert.False(await synth.PrepareAsync());
+
+        Assert.False(File.Exists(partial));
+        var warning = Assert.Single(File.ReadAllLines(logPath));
+        Assert.Contains("[Warning]", warning);
+        Assert.Contains("The Kokoro archive failed SHA-256 verification.", warning);
+    }
 
     [Fact]
     public async Task HashMismatchesBackOffAndStopBeforeAnotherDownload()

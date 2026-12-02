@@ -186,6 +186,8 @@ internal sealed class SdeGenerationChangedException() : IOException("The request
 /// </summary>
 public sealed class SdeService
 {
+    private const string ArchiveName = "sde.zip";
+
     // Dogma attribute IDs
     private const int PrimaryAttribute = 180, SecondaryAttribute = 181, SkillRank = 275;
     private static readonly (int Skill, int Level)[] RequiredSkillAttrs =
@@ -202,9 +204,10 @@ public sealed class SdeService
     {
         _options = options;
         _logger = logger;
+        CleanRetiredArchives();
     }
 
-    public string ZipPath => Path.Combine(_options.Folder, "sde.zip");
+    public string ZipPath => Path.Combine(_options.Folder, ArchiveName);
 
     private string CorePath => Path.Combine(_options.Folder, "sde-core.json.gz");
 
@@ -356,11 +359,11 @@ public sealed class SdeService
                 try
                 {
                     ct.ThrowIfCancellationRequested();
-                    File.Move(archive, ZipPath, overwrite: true);
+                    ReplaceArchive(archive);
                 }
                 catch
                 {
-                    if (ZipStamp != source) DeleteStaged(toolsPath);
+                    if (ZipStamp != source) DeleteBestEffort(toolsPath);
                     throw;
                 }
 
@@ -386,12 +389,68 @@ public sealed class SdeService
         }
         finally
         {
-            DeleteStaged(stagedCore);
-            DeleteStaged(stagedTools);
+            DeleteBestEffort(stagedCore);
+            DeleteBestEffort(stagedTools);
         }
     }
 
-    private static void DeleteStaged(string path)
+    private void ReplaceArchive(string archive)
+    {
+        var installed = ZipPath;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.Move(archive, installed, overwrite: true);
+            return;
+        }
+
+        // Windows can rename an open archive with delete sharing, but cannot overwrite it.
+        string? retired = null;
+        if (File.Exists(installed))
+        {
+            retired = $"{installed}.{Guid.NewGuid():N}.old";
+            File.Move(installed, retired);
+        }
+
+        try { File.Move(archive, installed); }
+        catch
+        {
+            if (retired is not null)
+            {
+                try { File.Move(retired, installed); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not restore the previous SDE archive from {Archive}", retired);
+                }
+            }
+            throw;
+        }
+
+        if (retired is not null) DeleteBestEffort(retired);
+    }
+
+    private void CleanRetiredArchives()
+    {
+        try
+        {
+            if (!Directory.Exists(_options.Folder)) return;
+            var prefix = ArchiveName + ".";
+            var retired = Directory.GetFiles(_options.Folder, $"{prefix}*.old");
+            // Take the snapshot first and leave backups alone while an install has no live archive.
+            if (!File.Exists(ZipPath)) return;
+            foreach (var path in retired)
+            {
+                var name = Path.GetFileNameWithoutExtension(path);
+                if (name.StartsWith(prefix, StringComparison.Ordinal) && Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _))
+                    DeleteBestEffort(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not clean retired SDE archives");
+        }
+    }
+
+    private static void DeleteBestEffort(string path)
     {
         try { File.Delete(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

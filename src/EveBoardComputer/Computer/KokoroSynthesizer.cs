@@ -116,7 +116,7 @@ internal sealed class KokoroSynthesizer(ComputerOptions options, IHttpClientFact
             {
                 var archiveDelay = _model.ArchiveRetryDelay;
                 _retryAfter = Environment.TickCount64 + Math.Max(30_000, (long)Math.Ceiling(archiveDelay.TotalMilliseconds));
-                if (archiveDelay > TimeSpan.Zero)
+                if (archiveDelay > TimeSpan.Zero && ex is InvalidOperationException)
                     logger.LogDebug(ex, "Kokoro archive verification will retry on a later alert");
                 else
                     logger.LogWarning(ex, "Kokoro setup failed. Using system speech and retrying on a later alert");

@@ -22,19 +22,23 @@ public sealed class WindowsAbyssHudSourceTests
             target = CreatePopup("STATIC");
             first = CreatePopup("STATIC");
             second = CreatePopup("BUTTON");
-            ShowTopmost(target);
-            ShowTopmost(first);
-            Assert.True(source.Covered(target, hud));
-            Assert.True(source.Covered(target, hud));
-
-            ShowTopmost(second);
+            Show(target, -1); // HWND_TOPMOST
+            Show(first, -1);
+            Show(target, first);
             Assert.True(source.Covered(target, hud));
             Assert.True(source.Covered(target, hud));
 
             Hide(first);
+            Show(second, -1);
+            Show(target, second);
+            Assert.True(source.Covered(target, hud));
+            Assert.True(source.Covered(target, hud));
+
             Hide(second);
+            Show(target, 0); // HWND_TOP, within the topmost band
             Assert.False(source.Covered(target, hud));
-            ShowTopmost(second);
+            Show(second, -1);
+            Show(target, second);
             Assert.True(source.Covered(target, hud));
 
             Assert.Collection(File.ReadAllLines(logPath),
@@ -55,10 +59,10 @@ public sealed class WindowsAbyssHudSourceTests
             return window;
         }
 
-        static void ShowTopmost(nint window)
+        static void Show(nint window, nint insertAfter)
         {
             const uint flags = 0x0001 | 0x0002 | 0x0010 | 0x0040; // NOSIZE, NOMOVE, NOACTIVATE, SHOWWINDOW
-            Assert.True(SetWindowPos(window, -1, 0, 0, 0, 0, flags)); // HWND_TOPMOST
+            Assert.True(SetWindowPos(window, insertAfter, 0, 0, 0, 0, flags));
         }
 
         static void Hide(nint window)

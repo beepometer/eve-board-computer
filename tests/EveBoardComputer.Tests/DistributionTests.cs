@@ -15,6 +15,20 @@ public sealed class DistributionTests
     }
 
     [Fact]
+    public void MacFixtureTestsReuseThePinnedFixtureCache()
+    {
+        var mac = Job(File.ReadAllLines(Fixture("ci.yml")), "macos-tests");
+        var testStep = Array.FindIndex(mac, line => line.Contains("Get-TestData.sh dotnet test", StringComparison.Ordinal));
+        Assert.True(testStep >= 0);
+        var cache = mac.Take(testStep).SkipWhile(line => !line.TrimStart().StartsWith("uses: actions/cache@", StringComparison.Ordinal))
+            .TakeWhile(line => !line.TrimStart().StartsWith("- name:", StringComparison.Ordinal));
+        const string folder = "${{ runner.temp }}/evebc-fixtures";
+        Assert.Contains($"          path: {folder}", cache);
+        Assert.Contains(cache, line => line.TrimStart().StartsWith("key: evebc-fixtures-3754864-", StringComparison.Ordinal));
+        Assert.Contains($"          EVEBC_FIXTURES_DIR: {folder}", mac);
+    }
+
+    [Fact]
     public void MacBuildAndFixtureTestsAreRequiredByCi()
     {
         var workflow = File.ReadAllLines(Fixture("ci.yml"));

@@ -856,15 +856,20 @@ public sealed class MainWindowTests
         await WithViewAsync(replay.Services, async (window, _) =>
         {
             using (File.Open(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                await Assert.ThrowsAsync<IOException>(() => window.RemoveCharacterAsync(pilot));
+            {
+                var error = await Record.ExceptionAsync(() => window.RemoveCharacterAsync(pilot));
+                Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+            }
 
+            var roster = replay.Get<CharacterRoster>();
             Assert.Equal(pilot.CharacterId, Assert.Single(store.Load()).CharacterId);
+            Assert.Equal(pilot.CharacterId, Assert.Single(roster.Current!.Characters).CharacterId);
             Assert.Equal(pilot.Name, board.Config.Character);
             Assert.Contains(pilot.CharacterId, board.Config.TradingAlts);
 
             await window.RemoveCharacterAsync(pilot);
             Assert.Empty(store.Load());
-            Assert.Empty(replay.Get<CharacterRoster>().Current!.Characters);
+            Assert.Empty(roster.Current!.Characters);
             Assert.Null(board.Config.Character);
             Assert.DoesNotContain(pilot.CharacterId, board.Config.TradingAlts);
         });

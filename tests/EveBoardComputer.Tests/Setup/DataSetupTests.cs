@@ -187,10 +187,30 @@ public sealed class DataSetupTests : IDisposable
         archive = SdeZip(42);
         await setup.DownloadSdeAsync(default);
 
+        Assert.Equal(42, sde.ReadInstalledBuild());
         Assert.True(reader.MoveNext());
         Assert.Equal("Demo Intermediate", SdeTables.Text(reader.Current, "name"));
         Assert.Null(tables.Find("mapSolarSystems", 30000143));
         Assert.Equal(42, (await sde.GetAsync()).Build);
+    }
+
+    [Fact]
+    public void StartupRemovesRetiredSdeArchivesWhenTheInstalledArchiveExists()
+    {
+        var sde = NewSde();
+        Directory.CreateDirectory(_paths.Sde);
+        var retired = $"{sde.ZipPath}.{Guid.NewGuid():N}.old";
+        var manualBackup = sde.ZipPath + ".manual.old";
+        File.WriteAllBytes(retired, SdeZip(41));
+        File.Copy(retired, manualBackup);
+
+        NewSde();
+        Assert.True(File.Exists(retired));
+
+        File.WriteAllBytes(sde.ZipPath, SdeZip(42));
+        Assert.Equal(42, NewSde().ReadInstalledBuild());
+        Assert.False(File.Exists(retired));
+        Assert.True(File.Exists(manualBackup));
     }
 
     [Fact]

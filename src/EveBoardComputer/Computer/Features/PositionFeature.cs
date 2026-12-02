@@ -321,10 +321,12 @@ public sealed class PositionFeature : IBoardFeature
             var count = partial ? $"at least {p}" : p.ToString();
             var gates = gateKills > 0 ? $", {(partial ? "at least " : "")}{gateKills} on stargates" : "";
             var window = $"in the hour ending at {EveTime.Clock(through)} UTC";
-            var kills = $"{count} player {(p == 1 ? "kill" : "kills")} {window}";
-            text = $"Entered {sys.Name} ({band} {sec}). {kills}{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
+            var kills = $"{count} player {(p == 1 ? "kill" : "kills")}";
+            text = $"Entered {sys.Name} ({band} {sec}). {kills} {window}{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
             priority = sys.Security < 0.45 || p >= 3 || gateKills >= 2 ? 1 : 0;
-            speech = $"{sys.Name}. {band}, {sec}. {kills}{(gateKills >= 2 ? ", on the gates" : "")}.";
+            speech = p == 0 && !partial
+                ? $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec}" : "")}. Quiet."
+                : $"{sys.Name}. {band}, {sec}. {kills} in the last hour{(gateKills >= 2 ? ", on the gates" : "")}.";
         }
         else
         {
@@ -343,7 +345,7 @@ public sealed class PositionFeature : IBoardFeature
         }
         if (characterId != _pilot.Now.Who?.CharacterId || characterId != PickCharacter()?.CharacterId) return;
         _alerts.Raise(priority, "system", text, speech, facts: new AlertFacts("system.report", SystemId: systemId, Subject: sys.Name,
-            Payload: new { security = Galaxy.RoundSecurity(sys.Security), player_kills = pvp, gate_kills = gateKills, totals_are_lower_bounds = partial, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills },
+            Payload: new { security = Galaxy.RoundSecurity(sys.Security), player_kills = pvp, gate_kills = gateKills, coverage_through = coverageThrough, totals_are_lower_bounds = partial, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills },
             CharacterId: characterId), useFollowedPilot: false);
     }
 }
