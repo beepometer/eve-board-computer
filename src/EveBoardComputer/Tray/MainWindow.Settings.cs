@@ -123,6 +123,15 @@ internal sealed partial class MainWindow
             })));
         }
         card.Controls.Add(Action(characters.Count == 0 ? "Connect EVE" : "Add character", LoginAsync, primary: true));
+        var source = new ComboBox { AccessibleName = "Contract source", DropDownStyle = ComboBoxStyle.DropDownList, Width = 108 };
+        source.Items.AddRange(["EVE Ref", "ESI"]);
+        source.SelectedIndex = _computer.Config.ContractSource == ContractSource.Esi ? 1 : 0;
+        source.SelectionChangeCommitted += (_, _) =>
+        {
+            if (!Set(c => c.ContractSource = source.SelectedIndex == 1 ? ContractSource.Esi : ContractSource.EveRef))
+                source.SelectedIndex = _computer.Config.ContractSource == ContractSource.Esi ? 1 : 0;
+        };
+        card.Controls.Add(Row(Field("Contract source", 170), source));
         if (AbyssEnabled)
             card.Controls.Add(Toggle("Record Abyss HUD (alpha)", _computer.Config.AbyssHudSampling,
                 enabled => Set(c => c.AbyssHudSampling = enabled)));

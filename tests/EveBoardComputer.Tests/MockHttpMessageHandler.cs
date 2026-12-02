@@ -27,6 +27,12 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
     public IReadOnlyList<long?> RequestContentLengths => _contentLengths;
 
     /// <summary>Queue a response to be returned on the next SendAsync call.</summary>
+    public MockHttpMessageHandler QueueResponse(HttpResponseMessage response)
+    {
+        _responses.Enqueue(response);
+        return this;
+    }
+
     public MockHttpMessageHandler QueueResponse(HttpStatusCode statusCode, object? body = null, string? etag = null, TimeSpan? expiresIn = null,
         int? pages = null, string? cacheControl = null, TimeSpan? age = null, DateTimeOffset? lastModified = null)
     {
@@ -54,8 +60,7 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
         response.Headers.TryAddWithoutValidation("X-ESI-Error-Limit-Remain", "100");
         response.Headers.TryAddWithoutValidation("X-ESI-Error-Limit-Reset", "60");
 
-        _responses.Enqueue(response);
-        return this;
+        return QueueResponse(response);
     }
 
     /// <summary>Queue a 200 OK JSON response carrying ESI's rate-limit headers.</summary>

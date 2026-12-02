@@ -81,7 +81,7 @@ public sealed class CompositionTests
 #if WINDOWS
                     "abyss HUD",
 #endif
-                    "watchers", "contracts", "briefing", "modules", "trust", "assistant", "assistant watches"
+                    "watchers", "contracts", "contract prefetch", "briefing", "modules", "trust", "assistant", "assistant watches"
                 ];
                 Assert.Equal(expected.Where(name => abyssEnabled || name != "abyss HUD"), features.Select(f => f.Name));
                 Assert.Same(sp.GetRequiredService<GameLogFeature>(), features.OfType<GameLogFeature>().Single());

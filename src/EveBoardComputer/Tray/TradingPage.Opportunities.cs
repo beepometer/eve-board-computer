@@ -420,7 +420,8 @@ internal sealed partial class MainWindow
                                 sde, _services.GetRequiredService<CharacterDataService>(), _services.GetRequiredService<MarketService>(),
                                 to, region.Value, focus is null ? item : "", focus is null ? Optional(maximum, "Max price") : null,
                                 Optional(freight, "Freight"), await lookup.TaxAsync(who, ct), who, focus?.ContractId, ct);
-                            return focus is not null && contracts.Rows.Count == 0 ? ContractMatchRow(focus)
+                            return focus is not null && contracts.Rows.Count == 0
+                                ? ContractMatchRow(focus, contracts.Note)
                                 : new OpportunityResult(contracts.Rows.Select(ContractRow).ToArray(), contracts.Coverage);
                         default:
                             throw new ArgumentOutOfRangeException(nameof(mode));
@@ -799,11 +800,12 @@ internal sealed partial class MainWindow
             Money(row.Resale, profit: true), new(EveTime.Stamp(row.Expires.UtcDateTime), Quoted: false)],
         row.Books, EvidenceColumn: 5, ContractId: row.Id, Expires: row.Expires);
 
-    private static OpportunityResult ContractMatchRow(ContractMatch match) => new(
+    private OpportunityResult ContractMatchRow(ContractMatch match, string? note = null) => new(
         [ContractRow(new(match.ContractId, match.Name, match.Location, match.Price, null, null, null,
             match.Expires, "", string.Join("\n", match.Included.Select(i => $"{i.Quantity:N0}× {i.Name}")),
             new Books(match.Checked, null, "Unverified"), match.Buyout,
-            match.Security < 0.5 ? match.PickupRisk : ""))]);
+            match.Security < 0.5 ? match.PickupRisk : ""))],
+        string.Join(" · ", new[] { match.SnapshotAt is { } at ? $"Snapshot {EveTime.Age(at, _computer.UtcNow)}" : null, note }.OfType<string>()));
 
     internal void ShowOpportunityMatchDemo() => OpenTradingContract(Demo<ContractMatch>("contract-partial"));
 

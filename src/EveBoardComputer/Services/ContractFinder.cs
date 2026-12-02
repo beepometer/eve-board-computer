@@ -11,13 +11,13 @@ namespace EveBoardComputer.Services;
 public static class ContractFinder
 {
     public sealed record Options(string? Want, int Jumps, string Hubs, double MinDiscount, double MinProfit, double? MaxPrice,
-        bool IncludeLowsec, string PriceHub, int Top, TimeSpan Budget, bool IncludeNeedsItems = true);
+        bool IncludeLowsec, string PriceHub, int Top, bool IncludeNeedsItems = true);
 
     public sealed record Deal(long ContractId, long SystemId, string Location, int? Jumps, double Security, ContractAppraiser.Appraisal Appraisal,
         PublicContract Contract);
 
     public sealed record Result(string From, List<string> Searched, int Listed, int Known, bool ListingsComplete, int CappedRegions, int RetryableContents,
-        List<Deal> Deals, List<Deal> NeedsItems)
+        List<Deal> Deals, List<Deal> NeedsItems, DateTimeOffset? SnapshotAt, int? SnapshotAgeMinutes, string? Note)
     {
         public bool Complete => ListingsComplete && Known == Listed;
     }
@@ -40,22 +40,12 @@ public static class ContractFinder
             o.Hubs.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(TradeHubs.Resolve).ToList();
         var hubAreas = hubKeys.Select(h => Galaxy.Distances(sde, sde.StationSystem.GetValueOrDefault(h.StationId), 3, false)).ToList();
         bool InArea(long system) => near.ContainsKey(system) || hubAreas.Any(a => a.ContainsKey(system));
-        var regions = near.Keys.Concat(hubAreas.SelectMany(a => a.Keys)).Select(s => sde.Systems.GetValueOrDefault(s)?.RegionId ?? 0)
-            .Where(r => r != 0).Distinct().ToList();
-        if (regions.Count == 0) throw new ArgumentException("Nothing to search: log in (for contracts near you) or give hubs.");
+        var area = ContractArea.Around(sde, near.Keys.Concat(hubAreas.SelectMany(a => a.Keys)), o.IncludeLowsec, who is not null);
+        if (area.Regions.Length == 0) throw new ArgumentException("Nothing to search: log in (for contracts near you) or give hubs.");
 
-        // Keep unknown pickups only when a pilot can look up structures.
-        bool Keep(PublicContract c)
-        {
-            if (who is not null && c.IssuerId == who.CharacterId) return false;
-            if (o.MaxPrice is { } max && (c.Type == "auction" ? c.Buyout ?? c.Price : c.Price) > max) return false;
-            return sde.StationSystem.TryGetValue(c.StartLocationId, out var sys)
-                ? InArea(sys) && (o.IncludeLowsec || Galaxy.IsHighSec(sde, sys))
-                : who is not null;
-        }
-        // Near the pilot first, then the hubs, then structures (placed only after fetching)
-        int Priority(PublicContract c) => !sde.StationSystem.TryGetValue(c.StartLocationId, out var sys) ? 2 : near.ContainsKey(sys) ? 0 : 1;
-        var scan = await contracts.ScanAsync(regions, Keep, o.Budget, ct, Priority);
+        bool Keep(PublicContract c) => c.IssuerId != who?.CharacterId && area.Contains(sde, c)
+            && (o.MaxPrice is not { } max || (c.Type == "auction" ? c.Buyout ?? c.Price : c.Price) <= max);
+        var scan = await contracts.ScanAsync(area, Keep, ct);
 
         var wantedTypes = (o.Want ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(n => sde.ResolveType(n).Id).ToHashSet();
@@ -102,25 +92,25 @@ public static class ContractFinder
             bucket.Add(new Deal(c.ContractId, system, location, j >= 0 ? j : null, sec, a, c));
         }
 
-        var searched = regions.Select(r => sde.RegionNames.GetValueOrDefault(r) ?? r.ToString()).ToList();
+        var searched = area.Regions.Select(r => sde.RegionNames.GetValueOrDefault(r) ?? r.ToString()).ToList();
         var from = origin != 0 ? $"{sde.Systems.GetValueOrDefault(origin)?.Name}, within {o.Jumps} jumps" : "trade hubs only (not logged in)";
         if (hubKeys.Count > 0) from += $" + {string.Join(", ", hubKeys.Select(h => h.Key))}";
-        return new Result(from, searched, scan.Listed, scan.Known, scan.ListingsComplete, scan.CappedRegions, scan.RetryableContents, deals, needsItems);
+        return new Result(from, searched, scan.Listed, scan.Known, scan.ListingsComplete, scan.CappedRegions, scan.RetryableContents, deals, needsItems, scan.SnapshotAt, scan.SnapshotAgeMinutes, scan.Note);
     }
 
     internal sealed record Opportunity(long Id, string Contents, string Pickup, double Price, double? Parts,
         double? Discount, double? Resale, DateTimeOffset Expires, string Flags, string Detail, TradingOpportunities.Books Books,
         bool Buyout = false, string PickupFlag = "");
 
-    internal static async Task<(List<Opportunity> Rows, string Coverage)> OpportunitiesAsync(ContractService contracts,
+    internal static async Task<(List<Opportunity> Rows, string Coverage, string? Note)> OpportunitiesAsync(ContractService contracts,
         SdeLite sde, CharacterDataService me, MarketService market, TradeHub hub, long region, string items, double? maxPrice,
         double? freight, double? tax, Auth.StoredCharacter? pilot, long? focus, CancellationToken ct)
     {
         var wants = string.IsNullOrWhiteSpace(items) ? new HashSet<long>()
             : TradingOpportunities.Items(items, sde, 10).Select(i => i.TypeId).ToHashSet();
-        var scan = await contracts.ScanAsync([region], c => focus is { } id ? c.ContractId == id
+        var scan = await contracts.ScanAsync(new([region], null, true), c => focus is { } id ? c.ContractId == id
             : c.IssuerId != pilot?.CharacterId && (maxPrice is null || Price(c) <= maxPrice),
-            TimeSpan.FromSeconds(8), ct);
+            ct);
         var candidates = scan.Contracts.Where(c => c.Items.Any(i => i.IsIncluded && (wants.Count == 0 || wants.Contains(i.TypeId))))
             .OrderByDescending(x => x.Contract.DateIssued).ToList();
         var shortlisted = candidates.Take(20).ToList();
@@ -202,8 +192,10 @@ public static class ContractFinder
         }
         var coverage = !scan.Complete ? $"Partial scan · {scan.Known:N0}/{scan.Listed:N0}"
             : $"{scan.Known:N0}/{scan.Listed:N0} checked";
+        if (scan.Note is not null) coverage += $" · {scan.Note}";
+        if (scan.SnapshotAgeMinutes is { } age) coverage += $" · Snapshot {age}m ago";
         if (shortlisted.Count < candidates.Count) coverage += $" · {shortlisted.Count:N0}/{candidates.Count:N0} priced";
-        return (rows.OrderByDescending(r => r.Discount).ToList(), coverage);
+        return (rows.OrderByDescending(r => r.Discount).ToList(), coverage, scan.Note);
 
         static double Price(PublicContract c) => c.Type == "auction" ? c.Buyout ?? c.Price : c.Price;
     }

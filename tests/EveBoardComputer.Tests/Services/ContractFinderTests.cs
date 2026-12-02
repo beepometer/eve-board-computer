@@ -35,7 +35,7 @@ public sealed class ContractFinderTests : IDisposable
             var pilot = new StoredCharacter(1, "Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow);
             store.Upsert(pilot);
             auth.SeedAccessToken(pilot.CharacterId, "pilot", TimeSpan.FromMinutes(20));
-            handler.QueueJsonResponse(new { solar_system_id = jita });
+            handler.QueueJsonResponse(new { solar_system_id = jita }, expiresIn: TimeSpan.FromMinutes(1));
         }
 
         var now = DateTime.UtcNow;
@@ -47,10 +47,14 @@ public sealed class ContractFinderTests : IDisposable
         foreach (var _ in expected) handler.QueueJsonResponse(Array.Empty<ContractItem>());
         var universe = new UniverseService(esi, data.Tables, data.Service);
         var me = new CharacterDataService(esi, auth, universe, new SearchService(esi), new MarketService(esi));
-        var service = new ContractService(esi, NullLogger<ContractService>.Instance, data.Folder);
+        var service = ContractSourcesTests.EsiService(esi, data.Folder, out var cache);
 
-        var result = await ContractFinder.FindAsync(service, sde, universe, me, new FuzzworkClient(new Factory(http)),
-            new(null, 0, "jita", 0, 0, null, includeLowsec, "jita", 5, TimeSpan.FromSeconds(30)), null, default);
+        Task<ContractFinder.Result> Find() => ContractFinder.FindAsync(service, sde, universe, me, new FuzzworkClient(new Factory(http)),
+            new(null, 0, "jita", 0, 0, null, includeLowsec, "jita", 5), null, default);
+        Assert.False((await Find()).Complete);
+        var area = Assert.Single(cache.RequestedAreas());
+        await cache.PrefetchAsync(10000002, c => area.Contains(sde, c), default);
+        var result = await Find();
 
         var requests = handler.Requests.Select(r => r.RequestUri!.AbsolutePath)
             .Where(p => p.StartsWith("/contracts/public/items/")).Order();
@@ -93,8 +97,9 @@ public sealed class ContractFinderTests : IDisposable
         var auth = new EveSsoService(login, new TokenStore(login), http, NullLogger<EveSsoService>.Instance);
         var universe = new UniverseService(esi, data.Tables, data.Service);
         var me = new CharacterDataService(esi, auth, universe, new SearchService(esi), new MarketService(esi));
-        var service = new ContractService(esi, NullLogger<ContractService>.Instance, data.Folder);
+        var service = ContractSourcesTests.EsiService(esi, data.Folder, out var cache);
 
+        await cache.PrefetchAsync(10000002, _ => true, default);
         using var response = JsonDocument.Parse(await ContractTools.ContractDeals(service, data.Service, universe,
             me, new FuzzworkClient(new Factory(http)), want: want, hubs: "jita", limit: 1));
 

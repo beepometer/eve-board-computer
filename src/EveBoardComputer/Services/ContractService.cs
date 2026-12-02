@@ -1,11 +1,7 @@
-using System.Collections.Concurrent;
-using System.IO.Compression;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using EveBoardComputer.Esi;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
-using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Services;
 
@@ -35,194 +31,97 @@ public sealed class ContractItem
     [JsonPropertyName("material_efficiency")] public int? MaterialEfficiency { get; set; }
 }
 
-/// <summary>
-/// Public contracts (ESI, refreshed every 30 minutes) with their contents. A contract's contents
-/// never change, so they are fetched once and kept on disk until the contract expires: the first
-/// scan of a busy region takes a while, later ones only fetch new contracts.
-/// </summary>
-public sealed class ContractService
+/// <summary>Systems and regions covered by a finder query. The trading board searches a whole region.</summary>
+internal sealed record ContractArea(long[] Regions, long[]? Systems, bool Structures)
 {
-    private readonly EsiClient _esi;
-    private readonly ILogger<ContractService> _logger;
-    private readonly string _cacheFile;
-    private readonly ConcurrentDictionary<long, Cached> _items = new();
-    private readonly SemaphoreSlim _scanLock = new(1, 1);
-    private bool _loaded;
-
-    public sealed record Cached(DateTime Expires, List<ContractItem> Items);
-
-    public ContractService(EsiClient esi, ILogger<ContractService> logger, string? folder = null)
+    internal static ContractArea Around(SdeLite sde, IEnumerable<long> systems, bool includeLowsec, bool structures)
     {
-        _esi = esi;
-        _logger = logger;
-        _cacheFile = Path.Combine(folder ?? DataPaths.Root, "contract-items.json.gz");
+        var ids = systems.Distinct().ToArray();
+        var regions = ids.Select(s => sde.Systems.GetValueOrDefault(s)?.RegionId ?? 0).Where(r => r != 0).Distinct().Order().ToArray();
+        return new(regions, ids.Where(s => includeLowsec || Galaxy.IsHighSec(sde, s)).Order().ToArray(), structures);
     }
 
+    internal bool Contains(SdeLite sde, PublicContract c) => sde.StationSystem.TryGetValue(c.StartLocationId, out var system)
+        ? Systems is null || Array.BinarySearch(Systems, system) >= 0 : Structures;
+}
+
+internal sealed record ContractRegion(List<PublicContract> Listings, Dictionary<long, List<ContractItem>> Items,
+    bool Complete, bool Capped, DateTimeOffset? Observed, DateTimeOffset? Expires)
+{
+    public HashSet<long> CappedContents { get; init; } = [];
+}
+
+/// <summary>The selected public contracts source for the tool, watch and trading board.</summary>
+public sealed class ContractService
+{
+    private readonly SettingsStore _settings;
+    private readonly EveRefContracts _eveRef;
+    private readonly EsiContractCache _esi;
+
+    private readonly TimeProvider _clock;
+    private readonly RemoteBoardComputer? _remote;
+
+    internal ContractService(SettingsStore settings, EveRefContracts eveRef, EsiContractCache esi, TimeProvider clock, RemoteBoardComputer? remote = null)
+        => (_settings, _eveRef, _esi, _clock, _remote) = (settings, eveRef, esi, clock, remote);
+
     public sealed record Scan(List<(PublicContract Contract, List<ContractItem> Items)> Contracts, int Listed, int Known, bool ListingsComplete,
-        int CappedRegions, int RetryableContents, DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil)
+        int CappedRegions, int RetryableContents, DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil, DateTimeOffset? SnapshotAt,
+        int? SnapshotAgeMinutes, string? Note)
     {
         public bool Complete => ListingsComplete && Known == Listed;
     }
 
-    /// <summary>
-    /// Item-exchange contracts (and auctions with a buyout) in these regions, with contents for as
-    /// many as the time budget allows (newest first). <paramref name="keep"/> drops contracts before
-    /// their contents are fetched (e.g. too far away).
-    /// </summary>
-    public async Task<Scan> ScanAsync(IEnumerable<long> regionIds, Func<PublicContract, bool> keep, TimeSpan budget, CancellationToken ct,
-        Func<PublicContract, int>? priority = null)
+    internal static bool Eligible(PublicContract c) => Eligible(c, DateTime.UtcNow);
+    internal static bool Eligible(PublicContract c, DateTime now) => c.DateExpired > now
+        && (c.Type == "item_exchange" || c.Type == "auction" && c.Buyout is > 0);
+
+    internal async Task<Scan> ScanAsync(ContractArea area, Func<PublicContract, bool> keep, CancellationToken ct)
     {
-        await _scanLock.WaitAsync(ct);
-        try
+        EveRefContracts.Snapshot? snapshot = null;
+        var config = _settings.Current;
+        string? note = null;
+        if (config.ContractSource == ContractSource.EveRef)
+            snapshot = await _eveRef.GetAsync(ct);
+        else if (config.Enabled)
         {
-            Load();
-            var listed = new List<PublicContract>();
-            var listingsComplete = true;
-            var cappedRegions = 0;
-            DateTimeOffset? observed = null, expires = null;
-            void Observe(EsiPage<List<PublicContract>> page)
+            _esi.Request(area);
+            _remote?.WakeForContractPrefetch();
+        }
+        else note = "Board paused";
+
+        var now = _clock.GetUtcNow();
+        var listings = new HashSet<long>();
+        var contracts = new List<(PublicContract, List<ContractItem>)>();
+        int known = 0, capped = 0, retryable = 0;
+        var complete = true;
+        DateTimeOffset? observed = snapshot?.At, expires = snapshot?.Expires;
+        foreach (var id in area.Regions)
+        {
+            ct.ThrowIfCancellationRequested();
+            var region = snapshot is null ? _esi.Read(id) : snapshot.Regions.GetValueOrDefault(id);
+            if (region is null)
             {
-                var at = page.ModifiedAt ?? page.ObservedAt;
-                var until = page.FreshUntil ?? page.ExpiresAt ?? page.ObservedAt?.AddMinutes(30);
-                if (observed is null || at < observed) observed = at;
-                if (expires is null || until < expires) expires = until;
-                listingsComplete &= at.HasValue && until > DateTimeOffset.UtcNow;
+                complete &= snapshot is not null; // A full snapshot can have empty regions.
+                continue;
             }
-            foreach (var region in regionIds.Distinct())
+            complete &= region.Complete && (snapshot is not null || region.Expires > now);
+            if (region.Capped) capped++;
+            if (observed is null || region.Observed < observed) observed = region.Observed;
+            if (expires is null || region.Expires < expires) expires = region.Expires;
+            foreach (var c in region.Listings.Where(c => Eligible(c, now.UtcDateTime)).Where(keep))
             {
-                var first = await CharacterDataService.TryReadAsync(
-                    () => _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page=1", ct), ct);
-                if (first?.Data is null)
+                if (!listings.Add(c.ContractId)) continue;
+                if (region.Items.TryGetValue(c.ContractId, out var items))
                 {
-                    listingsComplete = false;
-                    continue;
+                    known++;
+                    if (items.Count > 0) contracts.Add((c, items));
                 }
-                if (first.TotalPages > 60) cappedRegions++;
-                Observe(first);
-                listed.AddRange(first.Data ?? []);
-                listingsComplete &= first.Data is not null && first.TotalPages <= 60;
-                for (var p = 2; p <= Math.Min(first.TotalPages, 60); p++)
-                {
-                    var next = await CharacterDataService.TryReadAsync(
-                        () => _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page={p}", ct), ct);
-                    if (next?.Data is null || next.TotalPages != first.TotalPages || first.ModifiedAt != next.ModifiedAt)
-                    {
-                        listingsComplete = false;
-                        break;
-                    }
-                    Observe(next);
-                    listed.AddRange(next.Data);
-                }
+                else if (snapshot is null && !region.CappedContents.Contains(c.ContractId)) retryable++;
             }
-            var wanted = listed
-                .Where(c => c.Type == "item_exchange" || (c.Type == "auction" && c.Buyout is > 0))
-                .Where(c => c.DateExpired > DateTime.UtcNow)
-                .Where(keep)
-                .GroupBy(c => c.ContractId).Select(g => g.First())
-                .ToList();
-
-            var missing = wanted.Where(c => !_items.ContainsKey(c.ContractId))
-                .OrderBy(c => priority?.Invoke(c) ?? 0).ThenByDescending(c => c.DateIssued).ToList();
-            var deadline = DateTime.UtcNow + budget;
-            var fetched = 0;
-            var cappedContents = 0;
-            using var gate = new SemaphoreSlim(8);
-            var tasks = missing.Select(async c =>
-            {
-                await gate.WaitAsync(ct);
-                try
-                {
-                    if (DateTime.UtcNow > deadline) return;
-                    List<ContractItem> items;
-                    try
-                    {
-                        var endpoint = $"/contracts/public/items/{c.ContractId}";
-                        var first = await _esi.GetPageAsync<List<ContractItem>>(endpoint, ct);
-                        items = first.Data?.ToList() ?? [];
-                        if (first.TotalPages > 20)
-                        {
-                            Interlocked.Increment(ref cappedContents);
-                            return;
-                        }
-                        if (first.Data is null && first.ObservedAt is not null) return;
-                        for (var page = 2; page <= first.TotalPages; page++)
-                        {
-                            var next = await _esi.GetPageAsync<List<ContractItem>>($"{endpoint}?page={page}", ct);
-                            if (next.Data is null || next.TotalPages != first.TotalPages
-                                || first.ModifiedAt is { } at && next.ModifiedAt is { } other && at != other) return;
-                            items.AddRange(next.Data);
-                        }
-                        if (items.Where(i => i.RecordId > 0).GroupBy(i => i.RecordId).Any(g => g.Count() > 1)) return;
-                    }
-                    catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException
-                        || ex is OperationCanceledException && !ct.IsCancellationRequested
-                        || ex is EsiApiException api && api.StatusCode is not (403 or 404))
-                    {
-                        return; // ESI hiccup: try this contract again on the next scan, don't remember it as empty
-                    }
-                    catch (EsiApiException)
-                    {
-                        items = []; // accepted or expired since the list was cached (ESI answers 204/404/403)
-                    }
-                    _items[c.ContractId] = new Cached(c.DateExpired, items);
-                    Interlocked.Increment(ref fetched);
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            });
-            await Task.WhenAll(tasks);
-            if (fetched > 0) Save();
-
-            var result = wanted.Where(c => _items.TryGetValue(c.ContractId, out var x) && x.Items.Count > 0)
-                .Select(c => (c, _items[c.ContractId].Items)).ToList();
-            var known = wanted.Count(c => _items.ContainsKey(c.ContractId));
-            return new Scan(result, wanted.Count, known, listingsComplete && (expires is null || expires > DateTimeOffset.UtcNow),
-                cappedRegions, wanted.Count - known - cappedContents, observed, expires);
         }
-        finally
-        {
-            _scanLock.Release();
-        }
-    }
-
-    private void Load()
-    {
-        if (_loaded) return;
-        _loaded = true;
-        try
-        {
-            if (!File.Exists(_cacheFile)) return;
-            using var file = File.OpenRead(_cacheFile);
-            using var gz = new GZipStream(file, CompressionMode.Decompress);
-            var data = JsonSerializer.Deserialize<Dictionary<long, Cached>>(gz) ?? [];
-            foreach (var (id, c) in data.Where(kv => kv.Value.Expires > DateTime.UtcNow))
-                _items[id] = c;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
-        {
-            _logger.LogDebug(ex, "Contract cache unreadable; starting fresh");
-        }
-    }
-
-    private void Save()
-    {
-        try
-        {
-            foreach (var old in _items.Where(kv => kv.Value.Expires < DateTime.UtcNow).Select(kv => kv.Key).ToList())
-                _items.TryRemove(old, out _);
-            Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile)!);
-            var tmp = $"{_cacheFile}.{Environment.ProcessId}.tmp";
-            using (var file = File.Create(tmp))
-            using (var gz = new GZipStream(file, CompressionLevel.Fastest))
-                JsonSerializer.Serialize(gz, _items.ToDictionary(kv => kv.Key, kv => kv.Value));
-            File.Move(tmp, _cacheFile, true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _logger.LogDebug(ex, "Contract cache not saved");
-        }
+        return new(contracts, listings.Count, known, complete,
+            capped, retryable, observed, expires, snapshot?.At,
+            snapshot is null ? null : Math.Max(0, (int)(now - snapshot.At).TotalMinutes), note);
     }
 }
 

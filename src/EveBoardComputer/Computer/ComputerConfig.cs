@@ -48,6 +48,9 @@ public sealed class EventRule
     };
 }
 
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<ContractSource>))]
+public enum ContractSource { EveRef, Esi }
+
 /// <summary>
 /// Board computer settings, saved to computer.json in the data folder; the secrets and module approvals
 /// (<see cref="SettingsStore.PrivateKeys"/>) to computer-private.json next to it.
@@ -82,6 +85,8 @@ public sealed class ComputerConfig
     public bool WebUi { get; set; }
     public bool WebUiTailscale { get; set; }
     public int WebUiPort { get; set; } = 8790;
+
+    public ContractSource ContractSource { get; set; } = ContractSource.EveRef;
 
     /// <summary>Ships/items to watch public contracts for, comma-separated (e.g. "Confessor, Imperial Navy Heat Sink").</summary>
     public string? ContractWatch { get; set; }

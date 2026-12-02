@@ -144,7 +144,7 @@ public sealed class SettingsStore : IDisposable
     [
         "Radius", "IntelChannels", "Killfeed", "ChatIntel", "CombatAlerts",
         "SystemReports", "Watchers", "Character", "CampBrake",
-        "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds",
+        "ContractSource", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds",
         "_events", "_redlistAdd", "_redlistRemove"
     ];
 
@@ -225,6 +225,7 @@ public sealed class SettingsStore : IDisposable
         c.PushEvents &= AwayAlerts.Gate | AwayAlerts.Tackle | AwayAlerts.Deadlines | AwayAlerts.Autopilot;
         c.ContractMinDiscount = double.IsFinite(c.ContractMinDiscount) ? Math.Clamp(c.ContractMinDiscount, 0, 95) : 15;
         if (c.ContractMaxPrice is { } mp && !(mp > 0 && double.IsFinite(mp))) c.ContractMaxPrice = null;
+        if (!Enum.IsDefined(c.ContractSource)) throw new ArgumentException("Contract source must be EveRef or Esi.");
         c.ContractJumps = Math.Clamp(c.ContractJumps, 0, 30);
         if (c.ReactionSeconds is { } rs) c.ReactionSeconds = double.IsFinite(rs) ? Math.Clamp(rs, 0.5, 20) : null;
         c.WebUiPort = Math.Clamp(c.WebUiPort, 1024, 65535);

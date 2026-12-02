@@ -57,7 +57,9 @@ internal sealed partial class MainWindow
             card.Controls.Add(Row(DataField("Jita parts est."), DataField(Price(value), 170), DataField(comparison, 160)));
         }
         else card.Controls.Add(Caption("Valuation incomplete", color: Theme.Warn));
-        card.Controls.Add(Row(DataField("Scanned"), DataField(EveTime.Stamp(match.Checked), 170)));
+        card.Controls.Add(match.SnapshotAt is { } at
+            ? Row(DataField("Snapshot"), DataField(EveTime.Age(at, _computer.UtcNow), 170))
+            : Row(DataField("Scanned"), DataField(EveTime.Stamp(match.Checked), 170)));
         card.Controls.Add(Row(DataField(expired ? "Expired" : "Expires").Also(l => l.ForeColor = expired ? Theme.Warn : Theme.Dim),
             DataField(EveTime.Stamp(match.Expires), 170)));
         if (!expired && pilot is not null)
