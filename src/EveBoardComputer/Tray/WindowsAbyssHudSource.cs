@@ -160,10 +160,15 @@ internal sealed class WindowsAbyssHudSource(TimeProvider time) : IAbyssHudSource
         {
             if (++visited > 1024) return true;
             if (!IsWindowVisible(above) || IsIconic(above) || IsCloaked(above)) continue;
-            if (!GetWindowRect(above, out var bounds) || bounds.Intersects(screen)) return true;
+            if (!GetWindowRect(above, out var bounds)) return true;
+            if (bounds.Intersects(screen) && !IsFullyTransparent(above)) return true;
         }
         return false;
     }
+
+    internal static bool IsFullyTransparent(nint window)
+        => GetLayeredWindowAttributes(window, 0, out var alpha, out var flags)
+            && (flags & 0x02 /* LWA_ALPHA */) != 0 && alpha == 0;
 
     private static bool IsCloaked(nint window)
         => DwmGetWindowAttribute(window, 14, out var cloaked, sizeof(int)) == 0 && cloaked != 0;
@@ -253,6 +258,8 @@ internal sealed class WindowsAbyssHudSource(TimeProvider time) : IAbyssHudSource
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd, out Rect rect);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out Rect rect);
+    [DllImport("user32.dll")]
+    private static extern bool GetLayeredWindowAttributes(nint hwnd, nint colorKey, out byte alpha, out uint flags);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint hwnd, ref Point point);
     [DllImport("user32.dll")] private static extern nint MonitorFromRect(ref Rect rect, uint flags);
     [DllImport("user32.dll", ExactSpelling = true)] private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);

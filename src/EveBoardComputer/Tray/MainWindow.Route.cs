@@ -303,6 +303,7 @@ internal sealed partial class MainWindow
 
         string? Blocked(RouteService.Option option)
         {
+            if (haul is not null && !haul.MatchesPilot(pilot?.CharacterId)) return $"Follow {haul.PilotName}";
             if (_computer.IsDemo) return null;
             if (!_computer.Summary.Active) return "Engine inactive";
             var fix = CurrentFix();
@@ -339,7 +340,7 @@ internal sealed partial class MainWindow
             foreach (var choice in routeChoices) choice.Enabled = !checking && !_routeSaving;
             if (selected is { } option && preview is not null)
             {
-                var why = pilot is null || option.Path.Count < 2 ? null : Blocked(option);
+                var why = option.Path.Count < 2 || pilot is null && haul is null ? null : Blocked(option);
                 if (arm is not null) arm.Enabled = why is null && !_routeSaving && !checking;
                 if (set is not null) set.Enabled = why is null && !_routeSaving && !checking;
                 routeHint.Text = why ?? "";
@@ -389,6 +390,7 @@ internal sealed partial class MainWindow
             _routePlannerOpen = true;
             var fix = CurrentFix() ?? PilotFix.Unknown;
             var cachedMap = fix.Sde ?? _computer.FollowedPilot.Sde;
+            if (haul is not null && !haul.MatchesPilot(fix.Who?.CharacterId)) fix = PilotFix.Unknown;
             var from = origin.Text.Trim();
             var to = destination.Text.Trim();
             if (haul is null)
@@ -512,8 +514,8 @@ internal sealed partial class MainWindow
                     set = Action("Set destination & watch", () => { _routeConfirmation = route; ShowPage("Route"); });
                     results.Controls.Add(Row(arm, set, autoRerouteState));
                 }
-                results.Controls.Add(routeHint);
             }
+            if (haul is not null || pilot is not null && option.Path.Count > 1) results.Controls.Add(routeHint);
 
             if (option.Stops.Count > 1)
             {

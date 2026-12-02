@@ -52,30 +52,36 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
         if (!title.StartsWith("EVE - ", StringComparison.OrdinalIgnoreCase)) return;
         var scope = IsPilotWindow(title, fix.Who?.Name) && fix.Online ? ScanMemory.Scope.For(fix) : null;
         // Record known provenance in manual mode without reading the clipboard contents.
-        _identifiedCopy = (sequence, scope, _computer.UtcNow);
-        if (_computer.Config.ClipboardIntel && foregroundOwnsCopy && scope is not null)
-            AnalyzeClipboard();
+        var copiedAt = _computer.UtcNow;
+        _identifiedCopy = (sequence, scope, copiedAt);
+        if (_computer.Config.ClipboardIntel && foregroundOwnsCopy && scope is { } validatedScope)
+            AnalyzeClipboard((sequence, validatedScope, copiedAt));
     }
 
-    internal string? AnalyzeClipboard()
+    internal string? AnalyzeClipboard() => AnalyzeClipboard(null);
+
+    private string? AnalyzeClipboard((uint Sequence, ScanMemory.Scope Scope, DateTime At)? automaticCopy)
     {
         var fix = _computer.FollowedPilot;
         if (!_computer.Summary.Active || !fix.Online || fix.SystemName is not { } system || ScanMemory.Scope.For(fix) is not { } scope)
             return "Pilot or system unavailable";
 
-        var sequence = GetClipboardSequenceNumber();
+        var sequence = automaticCopy?.Sequence ?? GetClipboardSequenceNumber();
         var copiedAt = _computer.UtcNow;
-        if (_identifiedCopy is { } copy && copy.Sequence == sequence)
+        if (automaticCopy is { } validated)
+        {
+            if (validated.Scope != scope) return "Copy from the followed pilot in this system";
+            copiedAt = validated.At;
+        }
+        else if (_identifiedCopy is { } copy && copy.Sequence == sequence)
         {
             if (copy.Scope != scope) return "Copy from the followed pilot in this system";
             copiedAt = copy.At;
         }
         if (sequence != 0 && _analyzed == (sequence, scope)) return null;
 
-        string text;
-        try { text = Clipboard.GetText(); }
-        catch (ExternalException) { return "Clipboard busy"; }
-        if (sequence != GetClipboardSequenceNumber()) return "Clipboard changed";
+        var (text, error) = ReadClipboard(sequence, GetClipboardSequenceNumber, Clipboard.GetText);
+        if (text is null) return error;
         var kind = text.Length is > 0 and <= 200_000 ? Classify(text) : Kind.None;
         if (kind == Kind.None) return "Copy Local, d-scan or probe results";
 
@@ -102,6 +108,17 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
             });
         }
         return null;
+    }
+
+    internal static (string? Text, string? Error) ReadClipboard(uint sequence, Func<uint> currentSequence, Func<string> read)
+    {
+        if (sequence != currentSequence()) return (null, "Clipboard changed");
+        try
+        {
+            var text = read();
+            return sequence == currentSequence() ? (text, null) : (null, "Clipboard changed");
+        }
+        catch (ExternalException) { return (null, "Clipboard busy"); }
     }
 
     private (ScanMemory.ScanResult Result, List<string> Arrivals) Observe(

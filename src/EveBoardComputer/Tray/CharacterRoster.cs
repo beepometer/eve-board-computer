@@ -13,6 +13,7 @@ internal sealed class CharacterRoster(TokenStore store)
     private string? _stamp;
 
     internal Snapshot? Current => _current;
+    internal Dictionary<long, StoredCharacter> PendingSettingsCleanup { get; } = [];
 
     internal Task RefreshAsync(bool force = false) => Task.Run(async () =>
     {

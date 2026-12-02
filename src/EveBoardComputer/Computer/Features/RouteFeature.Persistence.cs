@@ -6,6 +6,8 @@ namespace EveBoardComputer.Computer;
 
 public sealed partial class RouteFeature
 {
+    internal sealed class StopSaveException(Exception cause) : InvalidOperationException("Stop not saved. Retry.", cause);
+
     private sealed partial class PilotRoute
     {
         private bool _restorePending = true;
@@ -35,7 +37,7 @@ public sealed partial class RouteFeature
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _owner._logger?.LogWarning(ex, "Could not save route watch for {Pilot}", id);
-                if (requireSuccess) throw new InvalidOperationException("Stop not saved. Retry.", ex);
+                if (requireSuccess) throw new StopSaveException(ex);
             }
         }
 
