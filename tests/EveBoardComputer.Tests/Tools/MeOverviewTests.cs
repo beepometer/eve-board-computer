@@ -81,6 +81,32 @@ public sealed class MeOverviewTests : IDisposable
     }
 
     [Fact]
+    public async Task Skills_OmitsCompletedQueueEntriesAndInterpolatesRemainingSp()
+    {
+        var now = DateTime.UtcNow;
+        _esi.QueueJsonResponse(new[]
+        {
+            new
+            {
+                skill_id = 3393, queue_position = 0, finished_level = 1,
+                start_date = now.AddDays(-2), finish_date = now.AddDays(-1),
+                level_start_sp = 0, training_start_sp = 0, level_end_sp = 250
+            },
+            new
+            {
+                skill_id = 3393, queue_position = 1, finished_level = 2,
+                start_date = now.AddDays(-1), finish_date = now.AddDays(1),
+                level_start_sp = 250, training_start_sp = 1000, level_end_sp = 3000
+            }
+        }).QueueJsonResponse(new { charisma = 19 });
+
+        using var json = JsonDocument.Parse(await MeTools.Skills(_me, onlyQueue: true));
+        var training = Assert.Single(json.RootElement.GetProperty("queue").EnumerateArray());
+        Assert.Equal("Repair Systems II", training.GetProperty("skill").GetString());
+        Assert.InRange(training.GetProperty("sp_to_go").GetInt64(), 999, 1001);
+    }
+
+    [Fact]
     public async Task Overview_ResolvesStaticNamesAndRecoversCorporationFromRejectedPublicBatch()
     {
         _esi.QueueJsonResponse(new { solar_system_id = SystemId, station_id = StationId })
