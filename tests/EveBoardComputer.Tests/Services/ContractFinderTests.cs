@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -15,12 +16,14 @@ public sealed class ContractFinderTests : IDisposable
     public void Dispose() => _folder.Delete(recursive: true);
 
     [Theory]
-    [InlineData(null, 88000228L, 88000229L)]
-    [InlineData("Demo commodity", 88000230L, 88000231L)]
-    public async Task ContractDeals_SeparatesUnpricedHandInsFromRankedDeals(string? want, long goodsId, long handInId)
+    [InlineData(null, 88000228L, 88000229L, 0.45)]
+    [InlineData("Demo commodity", 88000230L, 88000231L, 0.46)]
+    public async Task ContractDeals_SeparatesUnpricedHandInsFromRankedDeals(string? want, long goodsId, long handInId, double security)
     {
         using var data = new FakeSde();
         var sde = await data.Service.GetAsync();
+        const long jita = 30000142;
+        sde.Systems[jita] = sde.Systems[jita] with { Security = security };
         sde.Types[goodsId] = new("Demo commodity", 18, true, 1);
         sde.Types[handInId] = new("Demo hand-in", 18, true, 1);
         sde.Index();
@@ -54,12 +57,35 @@ public sealed class ContractFinderTests : IDisposable
         var ranked = Assert.Single(response.RootElement.GetProperty("results").EnumerateArray());
         Assert.Equal(2, ranked.GetProperty("contract_id").GetInt64());
         Assert.Equal(50, ranked.GetProperty("discount_pct").GetDouble());
+        Assert.Equal(0.5, ranked.GetProperty("security").GetDouble());
+        Assert.False(ranked.TryGetProperty("warnings", out _));
         var unpriced = Assert.Single(response.RootElement.GetProperty("needs_items").EnumerateArray());
         Assert.Equal(1, unpriced.GetProperty("contract_id").GetInt64());
         Assert.Equal("required items unpriced", unpriced.GetProperty("verdict").GetString());
         Assert.Contains("2× Demo hand-in (market value unknown)", unpriced.GetProperty("warnings")[0].GetString());
-        foreach (var field in new[] { "discount_pct", "saving", "instant_resale" })
+        foreach (var field in new[] { "parts_value", "discount_pct", "saving", "instant_resale" })
             Assert.False(unpriced.TryGetProperty(field, out _), field);
+    }
+
+    [SdeFact]
+    public async Task SecurityDisplay_UsesInGameRoundingInADecimalCommaLocale()
+    {
+        var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var sde = await service.GetAsync();
+        var egbinger = sde.Systems[sde.ResolveSystem("Egbinger")].Security;
+        Assert.InRange(egbinger, 0.001, 0.049);
+
+        var original = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
+            Assert.Equal("0.1", Galaxy.DisplaySecurity(egbinger));
+            Assert.Equal("0.5", Galaxy.DisplaySecurity(0.45));
+            Assert.Equal("0.0", Galaxy.DisplaySecurity(0));
+            Assert.Equal("-0.1", Galaxy.DisplaySecurity(-0.1));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = original; }
     }
 
     private sealed class Factory(HttpClient http) : IHttpClientFactory

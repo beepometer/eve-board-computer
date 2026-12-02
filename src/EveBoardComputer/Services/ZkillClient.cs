@@ -400,7 +400,10 @@ public sealed class ZkillClient : IKillHistory
 
 }
 
-public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPartial, DateTime Observed);
+public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPartial, DateTime Observed)
+{
+    internal DateTime CoverageThrough => Observed - ZkillClient.HistoryDelay;
+}
 
 /// <summary>zKillboard said "slow down" (429/403/420) or is failing (5xx); RetryAfter when it said how long.</summary>
 public sealed class ZkillBusyException(int status, TimeSpan? retryAfter)

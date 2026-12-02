@@ -68,14 +68,58 @@ public sealed class MissionToolsTests
             [10, 10, 10], [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]], false, false, false, false, 0);
         var catalog = new NpcCatalog { ByName = { [known.Name] = known } };
 
-        var result = JsonSerializer.SerializeToElement(MissionPlan.AssessWaves(plan, catalog, [1, 0, 0, 0],
-            100, 50, 100, [1, 0, 0, 0]), CompactJson.Options);
+        var result = JsonSerializer.SerializeToElement(MissionPlan.AssessWaves(plan, catalog, _ => (100, 50),
+            100, [1, 0, 0, 0]), CompactJson.Options);
         var wave = result.GetProperty("waves")[0];
         Assert.Equal(partial, wave.GetProperty("partial").GetBoolean());
         Assert.Equal(!partial, wave.TryGetProperty("verdict", out var verdict));
         Assert.Equal(!partial, result.TryGetProperty("most_likely_trouble", out _));
         if (!partial) Assert.Equal("your repairs hold", verdict.GetString());
         Assert.Single(wave.GetProperty("npcs").EnumerateArray());
+    }
+
+    [Fact]
+    public void WaveSurvivalUsesItsOwnDamageMix()
+    {
+        var plan = MissionPlan.Parse("Test", """
+            {{NPCTableHead|EM wave}}
+            {{NPCTableRow|Cruiser|1|EM Cruiser}}
+            {{NPCTableHead|Explosive wave}}
+            {{NPCTableRow|Cruiser|1|Explosive Cruiser}}
+            """);
+        var em = new NpcInfo(1, "EM Cruiser", "Cruiser", [300, 0, 0, 0], 0, 0, 0, 0,
+            [1000, 1000, 1000], [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]], false, false, false, false, 0);
+        var explosive = em with { TypeId = 2, Name = "Explosive Cruiser", Damage = [0, 0, 0, 100] };
+        var catalog = new NpcCatalog { ByName = { [em.Name] = em, [explosive.Name] = explosive } };
+        (double Ehp, double Reps) Tank(double[] weights)
+        {
+            var resonance = weights[0] * 0.1 + weights[3];
+            return (1000 / resonance, 50 / resonance);
+        }
+
+        var result = JsonSerializer.SerializeToElement(MissionPlan.AssessWaves(plan, catalog, Tank,
+            100, [1, 0, 0, 0]), CompactJson.Options);
+        var waves = result.GetProperty("waves");
+        Assert.Equal("your repairs hold", waves[0].GetProperty("verdict").GetString());
+        Assert.StartsWith("dangerous", waves[1].GetProperty("verdict").GetString());
+        Assert.Equal(20, waves[1].GetProperty("tank_lasts_s").GetDouble());
+        Assert.True(result.GetProperty("your_fit").GetProperty("repairs_ehp_per_s").GetDouble() > 100);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(100)]
+    public void MissionSummaryStatesWhenRepairsHoldInEveryWave(double dps)
+    {
+        var plan = MissionPlan.Parse("Test", "{{NPCTableHead|Wave}}\n{{NPCTableRow|Frigate|1|NPC}}");
+        var npc = new NpcInfo(1, "NPC", "Frigate", [5, 0, 0, 0], 0, 0, 0, 0,
+            [10, 10, 10], [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]], false, false, false, false, 0);
+        var catalog = new NpcCatalog { ByName = { [npc.Name] = npc } };
+
+        var result = JsonSerializer.SerializeToElement(MissionPlan.AssessWaves(plan, catalog, _ => (100, 50),
+            dps, [1, 0, 0, 0]), CompactJson.Options);
+
+        Assert.Equal("Your repairs hold in every wave.", result.GetProperty("most_likely_trouble").GetString());
     }
 
     [Theory]

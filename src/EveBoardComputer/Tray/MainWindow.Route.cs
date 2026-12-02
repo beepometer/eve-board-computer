@@ -527,7 +527,7 @@ internal sealed partial class MainWindow
                     var coverageStatus = StopField(mark, 86).Also(l => l.AccessibleName = $"{stop.Name} coverage: {status}");
                     hints.SetToolTip(coverageStatus, status);
                     results.Controls.Add(Row(StopField(stop.Name, 210).Also(l => l.ForeColor = Theme.Text),
-                        StopField(stop.Security.ToString("0.0"), 70), coverageStatus));
+                        StopField(Galaxy.DisplaySecurity(stop.Security), 70), coverageStatus));
                 }
             }
             return results;

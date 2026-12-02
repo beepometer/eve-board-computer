@@ -262,12 +262,17 @@ internal static class RouteService
         {
             try
             {
-                var page = await zkill.RecentSystemKillsAsync(sde, system, GateReport.KillWindowMinutes * 60, ct);
+                // The delayed cutoff moves the start of the window back into the preceding hour.
+                var minutes = GateReport.KillWindowMinutes + (int)ZkillClient.HistoryDelay.TotalMinutes;
+                var page = await zkill.RecentSystemKillsAsync(sde, system, (minutes + 59) / 60 * 3600, ct);
+                var cutoff = page.CoverageThrough;
+                var from = cutoff.AddMinutes(-GateReport.KillWindowMinutes);
                 var complete = !page.IsPartial;
                 var kills = new List<ThreatField.Kill>();
                 var untimed = new List<long>();
                 foreach (var kill in page.Kills.Where(k => !ZkillAttacker.NpcOnly(k.Attackers, k.Zkb)).DistinctBy(k => k.KillmailId))
                 {
+                    if (OutsideWindow(kill.KillmailTime)) continue;
                     if (kill.Zkb?.LocationId is not > 0)
                     {
                         complete = false;
@@ -299,6 +304,7 @@ internal static class RouteService
                         catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or EsiApiException
                             or JsonException or OperationCanceledException) { }
                     }
+                    if (OutsideWindow(at)) continue;
                     if (at == default || at > page.Observed)
                     {
                         if (gateId is { } unknownGate) untimed.Add(unknownGate);
@@ -306,7 +312,9 @@ internal static class RouteService
                     }
                     kills.Add(GateReport.Sighting(sde, kill.KillmailId, at, system, gateId, victim, attackers, kill.Zkb, page.Observed));
                 }
-                return (system, new(complete, page.Observed, kills, untimed));
+                return (system, new(complete, cutoff, kills, untimed));
+
+                bool OutsideWindow(DateTime at) => at != default && (at < from || (at > cutoff && at <= page.Observed));
             }
             catch (Exception ex) when (!ct.IsCancellationRequested &&
                 ex is ZkillBusyException or HttpRequestException or JsonException or OperationCanceledException)

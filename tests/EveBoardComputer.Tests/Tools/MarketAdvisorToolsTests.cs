@@ -391,6 +391,21 @@ public sealed class MarketAdvisorToolsTests
     }
 
     [Fact]
+    public void UnfillableTopBidDoesNotHideTheProfitableLoad()
+    {
+        var origin = new MarketQuotes.Quote([new() { Price = 10, VolumeRemain = 20 }], [], "complete");
+        var destination = new MarketQuotes.Quote([], [
+            new() { Price = 50, VolumeRemain = 100, MinVolume = 100 },
+            new() { Price = 30, VolumeRemain = 5 },
+            new() { Price = 1, VolumeRemain = 30 }
+        ], "complete");
+
+        var fill = Assert.IsType<HaulPlanning.HaulFill>(HaulPlanning.VerifyHaul(origin, destination, 20, 200, 0, 0, 50));
+        Assert.Equal(5, fill.Units);
+        Assert.Equal(100, fill.Profit);
+    }
+
+    [Fact]
     public void SavedQuoteRefreshDoesNotSubstituteASmallerLoad()
     {
         var origin = new MarketQuotes.Quote([new() { Price = 100, VolumeRemain = 10 }], [], "complete");

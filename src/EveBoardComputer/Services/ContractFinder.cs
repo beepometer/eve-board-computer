@@ -90,12 +90,13 @@ public static class ContractFinder
                 continue; // a structure we cannot see into (no docking access): skip rather than guess
             if (!InArea(system)) continue;
             var sec = sde.Systems.GetValueOrDefault(system)?.Security ?? 0;
-            if (!o.IncludeLowsec && Math.Round(sec, 1) < 0.5)
+            var highSec = Galaxy.IsHighSec(sde, system);
+            if (!o.IncludeLowsec && !highSec)
                 continue;
             far ??= origin != 0 ? Galaxy.Distances(sde, origin, 40, false) : [];
             var j = near.TryGetValue(system, out var d) ? d : far.GetValueOrDefault(system, -1);
-            if (sec < 0.5 && !a.Warnings.Any(w => w.Contains("sec")))
-                a.Warnings.Add($"Pick-up in a {(sec <= 0 ? "null" : "low")}-sec system ({sec:0.0}).");
+            if (!highSec)
+                a.Warnings.Add($"Pick-up in a {(sec <= 0 ? "null" : "low")}-sec system ({Galaxy.DisplaySecurity(sec)}).");
             bucket.Add(new Deal(c.ContractId, system, location, j >= 0 ? j : null, sec, a, c));
         }
 

@@ -70,9 +70,39 @@ public sealed class ContractAppraiserTests
         Assert.Empty(ok.Warnings);
     }
 
-    [Theory]
-    [InlineData(2.1e9, "2.1B")]
-    [InlineData(38_400_000, "38.4M")]
-    [InlineData(950_000, "950k")]
-    public void Isk_IsShort(double v, string text) => Assert.Equal(text, ContractAppraiser.Isk(v));
+    [Fact]
+    public void HandInWarningUsesInvariantIsk()
+    {
+        var original = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+            var a = ContractAppraiser.Appraise(Contract(0), [Item(Confessor), Item(Plex, 300, included: false)], Sde(), Sell, Buy);
+            Assert.Equal("You must also hand over 300× PLEX (worth 1.5B).", Assert.Single(a.Warnings));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = original; }
+    }
+
+    [Fact]
+    public void PartiallyPricedBasketOmitsTotalsForEachMissingSide()
+    {
+        var sde = Sde();
+        const long mutated = 900001;
+        sde.Types[mutated] = new("Abyssal Heat Sink", 2, true, 5);
+        var a = ContractAppraiser.Appraise(Contract(10e6), [Item(Confessor), Item(HeatSink), Item(mutated)], sde, Sell, Buy);
+        Assert.True(a.Unvalued);
+        Assert.Null(a.Value);
+        Assert.Null(a.Profit);
+        Assert.Null(a.DiscountPct);
+        Assert.Null(a.ResaleValue);
+        Assert.Null(a.Included[2].UnitValue);
+
+        var sellOnly = ContractAppraiser.Appraise(Contract(1e6), [Item(Plex)], sde, Sell, Buy);
+        Assert.Equal(5e6, sellOnly.Value);
+        Assert.Null(sellOnly.ResaleValue);
+
+        var buyOnly = ContractAppraiser.Appraise(Contract(1e6), [Item(HeatSink)], sde, new Dictionary<long, double>(), Buy);
+        Assert.Null(buyOnly.Value);
+        Assert.Equal(0.8e6, buyOnly.ResaleValue);
+    }
 }

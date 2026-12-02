@@ -16,7 +16,7 @@ internal sealed partial class MainWindow
 {
     private ContractMatch? _contract;
 
-    private static string Price(double value) => $"{ContractAppraiser.Isk(value)} ISK";
+    private static string Price(double value) => $"{Format.Isk(value)} ISK";
 
     private void ShowContract(ContractMatch match)
     {

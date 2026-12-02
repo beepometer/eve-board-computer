@@ -233,14 +233,14 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
             return (null, null);
 
         var units = draft.HaulRoute!.Units;
-        var buy = origin.BuyNow(units);
-        var sell = destination.InstantSell(units);
-        if (sell.Quantity == units && destination.InstantSell(units, draft.FloorPrice).Quantity < units)
+        var buy = origin.BuyNow(units, now: now);
+        var sell = destination.InstantSell(units, now: now);
+        if (sell.Quantity == units && destination.InstantSell(units, draft.FloorPrice, now).Quantity < units)
             return ("below_floor", null);
         if (buy.Quantity != units || sell.Quantity != units || buy.ExactTotal is not { } cost
             || sell.ExactTotal is null || cost > draft.MaxSpend!.Value)
             return ("stale", null);
-        return (null, originUntil < destinationUntil ? originUntil : destinationUntil);
+        return (null, new[] { originUntil, destinationUntil, buy.ExpiresAt, sell.ExpiresAt }.Min());
     }
 
     private static bool HasThresholds(BoardResultDraft draft) => draft.FloorPrice is > 0 && draft.MaxSpend is > 0;
