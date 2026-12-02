@@ -240,7 +240,13 @@ public sealed class MainWindowTests
             window.ShowOpportunityDemo("haul");
             Descendants(view).OfType<Button>().Single(b => b.Name == "opportunity-action").PerformClick();
             AssertSelected("Route");
-            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Name == "haul-watch" && b.Visible && b.Enabled);
+            var watch = Assert.Single(Descendants(view).OfType<Button>(), b => b.Name == "haul-watch" && b.Visible);
+            Assert.True(watch.Enabled);
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Text == "Set destination & watch" && b.Visible && b.Enabled);
+            watch.PerformClick();
+            Assert.Contains(Labels(), l => l.Text.EndsWith(" · Watch only", StringComparison.Ordinal));
+            window.DeviateHaulWatchDemo();
+            Assert.Contains(Labels(), l => l.Text == "Watch only · Off route");
             rail.Single(b => b.Name == "Route").PerformClick();
             Assert.Contains(Descendants(view).OfType<TextBox>(), b => b.Visible && b.AccessibleName == "Origin");
 
@@ -798,6 +804,46 @@ public sealed class MainWindowTests
     });
 
     [Fact]
+    public Task AutomaticClipboardAnalysisRejectsAReplacementAfterValidation() => RunOnSta(_ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var board = replay.Get<BoardComputer>();
+        board.UseDemoData();
+        board.Configure(c => c.ClipboardIntel = true);
+        replay.Pilot.SetWho(new(1, "Demo Pilot", "", [], replay.Time.GetUtcNow()));
+        replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, radius: 1);
+        var scope = new ScanMemory.Scope(1, ReplayEngine.Tama);
+
+        uint sequence = 41;
+        int reads = 0;
+        Action? replaceCopy = null;
+        using var clipboard = new ClipboardIntel(replay.Services, () =>
+        {
+            var replace = replaceCopy;
+            replaceCopy = null;
+            replace?.Invoke();
+            return sequence;
+        }, () =>
+        {
+            reads++;
+            return "ABC-123\tCosmic Signature\tWormhole\tUnstable Wormhole\t100.0%\t4.32 AU";
+        });
+        // A background copy can update provenance without triggering its own analysis.
+        replaceCopy = () => clipboard.OnClipboard(++sequence, "EVE - Demo Pilot", foregroundOwnsCopy: false);
+
+        clipboard.OnClipboard(sequence, "EVE - Demo Pilot", foregroundOwnsCopy: true);
+        Assert.Equal(0, reads);
+        Assert.Empty(board.Scans.Results(scope));
+
+        clipboard.OnClipboard(sequence, "EVE - Demo Pilot", foregroundOwnsCopy: true);
+        Assert.Equal(1, reads);
+        Assert.Equal("Probe", Assert.Single(board.Scans.Results(scope)).Kind);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public Task FailedLogoutKeepsCharacterSettingsUntilRemovalSucceeds() => RunOnSta(async stop =>
     {
         using var http = new MockHttpMessageHandler();
@@ -819,6 +865,28 @@ public sealed class MainWindowTests
             await window.RemoveCharacterAsync(pilot);
             Assert.Empty(store.Load());
             Assert.Empty(replay.Get<CharacterRoster>().Current!.Characters);
+            Assert.Null(board.Config.Character);
+            Assert.DoesNotContain(pilot.CharacterId, board.Config.TradingAlts);
+        });
+    });
+
+    [Fact]
+    public Task RemovingAStaleRosterRowClearsCharacterSettings() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var pilot = new StoredCharacter(42, "Pilot", "refresh", [], DateTimeOffset.UtcNow);
+        replay.Get<TokenStore>().Upsert(pilot);
+        var board = replay.Get<BoardComputer>();
+        board.Configure(c => { c.Character = pilot.Name; c.TradingAlts.Add(pilot.CharacterId); });
+        await WithViewAsync(replay.Services, async (window, _) =>
+        {
+            Assert.True(replay.Get<EveSsoService>().Logout(pilot.CharacterId));
+            var roster = replay.Get<CharacterRoster>();
+            var stale = Assert.Single(roster.Current!.Characters);
+            await window.RemoveCharacterAsync(stale);
+
+            Assert.Empty(roster.Current!.Characters);
             Assert.Null(board.Config.Character);
             Assert.DoesNotContain(pilot.CharacterId, board.Config.TradingAlts);
         });

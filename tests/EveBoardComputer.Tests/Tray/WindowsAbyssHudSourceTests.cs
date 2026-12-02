@@ -1,11 +1,79 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using EveBoardComputer.Tray;
+using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Tests.Tray;
 
 [Trait("Platform", "Windows")]
 public sealed class WindowsAbyssHudSourceTests
 {
+    [Fact]
+    public void CoveredLogsWindowClassAndProcessOncePerChange()
+    {
+        var logPath = Path.GetTempFileName();
+        using var logger = LoggerFactory.Create(builder => builder.AddProvider(new FileLoggerProvider(logPath)));
+        using var source = new WindowsAbyssHudSource(TimeProvider.System, logger.CreateLogger<WindowsAbyssHudSource>());
+        using var process = Process.GetCurrentProcess();
+        var hud = new WindowsAbyssHudSource.Rect(12, 12, 20, 20);
+        nint target = 0, first = 0, second = 0;
+        try
+        {
+            target = CreatePopup("STATIC");
+            first = CreatePopup("STATIC");
+            second = CreatePopup("BUTTON");
+            ShowTopmost(target);
+            ShowTopmost(first);
+            Assert.True(source.Covered(target, hud));
+            Assert.True(source.Covered(target, hud));
+
+            ShowTopmost(second);
+            Assert.True(source.Covered(target, hud));
+            Assert.True(source.Covered(target, hud));
+
+            Hide(first);
+            Hide(second);
+            Assert.False(source.Covered(target, hud));
+            ShowTopmost(second);
+            Assert.True(source.Covered(target, hud));
+
+            Assert.Collection(File.ReadAllLines(logPath),
+                line => Identifies(line, "STATIC"), line => Identifies(line, "BUTTON"), line => Identifies(line, "BUTTON"));
+        }
+        finally
+        {
+            if (second != 0) DestroyWindow(second);
+            if (first != 0) DestroyWindow(first);
+            if (target != 0) DestroyWindow(target);
+            File.Delete(logPath);
+        }
+
+        static nint CreatePopup(string className)
+        {
+            var window = CreateWindowExW(0, className, null, 0x80000000, 10, 10, 32, 32, 0, 0, 0, 0);
+            Assert.NotEqual(nint.Zero, window);
+            return window;
+        }
+
+        static void ShowTopmost(nint window)
+        {
+            const uint flags = 0x0001 | 0x0002 | 0x0010 | 0x0040; // NOSIZE, NOMOVE, NOACTIVATE, SHOWWINDOW
+            Assert.True(SetWindowPos(window, -1, 0, 0, 0, 0, flags)); // HWND_TOPMOST
+        }
+
+        static void Hide(nint window)
+        {
+            const uint flags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0080; // NOSIZE, NOMOVE, NOZORDER, NOACTIVATE, HIDEWINDOW
+            Assert.True(SetWindowPos(window, 0, 0, 0, 0, 0, flags));
+        }
+
+        void Identifies(string line, string className)
+        {
+            Assert.Contains($"class {className}", line, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains($"process {process.ProcessName} (PID {process.Id})", line);
+        }
+    }
+
     [Fact]
     public void ClickThroughWindowRequiresConfirmedZeroOpacity()
     {
@@ -33,6 +101,9 @@ public sealed class WindowsAbyssHudSourceTests
 
     [DllImport("user32.dll")]
     private static extern bool SetLayeredWindowAttributes(nint window, uint colorKey, byte alpha, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll")]
     private static extern bool DestroyWindow(nint window);
