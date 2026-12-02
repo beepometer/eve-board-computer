@@ -56,6 +56,7 @@ public sealed class MeOverviewTests : IDisposable
         {
             new { skill_id = 3393, queue_position = 2, finished_level = 5, finish_date = (DateTime?)null },
             new { skill_id = 112, queue_position = 0, finished_level = 2, finish_date = (DateTime?)DateTime.UtcNow.AddDays(1) },
+            new { skill_id = 3393, queue_position = 3, finished_level = 3, finish_date = (DateTime?)DateTime.UtcNow.AddDays(-1) },
             new { skill_id = 3393, queue_position = 1, finished_level = 4, finish_date = (DateTime?)null }
         }).QueueJsonResponse(new { charisma = 19 });
 
@@ -88,8 +89,9 @@ public sealed class MeOverviewTests : IDisposable
             .QueueJsonResponse(new { total_sp = 100_000 })
             .QueueJsonResponse(new[]
             {
-                new { skill_id = 2, queue_position = 1, finished_level = 1, finish_date = DateTime.UtcNow.AddDays(2) },
-                new { skill_id = 3393, queue_position = 0, finished_level = 5, finish_date = DateTime.UtcNow.AddDays(1) }
+                new { skill_id = 2, queue_position = 2, finished_level = 1, finish_date = DateTime.UtcNow.AddDays(2) },
+                new { skill_id = 3393, queue_position = 1, finished_level = 5, finish_date = DateTime.UtcNow.AddDays(1) },
+                new { skill_id = 3393, queue_position = 0, finished_level = 4, finish_date = DateTime.UtcNow.AddDays(-1) }
             })
             .QueueJsonResponse(new[] { 13283 })
             .QueueJsonResponse(new { corporation_id = CorporationId, alliance_id = 1 })
@@ -108,6 +110,7 @@ public sealed class MeOverviewTests : IDisposable
         Assert.Equal(StationName, overview.GetProperty("location").GetProperty("docked_at").GetString());
         Assert.Equal("Rifter", overview.GetProperty("ship").GetProperty("type").GetString());
         Assert.Equal("Repair Systems V", overview.GetProperty("skill_queue").GetProperty("training_now").GetString());
+        Assert.Equal(2, overview.GetProperty("skill_queue").GetProperty("length").GetInt32());
         Assert.Equal("Limited Ocular Filter", overview.GetProperty("implants")[0].GetString());
         Assert.Equal(StationName, overview.GetProperty("clones").GetProperty("home").GetString());
         Assert.Equal("Unknown (ID 1)", overview.GetProperty("alliance").GetString());
@@ -137,6 +140,7 @@ public sealed class MeOverviewTests : IDisposable
             view: AdvisorTools.BriefingView.Overview));
         Assert.Equal(corporationName, json.RootElement.GetProperty("corporation").GetString());
         Assert.True(json.RootElement.GetProperty("skill_queue").GetProperty("paused").GetBoolean());
+        Assert.Equal("Repair Systems V", json.RootElement.GetProperty("skill_queue").GetProperty("next_in_queue").GetString());
         Assert.DoesNotContain(_esi.Requests, r => r.RequestUri!.AbsolutePath.EndsWith("/orders")
             || r.RequestUri.AbsolutePath.Contains("/journal"));
         Assert.False(json.RootElement.TryGetProperty("unavailable", out _));

@@ -300,8 +300,14 @@ public sealed partial class EveLogService
 
     internal IEnumerable<SourcedLine> GameLines(string? file, double hours, string? character)
     {
+        var files = GameSources(file, hours, character, out var cutoff);
+        return files.SelectMany(f => GameLines(f, cutoff));
+    }
+
+    internal IEnumerable<LogFileInfo> GameSources(string? file, double hours, string? character, out DateTime? cutoff)
+    {
         IEnumerable<LogFileInfo> files;
-        DateTime? cutoff = null;
+        cutoff = null;
         if (!string.IsNullOrWhiteSpace(file))
             files = [Describe(Resolve(LogKind.Game, file), LogKind.Game)];
         else
@@ -309,18 +315,21 @@ public sealed partial class EveLogService
             if (hours <= 0)
                 throw new ArgumentException("hours must be positive.", nameof(hours));
             cutoff = DateTime.UtcNow.AddHours(-Math.Min(hours, 24 * 90));
-            files = ListFiles([LogKind.Game], GameFileScanLimit).Where(f => f.LastWriteUtc >= cutoff);
+            var since = cutoff.Value;
+            files = ListFiles([LogKind.Game], GameFileScanLimit).Where(f => f.LastWriteUtc >= since);
         }
 
         if (!string.IsNullOrWhiteSpace(character))
             files = files.Where(f => string.Equals(f.Listener, character.Trim(), StringComparison.OrdinalIgnoreCase));
 
         // Keep file order deterministic when event times tie
-        foreach (var f in files.OrderBy(f => f.SessionStarted ?? f.LastWriteUtc).ThenBy(f => f.File, StringComparer.Ordinal))
-            foreach (var line in ReadEntries(Resolve(LogKind.Game, f.File), LogKind.Game))
-                if (cutoff is null || line.Time >= cutoff)
-                    yield return new SourcedLine(line, f.File, f.Listener);
+        return files.OrderBy(f => f.SessionStarted ?? f.LastWriteUtc).ThenBy(f => f.File, StringComparer.Ordinal);
     }
+
+    internal IEnumerable<SourcedLine> GameLines(LogFileInfo file, DateTime? cutoff)
+        => ReadEntries(Resolve(LogKind.Game, file.File), LogKind.Game)
+            .Where(line => cutoff is null || line.Time >= cutoff)
+            .Select(line => new SourcedLine(line, file.File, file.Listener));
 }
 
 public sealed record MarketExportRow(

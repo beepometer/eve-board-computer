@@ -416,6 +416,18 @@ public sealed class SkillQueueEntry
     [JsonPropertyName("level_start_sp")] public long? LevelStartSp { get; set; }
     [JsonPropertyName("level_end_sp")] public long? LevelEndSp { get; set; }
     [JsonPropertyName("training_start_sp")] public long? TrainingStartSp { get; set; }
+
+    internal bool CompletedAt(DateTime now) => FinishDate <= now;
+
+    internal long? RemainingSpAt(DateTime now)
+    {
+        if (LevelEndSp is not { } end) return null;
+        if (CompletedAt(now)) return 0;
+        var remaining = Math.Max(0, end - (TrainingStartSp ?? LevelStartSp ?? 0));
+        if (StartDate is { } start && FinishDate is { } finish && start < now && finish > now)
+            return (long)Math.Round(remaining * ((finish - now).TotalSeconds / (finish - start).TotalSeconds));
+        return remaining;
+    }
 }
 
 public sealed class CharAttributes
@@ -548,4 +560,6 @@ public sealed class IndustryJob
     [JsonPropertyName("start_date")] public DateTime StartDate { get; set; }
     [JsonPropertyName("end_date")] public DateTime EndDate { get; set; }
     [JsonPropertyName("facility_id")] public long FacilityId { get; set; }
+
+    internal bool ReadyAt(DateTime now) => Status == "ready" || Status == "active" && EndDate <= now;
 }

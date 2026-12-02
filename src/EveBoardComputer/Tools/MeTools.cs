@@ -41,7 +41,9 @@ public static class MeTools
             EsiReadScopes.Require(who, $"/characters/{who.CharacterId}/skills");
             EsiReadScopes.Require(who, $"/characters/{who.CharacterId}/skillqueue");
             var skills = onlyQueue ? null : await me.GetAsync<CharSkills>(who, "skills", ct);
-            var queue = await me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct) ?? [];
+            var fetchedQueue = await me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct) ?? [];
+            var now = DateTime.UtcNow;
+            var queue = fetchedQueue.Where(q => !q.CompletedAt(now)).ToList();
             var attributes = await me.GetAsync<CharAttributes>(who, "attributes", ct);
             var meta = await me.GetTypeMetaAsync((skills?.Skills.Select(s => s.SkillId) ?? []).Concat(queue.Select(q => q.SkillId)), ct);
             string Name(long id) => meta.TryGetValue(id, out var t) ? t.Name : id.ToString();
@@ -83,7 +85,7 @@ public static class MeTools
                     skill = $"{Name(q.SkillId)} {Format.Roman(q.FinishedLevel)}",
                     starts = q.StartDate,
                     finishes = q.FinishDate,
-                    sp_to_go = q.LevelEndSp is { } end ? end - (q.TrainingStartSp ?? q.LevelStartSp ?? 0) : (long?)null
+                    sp_to_go = q.RemainingSpAt(now)
                 }).ToList(),
                 skills = list
             }, page, detail, "queue", preview: ["/skills"]);
@@ -107,7 +109,8 @@ public static class MeTools
             var page = new ReferencePage(new { tool = "eve_me_assets", pilot = who.CharacterId, grant = who.GrantId, locationId }, limit, cursor, ct);
             var byItem = assets.ToDictionary(a => a.ItemId);
             var prices = await me.GetReferencePricesAsync(ct);
-            double Value(CharAsset a) => prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity);
+            double Value(CharAsset a) => a.IsBlueprintCopy == true ? 0 : prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity);
+            const string priceNote = "CCP reference-price subtotals exclude blueprint copies and unpriced items.";
 
             // Walk up containers/ships to the station, structure or system holding an item
             long RootOf(CharAsset a)
@@ -145,7 +148,7 @@ public static class MeTools
                     estimated_total_isk = inventory.Complete ? Math.Round(assets.Sum(Value)) : (double?)null,
                     observed_locations = groups.Count,
                     name_lookup_warnings = names.Unavailable?.Count,
-                    note = "Values use CCP average prices. Blueprint copies and some items have no price."
+                    note = priceNote
                 }, untrusted: true, totalKnown: inventory.Complete, field: "locations");
             }
 
@@ -187,7 +190,8 @@ public static class MeTools
                 items = inventory.Complete ? rows.Count : (int?)null,
                 observed_items = rows.Count,
                 estimated_isk = inventory.Complete ? Math.Round(here.Sum(Value)) : (double?)null,
-                name_lookup_warnings = locationNames.Unavailable?.Count
+                name_lookup_warnings = locationNames.Unavailable?.Count,
+                note = priceNote
             }, untrusted: true, totalKnown: inventory.Complete, field: "list");
         }, cancellationToken: ct);
 
@@ -515,7 +519,7 @@ public static class MeTools
             var (mining, miningComplete) = view is IndustryView.Summary or IndustryView.Mining
                 ? await CharacterDataService.TryReadAsync(() => me.GetBoundedPagesAsync<MiningEntry>(who, "mining", 5, ct), ct)
                 : (null, false);
-            var jobsReady = jobs?.Count(j => j.Status == "ready" || j.Status == "active" && j.EndDate <= now);
+            var jobsReady = jobs?.Count(j => j.ReadyAt(now));
             var mined = mining?.GroupBy(m => m.TypeId).Select(g => (TypeId: g.Key, Units: g.Sum(m => m.Quantity)))
                 .OrderByDescending(m => m.Units).ThenBy(m => m.TypeId).ToArray();
 
@@ -534,7 +538,7 @@ public static class MeTools
                     runs = j.Runs,
                     status = j.Status,
                     ends = j.EndDate,
-                    ready = j.Status == "ready" || j.Status == "active" && j.EndDate <= now
+                    ready = j.ReadyAt(now)
                 }).ToArray();
                 return page.Rows(rows, new { character = who.Name, character_id = who.CharacterId, as_of = now,
                     available = jobs is not null, ready = jobsReady, name_lookup_warnings = names.Unavailable?.Count },

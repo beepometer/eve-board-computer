@@ -25,12 +25,18 @@ public static class ActionTools
 
     // ---- helpers ----
 
-    private static async Task Write(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, HttpMethod method,
+    private static async Task<string> Write(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, HttpMethod method,
         string path, object? body, string scope, CancellationToken ct)
     {
         RequireScope(who, scope);
-        var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-        await me.Client.WriteAsync(method, path, body, auth, ct);
+        var auth = await sso.GetAuthAsync(who.CharacterId, ct, who.GrantId);
+        return await me.Client.WriteAsync(method, path, body, auth, ct, () =>
+        {
+            var current = me.RequireCharacter(who.CharacterId);
+            if (current.GrantId != who.GrantId)
+                throw new NotLoggedInException("Pilot login changed.");
+            RequireScope(current, scope);
+        });
     }
 
     private static void RequireScope(Auth.StoredCharacter who, string scope)
@@ -184,10 +190,8 @@ public static class ActionTools
             string response;
             try
             {
-                if (!who.Scopes.Contains("esi-fittings.write_fittings.v1"))
-                    throw new NotLoggedInException($"{who.Name}'s login lacks esi-fittings.write_fittings.v1. Use eve_auth_login with character '{who.Name}' and scope 'esi-fittings.write_fittings.v1'.");
-                var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-                response = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/fittings", body, auth, ct);
+                response = await Write(me, sso, who, HttpMethod.Post, $"/characters/{who.CharacterId}/fittings", body,
+                    "esi-fittings.write_fittings.v1", ct);
             }
             catch (Exception ex) when (ex is EsiApiException or HttpRequestException or OperationCanceledException or Auth.SsoException or NotLoggedInException)
             {
@@ -295,11 +299,12 @@ public static class ActionTools
             {
                 approved_cost = 0,
                 subject,
-                body = body.Replace("\n", "<br>"),
+                body = body.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")
+                    .ReplaceLineEndings("\n").Replace("\n", "<br>"),
                 recipients = names.Select(n => new { recipient_id = hits[n].Id, recipient_type = hits[n].Category }).ToList()
             };
-            var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-            var mailId = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload, auth, ct);
+            var mailId = await Write(me, sso, who, HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload,
+                "esi-mail.send_mail.v1", ct);
             return new { sent = true, mail_id = long.TryParse(mailId, out var id) ? id : (long?)null,
                 character_id = who.CharacterId, recipients = names.Length };
         });
@@ -312,7 +317,7 @@ public static class ActionTools
         [Description("Comma-separated names (max 25).")] string names,
         [Description("Standing -10..10 (ignored with remove)")] double standing = -10,
         [Description("Add to watch list (characters only)")] bool watched = false,
-        [Description("Remove instead of add/update")] bool remove = false,
+        [Description("Remove instead of add/update (max 20 resolved contacts)")] bool remove = false,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
@@ -330,7 +335,11 @@ public static class ActionTools
                 throw new ArgumentException("None of those names is a character, corporation, alliance or faction.");
             var appliedStanding = Math.Round(Math.Clamp(standing, -10, 10), 1);
             if (remove)
+            {
+                if (ids.Count > 20)
+                    throw new ArgumentException("Remove up to 20 distinct contacts per call.", nameof(names));
                 await Write(me, sso, who, HttpMethod.Delete, $"/characters/{who.CharacterId}/contacts?contact_ids={string.Join(',', ids)}", null, "esi-characters.write_contacts.v1", ct);
+            }
             else
             {
                 var s = appliedStanding.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
