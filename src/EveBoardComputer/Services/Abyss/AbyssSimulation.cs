@@ -708,10 +708,12 @@ internal static class AbyssSimulation
                             m.Weapon is not null && hp[primaryLayer] < fit.Hp[primaryLayer] * .85);
                     if (heat) m = AbyssFit.Overloaded(m, profile.Module(m.Slot)!, hot!);
                     var consumes = m.Charge is not null && (m.Weapon is not null || m.Inject > 0 || m.LoadedRepair > 0);
-                    if (consumes && module.Loaded < m.ChargesPerCycle && m.Charge is { } id && cargo.GetValueOrDefault(id) >= m.ChargesPerCycle)
+                    if (consumes && module.Loaded < m.ChargesPerCycle && m.Charge is { } id &&
+                        m.Clip >= m.ChargesPerCycle && cargo.GetValueOrDefault(id) >= m.ChargesPerCycle - module.Loaded)
                     {
-                        module.Loaded = (int)Math.Min(m.Clip, cargo[id]);
-                        cargo[id] -= module.Loaded;
+                        var added = (int)Math.Min(m.Clip - module.Loaded, cargo[id]);
+                        module.Loaded += added;
+                        cargo[id] -= added;
                         module.Ready = now + Math.Max(Tick, m.Reload);
                         module.Spool = 0;
                         continue;
@@ -726,7 +728,7 @@ internal static class AbyssSimulation
                         }
                         continue;
                     }
-                    var need = loaded && m.ChargeReplacesCap ? 0 : m.Cap;
+                    var need = loaded ? m.Cap : m.UnchargedCap ?? m.Cap;
                     if (need > cap)
                     {
                         if (m.RepairLayer >= 0) missedRep ??= now - start;

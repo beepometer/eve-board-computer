@@ -94,8 +94,28 @@ public static class FitStats
             armorBurst += amount / cycle;
             armorRep += amount / cycle;
         }
-        var shieldRep = active.Where(m => e.HasEffect(m, "shieldBoosting") || e.HasEffect(m, "fueledShieldBoosting"))
-            .Sum(m => G(m, ShieldBoostAmount) / Seconds(e, m, Duration));
+        double shieldRep = 0, shieldBurst = 0;
+        var hasLoadedShieldBooster = false;
+        foreach (var m in active)
+        {
+            var ancillary = e.HasEffect(m, "fueledShieldBoosting");
+            if (!ancillary && !e.HasEffect(m, "shieldBoosting")) continue;
+            var cycle = Seconds(e, m, Duration);
+            var amount = G(m, ShieldBoostAmount);
+            shieldBurst += amount / cycle;
+            if (ancillary && m.Charge is { } charge && G(charge, ChargeVolume) is > 0 and var volume)
+            {
+                var perCycle = Math.Max(1, G(m, ChargesPerCycle));
+                var clip = Math.Floor(G(m, ModuleCapacity) / (volume * perCycle) + 1e-9);
+                if (clip >= 1)
+                {
+                    shieldRep += amount * clip / (cycle * clip + G(m, ReloadTime) / 1000);
+                    hasLoadedShieldBooster = true;
+                    continue;
+                }
+            }
+            shieldRep += amount / cycle;
+        }
         var hullRep = active.Where(m => e.HasEffect(m, "structureRepair")).Sum(m => G(m, HullRepairAmount) / Seconds(e, m, Duration));
         var shieldRechargeSeconds = G(ship, ShieldRecharge) / 1000;
         var passive = shieldRechargeSeconds > 0 ? 2.5 * G(ship, ShieldHp) / shieldRechargeSeconds : 0;
@@ -220,10 +240,11 @@ public static class FitStats
                 ShieldBoostHpPerSecond: shieldRep > 0 ? Math.Round(shieldRep, 1) : null,
                 PassiveShieldRegenEhpPerSecond: Math.Round(passive * Factor("shield"), 1))
             {
-                BurstRepEhpPerSecond = hasLoadedArmorRepairer
-                    ? Math.Round(armorBurst * Factor("armor") + shieldRep * Factor("shield") + hullRep * Factor("hull"), 1)
+                BurstRepEhpPerSecond = hasLoadedArmorRepairer || hasLoadedShieldBooster
+                    ? Math.Round(armorBurst * Factor("armor") + shieldBurst * Factor("shield") + hullRep * Factor("hull"), 1)
                     : null,
-                ArmorBurstRepHpPerSecond = hasLoadedArmorRepairer ? Math.Round(armorBurst, 1) : null
+                ArmorBurstRepHpPerSecond = hasLoadedArmorRepairer ? Math.Round(armorBurst, 1) : null,
+                ShieldBurstBoostHpPerSecond = hasLoadedShieldBooster ? Math.Round(shieldBurst, 1) : null
             },
             Capacitor: cap,
             Damage: new DamageReport(

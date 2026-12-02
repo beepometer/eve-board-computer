@@ -3,7 +3,7 @@ using EveBoardComputer.Services.Abyss.Hud;
 
 namespace EveBoardComputer.Services.Abyss;
 
-internal readonly record struct AbyssHudState(AbyssHudPilot? Pilot, DateTime? Start, DateTime? RoomStart);
+internal readonly record struct AbyssHudState(AbyssHudPilot? Pilot, DateTime? Start, DateTime? RoomStart, DateTime? RecordingKey);
 
 internal sealed record AbyssHudCapture(DateTimeOffset At, string Quality, AbyssHudFrameInfo? Info = null, HudBitmap? Bitmap = null);
 
@@ -35,7 +35,8 @@ internal sealed class AbyssHudSampler(ComputerOptions options, AbyssHistory hist
     {
         private sealed record Binding(AbyssHudPilot Pilot, AbyssHudRunKey Key);
 
-        private sealed class Session(Binding binding, AbyssHudJournal journal, DateTimeOffset now, long timestamp, DateTime? roomStart)
+        private sealed class Session(Binding binding, AbyssHudJournal journal, DateTimeOffset now, long timestamp,
+            DateTime runStart, DateTime? roomStart)
         {
             internal readonly Binding Binding = binding;
             internal readonly AbyssHudJournal Journal = journal;
@@ -43,6 +44,7 @@ internal sealed class AbyssHudSampler(ComputerOptions options, AbyssHistory hist
             internal readonly double StartingElapsedMs = Math.Max(journal.Previous.LastOrDefault()?.ElapsedMs ?? 0,
                 (now.UtcDateTime - binding.Key.Start).TotalMilliseconds);
             internal readonly List<AbyssReportSample> Pending = journal.Previous.Select(t => t.ReportSample()).OfType<AbyssReportSample>().ToList();
+            internal DateTime RunStart = runStart;
             internal DateTime? RoomStart = roomStart;
             internal int TicksSinceFlush;
         }
@@ -60,30 +62,31 @@ internal sealed class AbyssHudSampler(ComputerOptions options, AbyssHistory hist
             var now = time.GetUtcNow();
             var active = snapshot(now.UtcDateTime);
             var pilot = active.Pilot;
-            var binding = pilot is not null && active.Start is { } runStart ? new Binding(pilot, new(pilot.Id, runStart)) : null;
+            var binding = pilot is not null && active.RecordingKey is { } key ? new Binding(pilot, new(pilot.Id, key)) : null;
             if (_session is { } previous && previous.Binding != binding)
             {
                 var reason = previous.Binding.Pilot != pilot ? "pilot_or_setting_changed"
-                    : now.UtcDateTime >= AbyssHistory.HudDeadline(previous.Binding.Key.Start) ? "deadline" : "run_closed";
+                    : now.UtcDateTime >= AbyssHistory.HudDeadline(previous.RunStart) ? "deadline" : "run_closed";
                 Finish(reason);
             }
             if (_missingWindow != binding) _missingWindow = null;
             ReconcileClosed();
             stop.ThrowIfCancellationRequested();
-            if (binding is null || time.GetUtcNow().UtcDateTime >= AbyssHistory.HudDeadline(binding.Key.Start)) return;
+            if (binding is null || active.Start is not { } runStart || time.GetUtcNow().UtcDateTime >= AbyssHistory.HudDeadline(runStart)) return;
 
             var window = source.Bind(binding.Pilot.Name);
             if (!window && _missingWindow == binding) return;
             if (_session is null)
             {
                 var journal = AbyssHudJournal.Open(folder, binding.Key, now);
-                _session = new(binding, journal, now, time.GetTimestamp(), active.RoomStart);
+                _session = new(binding, journal, now, time.GetTimestamp(), runStart, active.RoomStart);
                 _retained[binding.Key] = null;
                 foreach (var expired in AbyssHudJournal.Retain(folder, binding.Key))
                     _retained.Remove(expired);
             }
 
             var session = _session;
+            session.RunStart = runStart;
             var profile = window ? AbyssHudProfile.Load(folder, binding.Key.Pilot) : null;
             stop.ThrowIfCancellationRequested();
             var start = time.GetTimestamp();
@@ -92,7 +95,7 @@ internal sealed class AbyssHudSampler(ComputerOptions options, AbyssHistory hist
             HudSample? sample = null;
             if (capture.Bitmap is { } bitmap && capture.Info?.Region is { } region && profile is not null)
             {
-                var fit = profile.CapacitorSpokes.HasValue ? history.HudFitKey(binding.Key) : null;
+                var fit = profile.CapacitorSpokes.HasValue ? history.HudCapacitorKey(binding.Key) : null;
                 var reader = profile.SpeedOcr ? _speedReader.Value : _pixelReader;
                 sample = await reader.ReadAsync(bitmap, capture.At, profile.ForRegion(region, fit), stop).ConfigureAwait(false);
             }
@@ -102,9 +105,10 @@ internal sealed class AbyssHudSampler(ComputerOptions options, AbyssHistory hist
             // Revalidate after copying/reading. The recorder also clips writes against a
             // subsequently learned boundary, such as a killmail with an earlier time.
             var current = snapshot(time.GetUtcNow().UtcDateTime);
-            if (current.Pilot != binding.Pilot || current.Start != binding.Key.Start ||
-                capture.At.UtcDateTime < binding.Key.Start || capture.At.UtcDateTime >= AbyssHistory.HudDeadline(binding.Key.Start))
+            if (current.Pilot != binding.Pilot || current.RecordingKey != binding.Key.Start || current.Start is not { } currentStart ||
+                capture.At.UtcDateTime < currentStart || capture.At.UtcDateTime >= AbyssHistory.HudDeadline(currentStart))
                 return;
+            session.RunStart = currentStart;
 
             var quality = sample is null ? capture.Quality : sample.ShieldPct is null && sample.ArmorPct is null &&
                 sample.HullPct is null && sample.CapacitorPct is null && sample.SpeedMps is null ? "reader_abstained" : "observed";

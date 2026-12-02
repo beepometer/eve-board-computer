@@ -34,7 +34,7 @@ public sealed class AbyssHudSamplerTests : IDisposable
             Assert.Equal(1, source.Captures);
             SaveProfile();
             _clock.Advance(TimeSpan.FromSeconds(2.5));
-            history.Observe(Pilot, "session", [Log(0, "You entered Abyssal Deadspace")], _map, Pocket, _clock.GetUtcNow().UtcDateTime);
+            history.Observe(Pilot, "session", [Log(-1, "You entered Abyssal Deadspace")], _map, Pocket, _clock.GetUtcNow().UtcDateTime);
             await first.StepAsync(default);
         }
         File.AppendAllText(Key.PathIn(Folder), "{\"kind\":\"tick\"");
@@ -49,7 +49,9 @@ public sealed class AbyssHudSamplerTests : IDisposable
         Assert.Equal([0d, 2500, 10000], ticks.Select(t => t.ElapsedMs));
         Assert.Equal(["uncalibrated", "observed", "observed"], ticks.Select(t => t.Quality));
         Assert.Null(ticks[0].ReportSample());
-        Assert.Equal(2, Assert.Single(history.Runs(Pilot)).ReportSamples!.Length);
+        var run = Assert.Single(history.Runs(Pilot));
+        Assert.Equal(Start.AddSeconds(-1), run.Start);
+        Assert.Equal(2, run.ReportSamples!.Length);
     }
 
     [Fact]
@@ -110,7 +112,7 @@ public sealed class AbyssHudSamplerTests : IDisposable
         var history = History();
         SaveProfile();
         history.TrackPosition(Pilot, _map, Pocket, Start);
-        history.SaveFit(Pilot, Start, new("fixture", Hull, 1, "destroyer", null, [], [], []));
+        history.SaveFit(Pilot, Start, new("fixture", Hull, 1, "destroyer", null, [], [], []) { CapacitorKey = "fixture" });
         using var worker = Worker(history, new SyntheticSource(_clock));
         for (int i = 0; i < 4; i++)
         {

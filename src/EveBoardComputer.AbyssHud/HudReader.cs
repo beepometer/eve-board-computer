@@ -162,7 +162,7 @@ public sealed partial class HudReader(IHudOcr? ocr = null, IReadOnlyDictionary<s
     private static HudReading<double>? Number(string? text, Regex pattern)
     {
         var match = pattern.Match(text ?? "");
-        if (!match.Success || !double.TryParse(match.Groups[1].Value, NumberStyles.AllowDecimalPoint,
+        if (!match.Success || !double.TryParse(match.Groups[1].Value, NumberStyles.AllowDecimalPoint | NumberStyles.AllowThousands,
             CultureInfo.InvariantCulture, out var n)) return null;
         return new(n * (match.Groups[2].Value == "km" ? 1000 : 1), .85);
     }
@@ -178,9 +178,9 @@ public sealed partial class HudReader(IHudOcr? ocr = null, IReadOnlyDictionary<s
     private static partial Regex Speed();
     [GeneratedRegex(@"^([0-9]{1,2})\s*:\s*([0-5][0-9])$")]
     private static partial Regex Countdown();
-    [GeneratedRegex(@"^([0-9]{1,7}(?:\.[0-9]+)?)\s*(km|m)$")]
+    [GeneratedRegex(@"^((?:[0-9]{1,7}|[0-9]{1,3}(?:,[0-9]{3}){1,2})(?:\.[0-9]+)?)\s*(km|m)$")]
     private static partial Regex Distance();
-    [GeneratedRegex(@"^([0-9]{1,6}(?:\.[0-9]+)?)\s*(m/s)$")]
+    [GeneratedRegex(@"^((?:[0-9]{1,6}|[0-9]{1,3},[0-9]{3})(?:\.[0-9]+)?)\s*(m/s)$")]
     private static partial Regex Velocity();
     [GeneratedRegex(@"^([0-9]{1,2}(?:\.[0-9]+)?)\s*(rad/s)$")]
     private static partial Regex Angular();
