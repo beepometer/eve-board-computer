@@ -215,7 +215,7 @@ public static class NavTools
                 return new
                 {
                     system = sys.Name,
-                    security = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero),
+                    security = Galaxy.RoundSecurity(sys.Security),
                     ship_kills_last_hour = kills,
                     pod_kills_last_hour = live is null ? (long?)null : k?.PodKills ?? 0,
                     usual_for_this_hour = baseline is null ? (double?)null : Math.Round(baseline.Expected(id, hour), 2),
@@ -478,7 +478,7 @@ public static class NavTools
                     name = system?.Name ?? names.GetValueOrDefault(id),
                     status = known ? null : "unknown_system",
                     jumps_away = dist?.GetValueOrDefault(id),
-                    security = system is null ? (double?)null : Math.Round(system.Security, 1, MidpointRounding.AwayFromZero),
+                    security = system is null ? (double?)null : Galaxy.RoundSecurity(system.Security),
                     ship_kills = known ? KillCount(id, k => k.ShipKills) : null,
                     pod_kills = known ? KillCount(id, k => k.PodKills) : null,
                     npc_kills = known ? KillCount(id, k => k.NpcKills) : null,

@@ -36,6 +36,49 @@ public sealed class RouteDangerTests
         return response;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RiskReportsTheDelayedWindowOfTheCachedKillPage(bool hasUntimedKill)
+    {
+        const long jita = 30000142, tama = 30002813;
+        using var data = new FakeSde(tamaSecurity: 0.0346);
+        var (esi, esiHandler) = TestEsiClientFactory.Create();
+        esiHandler.QueueJsonResponse(new { route = new[] { jita, tama } }).QueueJsonResponse(Array.Empty<object>());
+        var universe = new UniverseService(esi, data.Tables, data.Service);
+        var time = new FakeTimeProvider(new DateTimeOffset(Now));
+        var observed = Now.AddMinutes(-3);
+        var kills = new[] { 69, 68, 8, 7 }.Select(minutesAgo => new ZkillKill
+        {
+            KillmailId = minutesAgo, SolarSystemId = tama, KillmailTime = Now.AddMinutes(-minutesAgo),
+            Zkb = new() { TotalValue = 1000 }
+        });
+        if (hasUntimedKill) kills = kills.Append(new ZkillKill { KillmailId = 1, SolarSystemId = tama });
+        var handler = new Handler(time, (path, _) =>
+        {
+            if (!path.Contains("/kills/")) return Json("{}");
+            Assert.EndsWith("/pastSeconds/7200/", path);
+            var response = Json(JsonSerializer.Serialize(kills));
+            response.Headers.Date = observed;
+            return response;
+        });
+        using var http = new HttpClient(handler);
+        var zkill = new ZkillClient(http, time);
+        var hazard = new HazardPriorService(new HazardPriorStore(data.Folder), new ZkillHazardSource(zkill), time);
+
+        using var json = JsonDocument.Parse(await StrategyTools.RouteDanger(data.Service, new InfrastructureService(esi),
+            universe, new SearchService(esi), zkill, hazard, null!, "Jita", "Tama", hours: 1));
+        var summary = json.RootElement.GetProperty("summary");
+        var row = Assert.Single(json.RootElement.GetProperty("data").EnumerateArray(), r => r.GetProperty("system_id").GetInt64() == tama);
+        Assert.Equal(Now.AddMinutes(-8), summary.GetProperty("observed_at").GetDateTime());
+        Assert.Equal(Now.AddMinutes(-8), row.GetProperty("observed_at").GetDateTime());
+        Assert.Equal(hasUntimedKill ? "partial" : "complete", row.GetProperty("window_coverage").GetString());
+        Assert.Equal(hasUntimedKill, row.GetProperty("totals_are_lower_bounds").GetBoolean());
+        Assert.Equal(2, row.GetProperty("pvp_kills_window").GetInt32());
+        Assert.Equal(2000, row.GetProperty("isk_lost").GetDouble());
+        Assert.Equal(0.1, row.GetProperty("security").GetDouble());
+    }
+
     [Fact]
     public async Task FirstThrottleStopsTheRouteAndCoolsDownAllRestEndpoints()
     {
@@ -84,7 +127,7 @@ public sealed class RouteDangerTests
         {
             KillmailId = i,
             SolarSystemId = 1,
-            KillmailTime = Now.AddMinutes(-i / 2.0),
+            KillmailTime = Now.AddMinutes(-5 - i / 2.0),
             Zkb = new() { TotalValue = 2_000 }
         }).ToList();
         var handler = new Handler(time, (path, n) => Json(JsonSerializer.Serialize(n == 1 ? page.Take(200) : page.Skip(200))));
@@ -141,24 +184,26 @@ public sealed class RouteDangerTests
         };
         var leg = Assert.Single(RouteWatch.TravelLegs([1, 2, 3], 0, 2), leg => leg.System == 2);
 
-        var pvp = new List<ZkillKill> { Kill(120, arrival), Kill(100, arrival), Kill(5, offRoute), Kill(4, offRoute) };
+        var pvp = new List<ZkillKill> { Kill(120, arrival), Kill(100, arrival), Kill(36, offRoute), Kill(35, offRoute) };
         var first = Gates();
         Assert.Equal("some activity", StrategyTools.RouteRisk(pvp.Count, first, true, null));
-        Assert.Equal(new(offRoute, "the Delta gate", null, 2, Now.AddMinutes(-4), 4, "likely_camp"),
+        Assert.Equal(new(offRoute, "the Delta gate", null, 2, Now.AddMinutes(-35), 35, "likely_camp"),
             Assert.Single(first, gate => !gate.OnCrossing));
         Assert.Equal("gate_kill", Assert.Single(first, gate => gate.OnCrossing).Kind);
 
-        pvp.AddRange([Kill(3, departure), Kill(2, departure), Kill(1, unknown)]);
+        pvp.AddRange([Kill(9, departure), Kill(8, departure), Kill(1, unknown)]);
         var next = Gates();
         Assert.Equal("likely gate camp", StrategyTools.RouteRisk(pvp.Count, next, true, null));
-        Assert.Equal(new(departure, "the Charlie gate", "departure", 2, Now.AddMinutes(-2), 2, "likely_camp"),
+        Assert.Equal(new(departure, "the Charlie gate", "departure", 2, Now.AddMinutes(-8), 8, "likely_camp"),
             Assert.Single(next, gate => gate.Side == "departure"));
         Assert.DoesNotContain(next, gate => gate.Id == unknown);
 
         StrategyTools.RouteGate[] Gates()
         {
-            var coverage = new Dictionary<long, StrategyTools.RouteKills> { [2] = new("complete", new(pvp, false, Now)) };
-            return StrategyTools.RouteGates(sde, leg, pvp, StrategyTools.RouteGateCamps(sde, coverage, Now), Now);
+            var coverage = new Dictionary<long, StrategyTools.RouteKills> { [2] = new("complete", new(pvp, false, Now.AddMinutes(-3))) };
+            var camps = StrategyTools.RouteGateCamps(sde, coverage);
+            Assert.All(camps.Values, camp => Assert.Equal(Now.AddMinutes(-8), camp.Received));
+            return StrategyTools.RouteGates(sde, leg, pvp, camps, Now);
         }
 
         static ZkillKill Kill(int minutesAgo, long gate) => new()

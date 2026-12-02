@@ -12,12 +12,12 @@ public sealed class FakeSde : IDisposable
     public SdeService Service { get; }
     public SdeTables Tables { get; }
 
-    public FakeSde()
+    public FakeSde(double tamaSecurity = 0.3)
     {
         Directory.CreateDirectory(Folder);
         var zipPath = Path.Combine(Folder, "sde.zip");
         using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
-            foreach (var (table, rows) in Data())
+            foreach (var (table, rows) in Data(tamaSecurity))
             {
                 var entry = zip.CreateEntry(table + ".jsonl");
                 using var w = new StreamWriter(entry.Open());
@@ -35,7 +35,7 @@ public sealed class FakeSde : IDisposable
 
     private static Dictionary<string, object> En(string text) => new() { ["en"] = text, ["de"] = text };
 
-    private static IEnumerable<(string, object[])> Data()
+    private static IEnumerable<(string, object[])> Data(double tamaSecurity)
     {
         yield return ("_sde", [new { buildNumber = 1 }]);
         // The Lite loader opens these tables even when the fixture has no rows for them.
@@ -50,7 +50,7 @@ public sealed class FakeSde : IDisposable
             new Dictionary<string, object> { ["_key"] = 20000020, ["name"] = En("Kimotoro"), ["regionID"] = 10000002, ["solarSystemIDs"] = new[] { 30000142 } }]);
         yield return ("mapSolarSystems", [
             new Dictionary<string, object> { ["_key"] = 30000142, ["name"] = En("Jita"), ["constellationID"] = 20000020, ["regionID"] = 10000002, ["securityStatus"] = 0.945913, ["securityClass"] = "B", ["starID"] = 40009076, ["planetIDs"] = new[] { 40009077 }, ["stargateIDs"] = new[] { 50001248 } },
-            new Dictionary<string, object> { ["_key"] = 30002813, ["name"] = En("Tama"), ["constellationID"] = 20000020, ["regionID"] = 10000002, ["securityStatus"] = 0.3, ["planetIDs"] = Array.Empty<int>() }]);
+            new Dictionary<string, object> { ["_key"] = 30002813, ["name"] = En("Tama"), ["constellationID"] = 20000020, ["regionID"] = 10000002, ["securityStatus"] = tamaSecurity, ["planetIDs"] = Array.Empty<int>() }]);
         yield return ("mapStars", [
             new Dictionary<string, object> { ["_key"] = 40009076, ["solarSystemID"] = 30000142, ["typeID"] = 45041, ["radius"] = 63350000, ["statistics"] = new Dictionary<string, object> { ["spectralClass"] = "K7 V", ["temperature"] = 3500.0 } }]);
         yield return ("mapPlanets", [

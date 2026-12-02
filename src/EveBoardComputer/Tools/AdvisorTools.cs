@@ -286,7 +286,7 @@ public static class AdvisorTools
             location = location is null ? null : new
             {
                 system = N(location.SolarSystemId),
-                security = system is null ? (double?)null : Math.Round(system.Security, 1, MidpointRounding.AwayFromZero),
+                security = system is null ? (double?)null : Galaxy.RoundSecurity(system.Security),
                 docked_at = N(location.StationId ?? location.StructureId)
             },
             ship = ship is null ? null : new { type = N(ship.ShipTypeId), name = ship.ShipName },
@@ -718,7 +718,7 @@ public static class AdvisorTools
                     time = k.KillmailTime,
                     result = lost ? "LOSS" : "kill",
                     system = sde.Systems.GetValueOrDefault(k.SolarSystemId)?.Name,
-                    security = sde.Systems.TryGetValue(k.SolarSystemId, out var s) ? Math.Round(s.Security, 1, MidpointRounding.AwayFromZero) : (double?)null,
+                    security = sde.Systems.TryGetValue(k.SolarSystemId, out var s) ? Galaxy.RoundSecurity(s.Security) : (double?)null,
                     victim = lost ? null : people.GetValueOrDefault(k.Victim?.CharacterId ?? 0),
                     victim_ship = T(k.Victim?.ShipTypeId),
                     my_ship = lost ? null : T(mine?.ShipTypeId),

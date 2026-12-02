@@ -82,6 +82,8 @@ public sealed class MeOverviewTests : IDisposable
     [Fact]
     public async Task Overview_ResolvesStaticNamesAndRecoversCorporationFromRejectedPublicBatch()
     {
+        var map = await _sde.Service.GetAsync();
+        map.Systems[SystemId] = map.Systems[SystemId] with { Security = 0.0346 };
         _esi.QueueJsonResponse(new { solar_system_id = SystemId, station_id = StationId })
             .QueueJsonResponse(new { ship_type_id = 587, ship_name = "Test Rifter" })
             .QueueJsonResponse(1000)
@@ -104,7 +106,7 @@ public sealed class MeOverviewTests : IDisposable
         var overview = json.RootElement;
         Assert.Equal("Test Corporation", overview.GetProperty("corporation").GetString());
         Assert.Equal("Jita", overview.GetProperty("location").GetProperty("system").GetString());
-        Assert.Equal(0.9, overview.GetProperty("location").GetProperty("security").GetDouble());
+        Assert.Equal(0.1, overview.GetProperty("location").GetProperty("security").GetDouble());
         Assert.Equal(StationName, overview.GetProperty("location").GetProperty("docked_at").GetString());
         Assert.Equal("Rifter", overview.GetProperty("ship").GetProperty("type").GetString());
         Assert.Equal("Repair Systems V", overview.GetProperty("skill_queue").GetProperty("training_now").GetString());
