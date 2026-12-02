@@ -6,7 +6,7 @@ namespace EveBoardComputer.Services.Abyss;
 internal sealed record AbyssModule(string Slot, double Cycle, double Cap, int Clip = 0, double Reload = 0,
     long? Charge = null, int? Loaded = null, int ChargesPerCycle = 1, double CrystalWear = 0, bool Crystal = false,
     AbyssWeapon? Weapon = null, int RepairLayer = -1, double Repair = 0, double LoadedRepair = 0,
-    double Inject = 0, bool Prop = false, bool Hardener = false, bool ChargeReplacesCap = false, double HeatDamage = 0,
+    double Inject = 0, bool Prop = false, bool Hardener = false, double? UnchargedCap = null, double HeatDamage = 0,
     double ModuleHp = 40, double Web = 0, double WebRange = 0, double[]? AreaVolley = null, double AreaRange = 0, double Reactivation = 0, bool Assault = false, double WebFalloff = 0);
 
 internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] PassiveResonance,
@@ -252,6 +252,7 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
             var chargeId = m.Charge?.TypeId;
             var cycle = M(73) / 1000;
             var cap = Math.Max(0, M(6));
+            double? unchargedCap = null;
             int clip = 0;
             var reload = M(1795) / 1000;
             var perCycle = Math.Max(1, (int)M(56));
@@ -312,10 +313,20 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
             if (Has("shieldBoosting") || Has("fueledShieldBoosting"))
             {
                 (repairLayer, repair) = (0, M(68));
-                if (Has("fueledShieldBoosting") && chargeId is not null)
+                if (Has("fueledShieldBoosting") && m.Charge is { } boosterCharge)
                 {
                     loadedRepair = repair;
-                    if (volume > 0) clip = (int)Math.Floor(M(38) / volume + 1e-8);
+                    m.Charge = null;
+                    try
+                    {
+                        engine.Wire();
+                        unchargedCap = Math.Max(0, M(6));
+                    }
+                    finally
+                    {
+                        m.Charge = boosterCharge;
+                        engine.Wire();
+                    }
                 }
             }
             if (Has("structureRepair")) (repairLayer, repair) = (2, M(83));
@@ -328,7 +339,7 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
             if (cycle > 0 && (supportedTarget || area is not null || repair > 0 || inject > 0 || prop || hardener))
                 modules.Add(new(m.Flag, cycle, cap, clip, reload, chargeId,
                     p.LoadedQuantity is { } loaded ? (int)Math.Min(loaded, clip) : clip,
-                    perCycle, wear, crystal, weapon, repairLayer, repair, loadedRepair, inject, prop, hardener, Has("fueledShieldBoosting"), M(1211), M(9),
+                    perCycle, wear, crystal, weapon, repairLayer, repair, loadedRepair, inject, prop, hardener, unchargedCap, M(1211), M(9),
                     web, web != 0 ? M(54) : 0, area, area is not null ? M(99) : 0,
                     Math.Max(0, M(669) / 1000), assault, web != 0 ? M(158) : 0));
         }
@@ -358,7 +369,7 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
         {
             DampResonance = ResonanceOrUnity(2112), DisruptionResonance = ResonanceOrUnity(2113),
             VelocityTime = velocityTime, PropVelocityTime = propVelocityTime,
-            LockSlots = Math.Clamp((int)G(ship, 192), 1, 8),
+            LockSlots = Math.Max(1, (int)stats.Targeting.MaxTargets),
             DroneControl = G(engine.Character, 458),
             Drones = stats.Damage.DroneWeapons.Select(d => d with
             {
