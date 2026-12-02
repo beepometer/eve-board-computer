@@ -207,6 +207,7 @@ public sealed partial class TrustFeature : IBoardFeature
     private readonly Dictionary<long, Track> _tracks = [];
     private readonly List<Track> _finishedFights = [];
     private readonly Dictionary<long, FightRecording> _endedRecordings = [];
+    private static readonly TimeSpan FightLogGrace = TimeSpan.FromSeconds(10);
 
     private void WatchFight(DateTime now, PilotFix fix, GameLogFeature.LivePilot pilot)
     {
@@ -217,17 +218,20 @@ public sealed partial class TrustFeature : IBoardFeature
         FightRecording recording;
         FightState.View view;
         FightState.View? eventView;
+        bool timedOut;
         lock (fight)
         {
             completed = pilot.TakeCompletedRecordings();
             recording = fight.Recording;
             view = fight.Read(now);
+            // A late log line can still extend the same recording after it stops looking active.
+            timedOut = !fight.Active(now - FightLogGrace);
             eventView = view.Active && recording.LastCombat != _tracks.GetValueOrDefault(key)?.SampledEvent
                 ? fight.Read(recording.LastCombat, review: true) : null;
         }
         foreach (var previous in completed)
             Observe(previous, null, null, completed: true);
-        Observe(recording, view, eventView, completed: !view.Active);
+        Observe(recording, view, eventView, completed: timedOut);
 
         void Observe(FightRecording frame, FightState.View? live, FightState.View? logged, bool completed)
         {

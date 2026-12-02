@@ -234,10 +234,11 @@ public sealed partial class ChatIntelFeature : IBoardFeature
                 continue;
             }
             var hasClear = ClearWords().IsMatch(clause);
-            var hasHostiles = HostileWords().IsMatch(clause);
+            var affirmative = NegatedHostileWords().Replace(clause, " ");
+            var hasHostiles = HostileWords().IsMatch(affirmative);
             var status = hasHostiles ? IntelStatus.Hostile
                 : hasClear && !UncertainClear().IsMatch(clause) ? IntelStatus.Clear
-                : !hasClear && mentions.Count == 1 ? IntelStatus.Hostile
+                : !hasClear && affirmative == clause && mentions.Count == 1 ? IntelStatus.Hostile
                 : IntelStatus.Raw;
             var id = systems[0];
             if (other is { } destination && status != IntelStatus.Raw)
@@ -331,8 +332,13 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     [GeneratedRegex(@"^(.+?)\s+gate\s+in\s+", RegexOptions.IgnoreCase)]
     private static partial Regex GateIn();
 
-    [GeneratedRegex(@"\+\s*\d|\b(red[s]?|hostile[s]?|camp(?:ed)?|neut[s]?)\b", RegexOptions.IgnoreCase)]
+    private const string HostileTerm = @"(?:reds?|hostiles?|camp(?:ed|s)?|neuts?)";
+
+    [GeneratedRegex(@"\+\s*\d|\b" + HostileTerm + @"\b", RegexOptions.IgnoreCase)]
     private static partial Regex HostileWords();
+
+    [GeneratedRegex(@"\b(?:no|not)\s+" + HostileTerm + @"(?:\s+(?:or|and)\s+" + HostileTerm + @")*\b", RegexOptions.IgnoreCase)]
+    private static partial Regex NegatedHostileWords();
 
     [GeneratedRegex(@"[?]|\b(?:not|maybe)\b", RegexOptions.IgnoreCase)]
     private static partial Regex UncertainClear();

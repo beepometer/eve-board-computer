@@ -141,6 +141,27 @@ public sealed class ChatIntelTests
     }
 
     [Theory]
+    [InlineData("Nourvukaiken gate in Tama no hostiles")]
+    [InlineData("Nourvukaiken gate in Tama no reds or neuts")]
+    [InlineData("Tama no hostiles")]
+    public void NegatedHostileReportsStayOutOfGateEvidence(string message)
+    {
+        using var replay = new ReplayEngine(Now, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var warnings = new List<ChatIntelFeature.GateIntel>();
+        replay.Chat.GateWarning += (gate, _) => warnings.Add(gate);
+        replay.Chat.HandleIntel("Tama Intel", $"[ 2026.11.29 19:00:00 ] Scout > {message}");
+
+        Assert.Equal("intel.raw", Assert.Single(replay.Alerts.All).RuleId);
+        Assert.Empty(replay.Chat.Gates(null, Now));
+        Assert.Empty(warnings);
+
+        replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:00 ] Scout > Nourvukaiken gate in Tama no neuts but +3 reds");
+        Assert.True(Assert.Single(replay.Chat.Gates(null, Now)).Hostile);
+        Assert.Single(warnings);
+    }
+
+    [Theory]
     [InlineData("Kedama clear, Tama +5 on gate")]
     [InlineData("Tama +5 on gate, Kedama clear")]
     public void ClausesAssignVerdictsToTheirOwnSystems(string message)

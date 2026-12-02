@@ -159,7 +159,7 @@ public sealed class FightEvidenceTests
         Assert.Contains(source.Calls, call => call.Rule == "fight.under_fire");
         Assert.Contains(source.Evidence!.Markers, m => m.Kind == FightMarker.Exit && m.At == T0.AddSeconds(3));
 
-        await At(replay, 50);
+        await At(replay, 59);
         var destination = replay.Trust.Debriefs.All().Single(d => d.Encounter!.SystemId == ReplayEngine.Kedama);
         Assert.Equal(350, destination.DamageIn);
         Assert.DoesNotContain(destination.Evidence!.Markers, m => m.Kind == FightMarker.Exit);
@@ -200,7 +200,7 @@ public sealed class FightEvidenceTests
         Assert.Equal(("Tama", 250L, "docked", T0.AddSeconds(5)), (before.System, before.DamageIn, before.Ending, before.LeftAt));
         Assert.Contains(before.Evidence!.Markers, marker => marker.Kind == FightMarker.Exit && marker.At == T0.AddSeconds(5));
 
-        await At(replay, 56);
+        await At(replay, 65);
         var after = replay.Trust.Debriefs.All().Single(d => d.Start == T0.AddSeconds(10));
         Assert.Equal(("Tama", 350L, "combat ended"), (after.System, after.DamageIn, after.Ending));
         Assert.DoesNotContain(after.Evidence!.Markers, marker => marker.Kind == FightMarker.Exit);
@@ -247,7 +247,7 @@ public sealed class FightEvidenceTests
         replay.Get<SettingsStore>().Update(c => c.Killfeed = false);
         await At(replay, 15, feed: true);
         Hit(replay, 20);
-        await At(replay, 66);
+        await At(replay, 75);
 
         var evidence = Assert.Single(replay.Trust.Debriefs.All()).Evidence!;
         Assert.Equal([FightMarker.Contact], evidence.Markers.Select(marker => marker.Kind));
@@ -289,7 +289,7 @@ public sealed class FightEvidenceTests
         await replay.GameLog.StepAsync(clientRunning: true, CancellationToken.None);
         Hit(replay, 19);
         await At(replay, 19);
-        await At(replay, 64);
+        await At(replay, 74);
 
         var review = replay.Trust.LatestReview(Pilot)!;
         Assert.Equal(3, review.Evidence!.Damage.Count);
@@ -327,11 +327,11 @@ public sealed class FightEvidenceTests
         File.Delete(path);
         await Poll(10);
         await Poll(35);
-        await Poll(47);
+        await Poll(56);
 
         var review = replay.Trust.LatestReview(Pilot)!;
         Assert.Equal(new(T0.AddSeconds(1), 250, 0), Assert.Single(review.Evidence!.Damage));
-        Assert.Equal([new(T0.AddSeconds(5), "log-gap", T0.AddSeconds(6)), new(T0.AddSeconds(10), "log-gap", T0.AddSeconds(47))],
+        Assert.Equal([new(T0.AddSeconds(5), "log-gap", T0.AddSeconds(6)), new(T0.AddSeconds(10), "log-gap", T0.AddSeconds(56))],
             review.Evidence.Markers.Where(m => m.Kind == "log-gap"));
         Assert.Null(review.DamageTaken);
     }
@@ -341,16 +341,16 @@ public sealed class FightEvidenceTests
     {
         using var replay = Create();
         await StartFight(replay);
-        await At(replay, 55);
-        await At(replay, 100);
-        await At(replay, 235);
-        await At(replay, 370);
+        await At(replay, 65);
+        await At(replay, 110);
+        await At(replay, 245);
+        await At(replay, 380);
 
         Assert.Equal(3, replay.PilotKillmails.Calls);
         Assert.Null(ExitCallOutcome(replay));
         replay.PilotKillmails.Add(Loss(1, T0.AddSeconds(11)));
 
-        await At(replay, 385);
+        await At(replay, 395);
         Assert.Equal(4, replay.PilotKillmails.Calls);
         Assert.Equal(PredictionOutcome.Right, ExitCallOutcome(replay));
         Assert.True(Assert.Single(replay.Trust.Debriefs.All()).Lost);
@@ -361,11 +361,11 @@ public sealed class FightEvidenceTests
     {
         using var replay = Create();
         await StartFight(replay);
-        await At(replay, 55);
-        await At(replay, 100);
-        await At(replay, 235);
+        await At(replay, 65);
+        await At(replay, 110);
+        await At(replay, 245);
         replay.PilotKillmails.FailOnCall = 4;
-        await At(replay, 385);
+        await At(replay, 395);
 
         Assert.Equal(4, replay.PilotKillmails.Calls);
         Assert.Equal(PredictionOutcome.Unresolved, ExitCallOutcome(replay));
@@ -384,9 +384,10 @@ public sealed class FightEvidenceTests
         else replay.Feed.BackingOff = true;
         await At(replay, 60, feed: true);
         Assert.Equal(skip ? "Catching up" : "Retrying", replay.Killfeed.Diagnostics().R2z2.State);
+        await At(replay, 65);
         replay.Feed.BackingOff = false;
-        for (var second = 120; second < 385; second += 30) await At(replay, second, feed: true);
-        await At(replay, 385, feed: true);
+        for (var second = 120; second < 395; second += 30) await At(replay, second, feed: true);
+        await At(replay, 395, feed: true);
 
         Assert.Equal(0, replay.PilotKillmails.Calls);
         Assert.Equal(outcome, ExitCallOutcome(replay));
@@ -406,7 +407,7 @@ public sealed class FightEvidenceTests
             await At(replay, 20);
         }
         else
-            await At(replay, 55);
+            await At(replay, 65);
         await At(replay, 100);
         await At(replay, 235);
 
@@ -440,16 +441,16 @@ public sealed class FightEvidenceTests
     {
         using var replay = Create();
         await StartFight(replay);
-        await At(replay, 55);
+        await At(replay, 65);
 
-        Hit(replay, 60);
-        replay.PilotKillmails.Add(Loss(10, T0.AddSeconds(60)));
-        await At(replay, 60);
+        Hit(replay, 70);
+        replay.PilotKillmails.Add(Loss(10, T0.AddSeconds(70)));
+        await At(replay, 70);
         Assert.Null(ExitCallOutcome(replay));
         Assert.False(Assert.Single(replay.Trust.Debriefs.All()).Lost);
 
         replay.PilotKillmails.Add(Loss(11, T0.AddSeconds(11)));
-        await At(replay, 100);
+        await At(replay, 110);
         Assert.Equal(PredictionOutcome.Right, ExitCallOutcome(replay));
         Assert.Equal("11", Assert.Single(replay.Trust.Debriefs.All()).AutopsyId);
     }
@@ -459,7 +460,7 @@ public sealed class FightEvidenceTests
     {
         using var replay = Create();
         await StartFight(replay);
-        await At(replay, 55);
+        await At(replay, 65);
         var debrief = Assert.Single(replay.Trust.Debriefs.All());
         var damage = Enumerable.Range(0, 600).Select(i => new FightDamage(T0.AddSeconds(i), i + 1, i + 2)).ToArray();
         replay.Trust.Debriefs.Put(debrief with { Evidence = new FightEvidence(T0, damage[^1].At, damage, []) });
@@ -527,7 +528,7 @@ public sealed class FightEvidenceTests
             [redacted.ToString()], unlinked.At, "loss-review");
         var saved = await view.BoardSaveAsync(draft, "Codex", default);
 
-        await At(replay, 45);
+        await At(replay, 55);
         var debrief = Assert.Single(replay.Trust.Debriefs.All());
         Assert.Equal(PredictionOutcome.Right, debrief.Calls.Single(c => c.Rule == "fight.leave").Outcome);
         Assert.True(debrief.Lost);

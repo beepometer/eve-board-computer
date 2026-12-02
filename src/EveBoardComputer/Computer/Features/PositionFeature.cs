@@ -43,7 +43,7 @@ public sealed class PositionFeature : IBoardFeature
     // The last observed game state belongs to the pilot, even when a new SSO grant resets the fix.
     private readonly ConcurrentDictionary<long, bool> _lastOnline = new();
     private PilotFix? _pendingReport;
-    private (long System, DateTime At) _lastReport;
+    private (long? Character, long System, DateTime At) _lastReport;
     private readonly object _reportLock = new();
 
     private readonly TimeProvider _time;
@@ -282,14 +282,15 @@ public sealed class PositionFeature : IBoardFeature
     private async Task ReportSystem(PilotFix fix, CancellationToken stop)
     {
         var systemId = fix.SystemId;
+        var characterId = fix.Who?.CharacterId;
         if (!_settings.Current.SystemReports || fix.Sde is not { } sde || !sde.Systems.TryGetValue(systemId, out var sys))
             return;
         // The log and the ESI poll can both see the same jump (and run on different loops)
         lock (_reportLock)
         {
-            if (_lastReport.System == systemId && Now - _lastReport.At < TimeSpan.FromMinutes(1))
+            if (_lastReport.Character == characterId && _lastReport.System == systemId && Now - _lastReport.At < TimeSpan.FromMinutes(1))
                 return;
-            _lastReport = (systemId, Now);
+            _lastReport = (characterId, systemId, Now);
         }
         var sec = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero);
         var band = sys.Security >= 0.45 ? "high-sec" : sys.Security > 0 ? "low-sec" : "null-sec";
@@ -338,7 +339,9 @@ public sealed class PositionFeature : IBoardFeature
             speech += $" That's {unusual}.";
             priority = Math.Max(priority, unusual.Contains("times") ? 2 : 1);
         }
+        if (characterId != _pilot.Now.Who?.CharacterId || characterId != PickCharacter()?.CharacterId) return;
         _alerts.Raise(priority, "system", text, speech, facts: new AlertFacts("system.report", SystemId: systemId, Subject: sys.Name,
-            Payload: new { security = sec, player_kills = pvp, gate_kills = gateKills, totals_are_lower_bounds = partial, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills }));
+            Payload: new { security = sec, player_kills = pvp, gate_kills = gateKills, totals_are_lower_bounds = partial, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills },
+            CharacterId: characterId), useFollowedPilot: false);
     }
 }
