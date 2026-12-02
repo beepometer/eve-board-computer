@@ -9,7 +9,7 @@ Use CCP's official ESI for in-game features such as setting and updating waypoin
 ## UI and evidence
 
 - "No excessive descriptions, meta-comments and disclaimers. Good UI uses text only when it's needed and there is no way to communicate via UI." Use layout, state, color, icons and controls. Labels are short nouns or verbs.
-- Show the evidence and its coverage. A quiet feed cannot certify a route, and a logged tackle attempt cannot confirm tackle. Label estimates and leave totals blank when the underlying data is incomplete.
+- Show the evidence and its coverage. A quiet feed cannot certify a route, and an inferred attempt cannot confirm tackle. Label estimates and leave totals blank when the underlying data is incomplete.
 
 ## Development
 

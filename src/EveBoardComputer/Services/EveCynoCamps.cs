@@ -6,7 +6,7 @@ namespace EveBoardComputer.Services;
 public interface IEveCynoCamps
 {
     IReadOnlyList<CynoCamp> Current { get; }
-    Task RefreshAsync(IReadOnlyCollection<string> systems, CancellationToken ct);
+    Task RefreshAsync(IReadOnlyCollection<string> regions, CancellationToken ct);
 }
 
 public sealed record CynoCamp(long System, long Other, DateTime LastKill, DateTime Observed,
@@ -41,24 +41,27 @@ internal sealed class EveCynoCamps(HttpClient http, TimeProvider time) : IEveCyn
         }
     }
 
-    public async Task RefreshAsync(IReadOnlyCollection<string> systems, CancellationToken ct)
+    public async Task RefreshAsync(IReadOnlyCollection<string> regions, CancellationToken ct)
     {
         await _refresh.WaitAsync(ct);
         try
         {
             var now = time.GetUtcNow();
             if (now < _nextRequest) return;
-            string[] missing;
+            string? region;
             lock (_cache)
             {
-                foreach (var pair in _cache.Where(pair => pair.Value.Expires <= now).ToArray())
+                foreach (var pair in _cache.Where(pair => pair.Value.Expires <= now
+                    && !regions.Contains(pair.Key, StringComparer.OrdinalIgnoreCase)).ToArray())
                     _cache.Remove(pair.Key);
-                missing = systems.Distinct(StringComparer.OrdinalIgnoreCase).Where(system => !_cache.ContainsKey(system)).ToArray();
+                // The API takes one region per request. Give the least recently fetched region priority.
+                region = regions.OrderBy(name => _cache.GetValueOrDefault(name)?.Expires ?? DateTimeOffset.MinValue)
+                    .FirstOrDefault();
+                if (region is null || _cache.GetValueOrDefault(region)?.Expires > now) return;
             }
-            if (missing.Length == 0) return;
 
             _nextRequest = now.AddSeconds(1);
-            using var response = await http.PostAsJsonAsync(Endpoint, new { system_names = missing, states = new[] { "likely_camp", "gank" } }, ct);
+            using var response = await http.PostAsJsonAsync(Endpoint, new { region_name = region, states = new[] { "likely_camp", "gank" } }, ct);
             if (!response.IsSuccessStatusCode)
             {
                 now = time.GetUtcNow();
@@ -74,13 +77,11 @@ internal sealed class EveCynoCamps(HttpClient http, TimeProvider time) : IEveCyn
             var rows = envelope?.Result?.Data is { Freshness: "current" } data ? data.Rows ?? [] : [];
             var attribution = new CynoAttribution(envelope?.Attribution ?? []);
             lock (_cache)
-                foreach (var system in missing)
-                    _cache[system] = new(now + Lifetime, rows
-                        .Where(row => row is { System: > 0, Other: > 0, State: "likely_camp" or "gank" }
-                            && row.LastKill != default && row.LastKill <= now.UtcDateTime
-                            && attribution.Sources.Count > 0 && string.Equals(row.From, system, StringComparison.OrdinalIgnoreCase))
-                        .Select(row => new CynoCamp(row.System, row.Other, row.LastKill, now.UtcDateTime,
-                            row.Kills, row.Pods, attribution)).ToArray());
+                _cache[region] = new(now + Lifetime, rows
+                    .Where(row => row is { System: > 0, Other: > 0, State: "likely_camp" or "gank" }
+                        && row.LastKill != default && row.LastKill <= now.UtcDateTime && attribution.Sources.Count > 0)
+                    .Select(row => new CynoCamp(row.System, row.Other, row.LastKill, now.UtcDateTime,
+                        row.Kills, row.Pods, attribution)).ToArray());
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is not UpstreamUnavailableException)
         {
@@ -95,7 +96,7 @@ internal sealed class EveCynoCamps(HttpClient http, TimeProvider time) : IEveCyn
     private sealed record Result(Snapshot? Data);
     private sealed record Snapshot(string? Freshness, Row[]? Rows);
     private sealed record Row(
-        string From, string State,
+        string State,
         [property: JsonPropertyName("from_system_id")] long System,
         [property: JsonPropertyName("to_system_id")] long Other,
         [property: JsonPropertyName("last_kill")] DateTime LastKill,

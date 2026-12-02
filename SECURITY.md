@@ -22,6 +22,7 @@ Use GitHub's **Security → Report a vulnerability** for private reports.
 
 - **CCP Games** over HTTPS for SSO, ESI, static data and its updates, the Monthly Economic Report, and EVE news.
 - **zKillboard** for the killfeed, killmails and pilot statistics. Route checks request shuffled constellations and sample systems in those areas for activity profiles. Opponent loss requests send the character ID and filter hulls locally. **EVE-KILL** for pilot profiles.
+- **EVE-CYNO** gate camp checks are on by default. When the primary killfeeds are down or there is a likely camp on a watched gate, the app sends one route region name per request with the `likely_camp` and `gank` filters, then matches reports to watched gates locally. [Gate camp API](https://data.eve-cyno.dev/docs/tools/get_gate_camps)
 - **EVE-Scout** for Thera and Turnur connections. **GitHub** for Pathfinder statics and WormholeSystems data.
 - **Fuzzwork**, **Mokaam** and **EVE Tycoon** for market data. **EVE University wiki** for reference data.
 - Browser links open external pages such as CCP SSO, GitHub releases or zKillboard when selected.

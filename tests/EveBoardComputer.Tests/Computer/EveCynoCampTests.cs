@@ -12,25 +12,30 @@ public sealed class EveCynoCampTests
     private static readonly DateTime Start = new(2026, 12, 1, 15, 30, 0, DateTimeKind.Utc);
 
     [Fact]
-    public async Task ParsesAndCachesPositiveAndNegativeLookupsWithPacingAndRetryAfter()
+    public async Task RequestsAndCachesRegionsWithPacingAndRetryAfter()
     {
         var time = new FakeTimeProvider(Start);
-        var handler = new MockHttpMessageHandler().QueueJsonResponse(Reports())
-            .Queue429(TimeSpan.FromMinutes(10)).QueueJsonResponse(Reports("out_of_date"));
+        var handler = new MockHttpMessageHandler()
+            .QueueJsonResponse(Reports("current", (ReplayEngine.Tama, ReplayEngine.Nourvukaiken)))
+            .QueueJsonResponse(Reports("current"))
+            .Queue429(TimeSpan.FromMinutes(10))
+            .QueueJsonResponse(Reports("out_of_date", (ReplayEngine.Tama, ReplayEngine.Nourvukaiken)));
         using var http = new HttpClient(handler);
         var client = new EveCynoCamps(http, time);
 
-        await client.RefreshAsync(["Tama", "Jita"], default);
-        await client.RefreshAsync(["Jita", "tama"], default);
-        await client.RefreshAsync(["Kedama"], default);
+        await client.RefreshAsync(["The Citadel", "The Forge"], default);
+        await client.RefreshAsync(["The Citadel", "The Forge"], default);
         Assert.Single(handler.Requests);
         var request = handler.LastRequest;
         Assert.Equal(HttpMethod.Post, request.Method);
         Assert.Equal("https://data.eve-cyno.dev/v1/tool/get_gate_camps", request.RequestUri!.AbsoluteUri);
         Assert.Null(request.Headers.Authorization);
-        using var arguments = JsonDocument.Parse(handler.RequestBodies[0]!);
-        Assert.Equal(["Tama", "Jita"], arguments.RootElement.GetProperty("system_names").EnumerateArray().Select(e => e.GetString()));
-        Assert.Equal(["likely_camp", "gank"], arguments.RootElement.GetProperty("states").EnumerateArray().Select(e => e.GetString()));
+        AssertRegionRequest(handler.RequestBodies[0]!, "The Citadel");
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await client.RefreshAsync(["The Citadel", "The Forge"], default);
+        Assert.Equal(2, handler.Requests.Count);
+        AssertRegionRequest(handler.RequestBodies[1]!, "The Forge");
 
         var camp = Assert.Single(client.Current);
         Assert.Equal(ReplayEngine.Tama, camp.System);
@@ -40,33 +45,40 @@ public sealed class EveCynoCampTests
         Assert.Equal("zKillboard", Assert.Single(camp.Attribution.Sources).Name);
         Assert.Contains("Fenris Creations", camp.Attribution.Notice);
 
-        time.Advance(TimeSpan.FromSeconds(59));
-        await client.RefreshAsync(["Jita", "Tama"], default);
-        Assert.Single(handler.Requests);
+        time.Advance(TimeSpan.FromSeconds(58));
+        await client.RefreshAsync(["the forge", "the citadel"], default);
+        Assert.Equal(2, handler.Requests.Count);
         time.Advance(TimeSpan.FromSeconds(1));
         Assert.Empty(client.Current);
 
-        var error = await Assert.ThrowsAsync<UpstreamUnavailableException>(() => client.RefreshAsync(["Tama"], default));
+        var error = await Assert.ThrowsAsync<UpstreamUnavailableException>(() => client.RefreshAsync(["The Forge", "The Citadel"], default));
         Assert.Equal(TimeSpan.FromMinutes(10), error.RetryAfter);
+        AssertRegionRequest(handler.RequestBodies[2]!, "The Citadel");
         time.Advance(TimeSpan.FromMinutes(9));
-        await client.RefreshAsync(["Tama", "Kedama"], default);
-        Assert.Equal(2, handler.Requests.Count);
-        time.Advance(TimeSpan.FromMinutes(1));
-        await client.RefreshAsync(["Tama"], default);
+        await client.RefreshAsync(["The Forge", "The Citadel"], default);
         Assert.Equal(3, handler.Requests.Count);
+        time.Advance(TimeSpan.FromMinutes(1));
+        await client.RefreshAsync(["The Forge", "The Citadel"], default);
+        Assert.Equal(4, handler.Requests.Count);
+        AssertRegionRequest(handler.RequestBodies[3]!, "The Citadel");
         Assert.Empty(client.Current);
     }
 
     [Fact]
-    public async Task CorroboratesOnlyMatchingRouteGatesAndUsesStandaloneEvidenceOnlyDuringAnOutage()
+    public async Task RequestsWatchedRegionsAndAppliesOnlyMatchingRouteGates()
     {
-        var handler = new MockHttpMessageHandler().QueueJsonResponse(Reports());
+        var handler = new MockHttpMessageHandler().QueueJsonResponse(Reports("current",
+            (ReplayEngine.Tama, ReplayEngine.Nourvukaiken), (ReplayEngine.Nourvukaiken, ReplayEngine.Tama)));
         using var http = new HttpClient(handler);
         using var replay = new ReplayEngine(Start, new ComputerConfig(), configure: b =>
             b.Services.AddSingleton<IEveCynoCamps>(services => new EveCynoCamps(http, services.GetRequiredService<TimeProvider>())));
         replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
         var feed = replay.Killfeed;
         var map = replay.Pilot.Now.Sde!;
+        map.RegionNames[map.Systems[ReplayEngine.Tama].RegionId] = "Lonetrek";
+        const long reverseGate = 1;
+        map.GateDestinations[reverseGate] = ReplayEngine.Tama;
+        map.GatePositions[ReplayEngine.Nourvukaiken] = [new(reverseGate, 0, 0, 0)];
         RouteWatch.Leg[] legs = [new(0, null, ReplayEngine.Tama, ReplayEngine.Nourvukaiken)];
         feed.WatchedRouteLegs = () => legs;
 
@@ -78,11 +90,15 @@ public sealed class EveCynoCampTests
         await feed.StepAsync(default);
         await feed.StepEveCynoAsync(default);
         Assert.Single(handler.Requests);
+        AssertRegionRequest(handler.RequestBodies[0]!, "Lonetrek");
         var fallback = Assert.Single(feed.RouteCamps(legs, map, Start, forActions: true));
         Assert.True(fallback.CynoOnly);
         Assert.Equal("EVE-CYNO reports camp", fallback.Reasons);
         Assert.Equal(ReplayEngine.TamaNourvukaikenGate, fallback.GateId);
         Assert.Empty(feed.RouteCamps([new(0, null, ReplayEngine.Tama, ReplayEngine.Kedama)], map, Start));
+        var reverse = Assert.Single(feed.RouteCamps([new(0, null, ReplayEngine.Nourvukaiken, ReplayEngine.Tama)], map, Start));
+        Assert.Equal(reverseGate, reverse.GateId);
+        Assert.Single(handler.Requests);
 
         replay.Feed.BackingOff = false;
         await feed.StepAsync(default);
@@ -104,18 +120,31 @@ public sealed class EveCynoCampTests
         Assert.Null(Assert.Single(feed.GateReports(legs, map, Start)).Attribution);
     }
 
-    private static object Reports(string freshness = "current") => new
+    private static void AssertRegionRequest(string body, string region)
+    {
+        using var arguments = JsonDocument.Parse(body);
+        var payload = arguments.RootElement;
+        Assert.Equal(2, payload.EnumerateObject().Count());
+        Assert.Equal(region, payload.GetProperty("region_name").GetString());
+        Assert.Equal(["likely_camp", "gank"], payload.GetProperty("states").EnumerateArray().Select(e => e.GetString()));
+    }
+
+    private static object Reports(string freshness, params (long From, long To)[] gates) => new
     {
         result = new
         {
             data = new
             {
                 freshness,
-                rows = new[]
+                rows = gates.Select(gate => new
                 {
-                    new { from = "Tama", from_system_id = ReplayEngine.Tama, to_system_id = ReplayEngine.Nourvukaiken,
-                        state = "likely_camp", last_kill = Start, ship_kills_60m = 3, pod_kills_60m = 1 }
-                }
+                    from_system_id = gate.From,
+                    to_system_id = gate.To,
+                    state = "likely_camp",
+                    last_kill = Start,
+                    ship_kills_60m = 3,
+                    pod_kills_60m = 1
+                }).ToArray()
             }
         },
         attribution = new[] { new { name = "zKillboard", url = "https://zkillboard.com/", license = "R2Z2 API" } }
