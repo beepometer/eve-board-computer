@@ -55,11 +55,11 @@ public sealed class PilotIntelServiceTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("contacts")]
-    [InlineData("target affiliations")]
-    [InlineData("own affiliation")]
-    public async Task PilotIntelDistinguishesUnavailableStandingsFromNeutral(string? failedRead)
+    [InlineData(null, -5d, 0d)]
+    [InlineData("contacts", null, null)]
+    [InlineData("target affiliations", -5d, null)]
+    [InlineData("own affiliation", -5d, 0d)]
+    public async Task PilotIntelDistinguishesUnavailableStandingsFromNeutral(string? failedRead, double? hostileStanding, double? neutralStanding)
     {
         using var data = new FakeSde();
         var (esi, handler) = TestEsiClientFactory.Create();
@@ -99,17 +99,27 @@ public sealed class PilotIntelServiceTests
         using var json = JsonDocument.Parse(response);
         var summary = json.RootElement.GetProperty("summary");
         Assert.Equal(2, summary.GetProperty("zkill_checked").GetInt32());
-        Assert.Equal(failedRead is null ? 1 : 0, summary.GetProperty("hostile_by_standing").GetInt32());
+        Assert.Equal(hostileStanding < 0 ? 1 : 0, summary.GetProperty("hostile_by_standing").GetInt32());
+        Assert.Equal(new[] { hostileStanding, neutralStanding }.Count(s => s is null), summary.GetProperty("standings_unavailable").GetInt32());
         var rows = json.RootElement.GetProperty("data").EnumerateArray();
-        if (failedRead is null)
-            Assert.Equal(new[] { -5d, 0d }, rows.Select(r => r.GetProperty("your_standing").GetDouble()));
-        else
-            Assert.All(rows, row =>
-            {
-                Assert.Equal(JsonValueKind.Null, row.GetProperty("your_standing").ValueKind);
-                Assert.Contains("standings_unavailable", row.GetProperty("flags").EnumerateArray().Select(f => f.GetString()));
-            });
-        Assert.Equal(failedRead is null ? 0 : 2, summary.GetProperty("standings_unavailable").GetInt32());
+        AssertStanding(rows.Single(r => r.GetProperty("pilot_id").GetInt32() == 1), hostileStanding);
+        AssertStanding(rows.Single(r => r.GetProperty("pilot_id").GetInt32() == 2), neutralStanding);
+
+        static void AssertStanding(JsonElement row, double? expected)
+        {
+            var standing = row.GetProperty("your_standing");
+            if (expected is null)
+                Assert.Equal(JsonValueKind.Null, standing.ValueKind);
+            else
+                Assert.Equal(expected.Value, standing.GetDouble());
+
+            var flags = row.TryGetProperty("flags", out var values)
+                ? values.EnumerateArray().Select(f => f.GetString()).ToArray() : [];
+            Assert.Equal(expected is null, flags.Contains("standings_unavailable"));
+            if (expected < 0)
+                Assert.Contains("negative standing -5", flags);
+            Assert.Equal(expected < 0 ? 3 : 1, row.GetProperty("score").GetInt32());
+        }
     }
 
     [Fact]

@@ -237,12 +237,34 @@ public sealed class DataSetupTests : IDisposable
         File.WriteAllBytes(retired, SdeZip(41));
         File.Copy(retired, manualBackup);
 
-        NewSde();
-        Assert.True(File.Exists(retired));
-
         File.WriteAllBytes(sde.ZipPath, SdeZip(42));
         Assert.Equal(42, NewSde().ReadInstalledBuild());
         Assert.False(File.Exists(retired));
+        Assert.True(File.Exists(manualBackup));
+    }
+
+    [Fact]
+    public void StartupRestoresNewestRetiredSdeArchiveWhenTheInstalledArchiveIsMissing()
+    {
+        var sde = NewSde();
+        Directory.CreateDirectory(_paths.Sde);
+        var older = $"{sde.ZipPath}.{Guid.NewGuid():N}.old";
+        var newest = $"{sde.ZipPath}.{Guid.NewGuid():N}.old";
+        var manualBackup = sde.ZipPath + ".manual.old";
+        File.WriteAllBytes(older, SdeZip(41));
+        File.WriteAllBytes(newest, SdeZip(42));
+        File.WriteAllBytes(manualBackup, SdeZip(43));
+        var stamp = DateTime.UtcNow.Date;
+        File.SetLastWriteTimeUtc(older, stamp.AddMinutes(-2));
+        File.SetLastWriteTimeUtc(newest, stamp.AddMinutes(-1));
+        File.SetLastWriteTimeUtc(manualBackup, stamp);
+
+        var restarted = NewSde();
+
+        Assert.Equal(42, restarted.ReadInstalledBuild());
+        Assert.True(restarted.HasArchive);
+        Assert.False(File.Exists(older));
+        Assert.False(File.Exists(newest));
         Assert.True(File.Exists(manualBackup));
     }
 

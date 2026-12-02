@@ -64,10 +64,15 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
         foreach (var p in ids.Take(500))
         {
             var a = aff?.FirstOrDefault(x => x.CharacterId == p.Id);
-            double? standing = a is not null && mine is not null && standings is not null
-                ? new long?[] { p.Id, a.CorporationId, a.AllianceId }.OfType<long>()
-                    .Select(id => standings.TryGetValue(id, out var s) ? s : (double?)null).OfType<double>().DefaultIfEmpty(0).MinBy(Math.Abs)
-                : null;
+            double? standing = null;
+            if (standings is not null)
+            {
+                if (a is null)
+                    standing = standings.TryGetValue(p.Id, out var direct) ? direct : null;
+                else
+                    standing = new long?[] { p.Id, a.CorporationId, a.AllianceId }.OfType<long>()
+                        .Select(id => standings.TryGetValue(id, out var s) ? s : (double?)null).OfType<double>().DefaultIfEmpty(0).MinBy(Math.Abs);
+            }
             var friendly = a is not null && mine is not null &&
                 (a.CorporationId == mine.CorporationId || (mine.AllianceId is > 0 && a.AllianceId == mine.AllianceId));
             var row = new PilotIntel(p.Id, p.Name, a?.CorporationId, a?.AllianceId, standing, friendly)

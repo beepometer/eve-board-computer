@@ -434,15 +434,18 @@ public sealed class SdeService
         {
             if (!Directory.Exists(_options.Folder)) return;
             var prefix = ArchiveName + ".";
-            var retired = Directory.GetFiles(_options.Folder, $"{prefix}*.old");
-            // Take the snapshot first and leave backups alone while an install has no live archive.
-            if (!File.Exists(ZipPath)) return;
+            // Snapshot the retired archives before checking for the live archive.
+            var retired = Directory.GetFiles(_options.Folder, $"{prefix}*.old")
+                .Where(path =>
+                {
+                    var name = Path.GetFileNameWithoutExtension(path);
+                    return name.StartsWith(prefix, StringComparison.Ordinal)
+                        && Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
+                }).ToArray();
+            if (!File.Exists(ZipPath) && retired.MaxBy(File.GetLastWriteTimeUtc) is { } newest)
+                File.Move(newest, ZipPath);
             foreach (var path in retired)
-            {
-                var name = Path.GetFileNameWithoutExtension(path);
-                if (name.StartsWith(prefix, StringComparison.Ordinal) && Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _))
-                    DeleteBestEffort(path);
-            }
+                DeleteBestEffort(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
