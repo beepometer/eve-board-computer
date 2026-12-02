@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
@@ -313,6 +314,26 @@ public sealed class MainWindowTests
             return Task.CompletedTask;
         });
         Assert.Empty(http.Requests);
+    });
+
+    [Fact]
+    public Task InboxContractSecurityUsesADecimalPointInGermanCulture() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            var previous = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+                window.ShowContractDemo(expired: false);
+                Assert.Contains(Descendants(view).OfType<Label>(), label => label.Text == "High-sec pickup · 1.0 sec · 9 jumps");
+            }
+            finally { CultureInfo.CurrentCulture = previous; }
+            return Task.CompletedTask;
+        });
     });
 
     [Fact]

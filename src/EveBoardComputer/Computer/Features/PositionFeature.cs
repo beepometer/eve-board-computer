@@ -276,7 +276,7 @@ public sealed class PositionFeature : IBoardFeature
         poll.Due = Now + Cadence.PositionPause(_pilot.FixFor(id).Online, poll.Failures);
     }
 
-    /// <summary>"Entered Amamake (low-sec 0.4). 14 player kills in the last hour…"</summary>
+    /// <summary>Report the new system's security and recent kills.</summary>
     public Task ReportSystem(CancellationToken stop) => ReportSystem(_pilot.Now, stop);
 
     private async Task ReportSystem(PilotFix fix, CancellationToken stop)
@@ -292,17 +292,19 @@ public sealed class PositionFeature : IBoardFeature
                 return;
             _lastReport = (characterId, systemId, Now);
         }
-        var sec = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero);
+        var sec = Galaxy.DisplaySecurity(sys.Security);
         var band = sys.Security >= 0.45 ? "high-sec" : sys.Security > 0 ? "low-sec" : "null-sec";
         var esi = (await _universe.GetSystemKillsAsync(stop) ?? []).FirstOrDefault(k => k.SystemId == systemId);
 
         // Real player-vs-player kills from zKillboard; ESI's hourly count includes gankers killed by CONCORD
         int? pvp = null, gateKills = null;
+        DateTime? coverageThrough = null;
         var partial = false;
         try
         {
-            var result = await _zkill.RecentSystemKillsAsync(sde, systemId, 3600, stop);
+            var result = await _zkill.RecentSystemKillWindowAsync(sde, systemId, TimeSpan.FromHours(1), stop);
             var recent = result.Kills.Where(k => k.Zkb?.Npc != true).ToList();
+            coverageThrough = result.CoverageThrough;
             partial = result.IsPartial;
             pvp = recent.Count;
             gateKills = recent.Count(k => k.Zkb?.LocationId is >= 50_000_000 and < 60_000_000);
@@ -314,22 +316,22 @@ public sealed class PositionFeature : IBoardFeature
 
         string text, speech;
         int priority;
-        if (pvp is { } p)
+        if (pvp is { } p && coverageThrough is { } through)
         {
             var count = partial ? $"at least {p}" : p.ToString();
             var gates = gateKills > 0 ? $", {(partial ? "at least " : "")}{gateKills} on stargates" : "";
-            text = $"Entered {sys.Name} ({band} {sec:0.0}). {count} player kills in the last hour{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
+            var window = $"in the hour ending at {EveTime.Clock(through)} UTC";
+            var kills = $"{count} player {(p == 1 ? "kill" : "kills")} {window}";
+            text = $"Entered {sys.Name} ({band} {sec}). {kills}{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
             priority = sys.Security < 0.45 || p >= 3 || gateKills >= 2 ? 1 : 0;
-            speech = p == 0 && !partial
-                ? $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec:0.0}" : "")}. Quiet."
-                : $"{sys.Name}. {band}, {sec:0.0}. {count} player {(p == 1 ? "kill" : "kills")} in the last hour{(gateKills >= 2 ? ", on the gates" : "")}.";
+            speech = $"{sys.Name}. {band}, {sec}. {kills}{(gateKills >= 2 ? ", on the gates" : "")}.";
         }
         else
         {
             var shipKills = esi?.ShipKills ?? 0;
-            text = $"Entered {sys.Name} ({band} {sec:0.0}). {shipKills} ship kills and {esi?.PodKills ?? 0} pod kills in the last hour (ESI; includes CONCORD kills).";
+            text = $"Entered {sys.Name} ({band} {sec}). {shipKills} ship kills and {esi?.PodKills ?? 0} pod kills in the last hour (ESI; includes CONCORD kills).";
             priority = sys.Security < 0.45 ? 1 : 0;
-            speech = $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec:0.0}" : "")}.";
+            speech = $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec}" : "")}.";
         }
         // Against this system's usual level for this hour (CCP's monthly kill dump)
         if (_dangerBaseline.Current is { } baseline && esi is not null
@@ -341,7 +343,7 @@ public sealed class PositionFeature : IBoardFeature
         }
         if (characterId != _pilot.Now.Who?.CharacterId || characterId != PickCharacter()?.CharacterId) return;
         _alerts.Raise(priority, "system", text, speech, facts: new AlertFacts("system.report", SystemId: systemId, Subject: sys.Name,
-            Payload: new { security = sec, player_kills = pvp, gate_kills = gateKills, totals_are_lower_bounds = partial, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills },
+            Payload: new { security = Galaxy.RoundSecurity(sys.Security), player_kills = pvp, gate_kills = gateKills, totals_are_lower_bounds = partial, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills },
             CharacterId: characterId), useFollowedPilot: false);
     }
 }

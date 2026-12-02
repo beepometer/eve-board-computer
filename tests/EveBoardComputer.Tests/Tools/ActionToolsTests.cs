@@ -237,12 +237,12 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task KillmailValuation_IncludesDroppedAndDestroyedNestedCargo()
     {
-        using var sde = new FakeSde();
+        using var sde = new FakeSde(tamaSecurity: 0.0346);
         _handler.QueueJsonResponse(new[] { new { killmail_id = 1, killmail_hash = new string('a', 40) } });
         _handler.QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 }, new { type_id = 34, average_price = 10 } });
         _handler.QueueJsonResponse(new
         {
-            killmail_id = 1, solar_system_id = 30000142,
+            killmail_id = 1, solar_system_id = 30002813,
             victim = new { character_id = 90000001, ship_type_id = 587, items = new[]
             {
                 new { item_type_id = 34, quantity_dropped = 1, items = new[]
@@ -259,7 +259,32 @@ public sealed class ActionToolsTests : IDisposable
         using var result = JsonDocument.Parse(await AdvisorTools.Killmails(_me, new GameplayService(_me.Client), sde.Service));
         var root = result.RootElement;
         Assert.Equal(200, root.GetProperty("isk_lost").GetDouble());
-        Assert.Equal(200, root.GetProperty("killmails")[0].GetProperty("estimated_isk").GetDouble());
+        var killmail = root.GetProperty("killmails")[0];
+        Assert.Equal(200, killmail.GetProperty("estimated_isk").GetDouble());
+        Assert.Equal(0.1, killmail.GetProperty("security").GetDouble());
+    }
+
+    [Fact]
+    public async Task MissionToolsKeepSmallPositiveSecurityVisible()
+    {
+        const long tama = 30002813, station = 60003760, agent = 3000123;
+        using var data = new FakeSde(tamaSecurity: 0.0346);
+        using (var zip = ZipFile.Open(data.Service.ZipPath, ZipArchiveMode.Update))
+        using (var writer = new StreamWriter(zip.CreateEntry("epicArcs.jsonl").Open()))
+            writer.WriteLine(JsonSerializer.Serialize(new { name = new { en = "Test arc" }, missions = new[] { new { agentID = agent } } }));
+        var map = await data.Service.GetAsync();
+        map.StationSystem[station] = tama;
+        map.Divisions[1] = "Security";
+        map.Agents.Add(new(agent, "Test agent", 1000035, station, 1, 1, 2, false));
+        _handler.QueueJsonResponse(new { solar_system_id = tama }).QueueJsonResponse(Array.Empty<object>())
+            .QueueJsonResponse(new { skills = Array.Empty<object>() }).QueueJsonResponse(new { charisma = 19 })
+            .QueueJsonResponse(new { solar_system_id = tama });
+
+        using var agents = JsonDocument.Parse(await StrategyTools.FindAgents(data.Service, _me, highSecOnly: false));
+        using var arcs = JsonDocument.Parse(await WorldTools.EpicArcs(data.Service, new EpicArcStore(data.Service), _me, _search));
+
+        Assert.Equal(0.1, agents.RootElement.GetProperty("agents")[0].GetProperty("security").GetDouble());
+        Assert.Equal(0.1, arcs.RootElement.GetProperty("arcs")[0].GetProperty("security").GetDouble());
     }
 
     [Fact]
