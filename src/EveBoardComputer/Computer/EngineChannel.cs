@@ -321,7 +321,7 @@ public static class EngineChannel
             ["scope"] = ToNode(scope)
         };
         var bytes = Encoding.UTF8.GetBytes(request.ToJsonString(Wire) + "\n");
-        var mutates = method is "board_save" or "configure" or "say" or "fight_anchor" or "flight_mission" or "yield" or PairPhoneMethod
+        var mutates = method is "board_save" or "watch_propose" or "configure" or "say" or "fight_anchor" or "flight_mission" or "yield" or PairPhoneMethod
             || method == "route_watch" && p?["request"] is not null;
         JsonObject response;
         bool ok;

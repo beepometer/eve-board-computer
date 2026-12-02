@@ -198,6 +198,47 @@ public sealed class ReplayTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DockingDropsQueuedHullSpeechBeforePlayback(bool samePoll)
+    {
+        const long pilot = 90000001;
+        using var replay = new ReplayEngine(Start, new ComputerConfig { Voice = true });
+        replay.Pilot.SetWho(new StoredCharacter(pilot, "Demo Pilot", "", [], Start));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.SetOnline(true);
+        replay.GameLog.Fight.Ship = new("Confessor", 500, 1000, 900, 0, 0, 5);
+        var board = replay.Get<BoardComputer>();
+        var log = Path.Combine(replay.GameLogs, $"20261128_205800_{pilot}.txt");
+        await File.WriteAllTextAsync(log, "Listener: Demo Pilot\r\n");
+        await replay.GameLog.StepAsync(true, default);
+
+        var hitAt = Start.AddSeconds(1);
+        var dockAt = Start.AddSeconds(2);
+        var hit = $"[ {hitAt:yyyy.MM.dd HH:mm:ss} ] (combat) 1000 from Raider - Hits";
+        var dock = $"[ {dockAt:yyyy.MM.dd HH:mm:ss} ] (notify) Docked at Tama Station.";
+        replay.Time.SetUtcNow(samePoll ? dockAt : hitAt);
+        await File.AppendAllLinesAsync(log, samePoll ? [hit, dock] : [hit]);
+        await replay.GameLog.StepAsync(true, default);
+
+        var alert = Assert.Single(replay.Alerts.All, a => a.RuleId == "fight.hull_soon");
+        var arbiter = new SpeechArbiter();
+        arbiter.Add(Assert.Single(replay.Speech.All), -1);
+        var batch = arbiter.TakeForPlayback(replay.Time.GetUtcNow().UtcDateTime.AddMilliseconds(100), inCombat: true);
+        if (!samePoll)
+        {
+            Assert.True(board.CanInterrupt(alert));
+            Assert.Single(batch);
+            replay.Time.SetUtcNow(dockAt);
+            await File.AppendAllLinesAsync(log, [dock]);
+            await replay.GameLog.StepAsync(true, default);
+        }
+        Assert.False(board.CanInterrupt(alert));
+        Assert.True(alert.Delivery!.Fresh(replay.Time.GetUtcNow().UtcDateTime));
+        await SpeechService.PlayBatchAsync(batch, (line, _) => throw new InvalidOperationException($"Spoke stale warning: {line}"));
+    }
+
+    [Theory]
     [InlineData(true, "fight.capacitor", "Cap")]
     [InlineData(false, "fight.hull_soon", "Hull")]
     public async Task CombatCountdownIsTheOnlyAlertAndSpokenLine(bool repair, string rule, string prefix)

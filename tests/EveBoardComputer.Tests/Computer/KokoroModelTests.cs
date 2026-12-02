@@ -14,6 +14,46 @@ public sealed class KokoroModelTests : IDisposable
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("evebc-model-test-");
 
     [Fact]
+    public async Task HashMismatchesBackOffAndStopBeforeAnotherDownload()
+    {
+        var time = new FakeTimeProvider();
+        var voices = Directory.CreateDirectory(Path.Combine(_folder.FullName, "voices"));
+        var partial = Path.Combine(voices.FullName, KokoroModel.InstallName + ".tar.bz2.part");
+        var requests = 0;
+        using var transport = new DownloadStub(request =>
+        {
+            requests++;
+            Assert.Equal($"bytes={KokoroModel.ArchiveSize - 1}-", request.Headers.Range?.ToString());
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent([0]) };
+            response.Content.Headers.ContentRange = new ContentRangeHeaderValue(KokoroModel.ArchiveSize - 1,
+                KokoroModel.ArchiveSize - 1, KokoroModel.ArchiveSize);
+            return response;
+        });
+        var model = new KokoroModel(_folder.FullName, transport, NullLogger.Instance, time);
+
+        await RejectArchive();
+        time.Advance(TimeSpan.FromSeconds(29));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => model.EnsureAsync(default));
+        time.Advance(TimeSpan.FromSeconds(1));
+        await RejectArchive();
+        time.Advance(TimeSpan.FromSeconds(59));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => model.EnsureAsync(default));
+        time.Advance(TimeSpan.FromSeconds(1));
+        await RejectArchive();
+        time.Advance(TimeSpan.FromHours(1));
+        Assert.True(model.ArchiveRetryExhausted);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => model.EnsureAsync(default));
+        Assert.Equal(3, requests);
+
+        async Task RejectArchive()
+        {
+            using (var stream = File.Create(partial)) stream.SetLength(KokoroModel.ArchiveSize - 1);
+            await Assert.ThrowsAsync<InvalidDataException>(() => model.EnsureAsync(default));
+            Assert.False(File.Exists(partial));
+        }
+    }
+
+    [Fact]
     public async Task AnInterruptedDownloadResumesOrRestartsAccordingToTheServerResponse()
     {
         var attempt = 0;
@@ -104,7 +144,7 @@ public sealed class KokoroModelTests : IDisposable
     public void ExtractionBacksOffAndStopsAfterThreeFailures()
     {
         var time = new FakeTimeProvider();
-        var retry = new KokoroModel.ExtractionRetry(time);
+        var retry = new KokoroModel.InstallRetry(time, "extraction");
         var attempts = 0;
         void Extract() => retry.Run(() => { attempts++; throw new IOException("Disk full"); });
 

@@ -85,7 +85,7 @@ public sealed class ReporterReliability
     }
 
     /// <summary>Close reports after the observation window and feed lag.</summary>
-    public void Expire(DateTime now, bool feedEnabled)
+    public void Expire(DateTime now, bool feedEnabled, Func<long, DateTime, DateTime, bool> covers)
     {
         lock (_lock)
         {
@@ -102,7 +102,7 @@ public sealed class ReporterReliability
                 _pending.RemoveAt(i);
                 if (p.Matched) continue;
                 var record = _records[p.Reporter];
-                if (covered) record.Unverified++;
+                if (covered && covers(p.System, p.At - Before, p.At + Window)) record.Unverified++;
                 else record.NoCoverage++;
                 changed = true;
             }

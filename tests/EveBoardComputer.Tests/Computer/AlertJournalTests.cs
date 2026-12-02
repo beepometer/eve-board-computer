@@ -205,6 +205,29 @@ public sealed class AlertJournalTests : IDisposable
     }
 
     [Fact]
+    public void RecentIncludesRetainedAlertsAfterRotationAndRestart()
+    {
+        var journal = new AlertJournal(_folder);
+        var now = DateTime.UtcNow;
+        using (var stream = File.Create(journal.Path!))
+        {
+            stream.SetLength(AlertJournal.RotateAt);
+            stream.Position = stream.Length;
+            stream.WriteByte((byte)'\n');
+        }
+        File.AppendAllLines(journal.Path!, Enumerable.Range(0, AlertJournal.Keep + 2)
+            .Select(i => AlertJournal.ToLine(new(now.AddSeconds(i), 0, "system", $"alert {i}"))));
+        File.AppendAllText(journal.Path!, "{broken\n");
+        journal.Append(new(now.AddSeconds(AlertJournal.Keep + 2), 0, "system", "after rotation"));
+
+        Assert.True(File.Exists(Path.Combine(_folder, "events.1.jsonl")));
+        var recent = new AlertJournal(_folder).Recent(AlertJournal.Keep);
+        Assert.Equal(journal.Recent(AlertJournal.Keep), recent);
+        Assert.Equal("alert 3", recent[0].Text);
+        Assert.Equal("after rotation", recent[^1].Text);
+    }
+
+    [Fact]
     public void ReadFile_SkipsBrokenLines()
     {
         var path = Path.Combine(_folder, AlertJournal.FileName);

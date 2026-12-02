@@ -46,7 +46,7 @@ public sealed class ReporterReliabilityTests : IDisposable
         r.Report("Scout", Tama, T0.AddMinutes(2), feedEnabled: true);
 
         Assert.Equal(1, r.Open);
-        r.Expire(T0.AddMinutes(30), feedEnabled: true);
+        r.Expire(T0.AddMinutes(30), feedEnabled: true, (_, _, _) => true);
         Assert.Equal(0, r.Open);
         var rows = r.Rows().ToDictionary(row => row.Reporter);
         var matched = rows["Scout"];
@@ -60,12 +60,38 @@ public sealed class ReporterReliabilityTests : IDisposable
     {
         var r = new ReporterReliability(null);
         r.Report("Scout", Tama, T0, feedEnabled: true);
-        r.Expire(T0.AddMinutes(26), feedEnabled: true);
+        r.Expire(T0.AddMinutes(26), feedEnabled: true,
+            (system, from, through) => system == Tama && from == T0.AddMinutes(-5) && through == T0.AddMinutes(15));
         r.Report("Scout", Tama, T0.AddHours(1), feedEnabled: false);
-        r.Expire(T0.AddHours(2), feedEnabled: true);
+        r.Expire(T0.AddHours(2), feedEnabled: true, (_, _, _) => true);
 
         var row = Assert.Single(r.Rows());
         Assert.Equal((2, 0, 1, 1), (row.Reports, row.KillMatches, row.Unverified, row.NoCoverage));
+    }
+
+    [Theory]
+    [InlineData(false, 0, 1)]
+    [InlineData(true, 1, 0)]
+    public async Task EnabledKillfeedCountsUnmatchedReportsUsingRecordedCoverage(bool hasCoverage, int unverified, int noCoverage)
+    {
+        using var replay = new ReplayEngine(T0 - ReporterReliability.Before, new ComputerConfig { Killfeed = true });
+        replay.Pilot.MoveTo(Tama, 5);
+        replay.Pilot.SetOnline(true);
+        replay.Feed.BackingOff = !hasCoverage;
+        await replay.Killfeed.StepAsync(default);
+        replay.Time.SetUtcNow(T0);
+        replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:00 ] Scout > Tama +5 on the gate");
+        var reporters = replay.Get<ReporterReliability>();
+        Assert.Equal(1, reporters.Open);
+
+        replay.Time.SetUtcNow(T0 + ReporterReliability.Window);
+        await replay.Killfeed.StepAsync(default);
+        replay.Time.SetUtcNow(T0.AddMinutes(26));
+        replay.Chat.ReadOnce();
+
+        Assert.Equal(0, reporters.Open);
+        var row = Assert.Single(reporters.Rows());
+        Assert.Equal((1, unverified, noCoverage), (row.Reports, row.Unverified, row.NoCoverage));
     }
 
     [Fact]
@@ -79,7 +105,7 @@ public sealed class ReporterReliabilityTests : IDisposable
         {
             var at = T0.AddHours(-i);
             reporters.Report("Scout", Tama, at, feedEnabled: false);
-            reporters.Expire(at.AddMinutes(26), feedEnabled: false);
+            reporters.Expire(at.AddMinutes(26), feedEnabled: false, (_, _, _) => false);
         }
 
         replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:00 ] Scout > Tama +5 on the gate");

@@ -161,7 +161,8 @@ public sealed class AlertBus
                 Expires = alert.Delivery.Expires,
                 IsCurrent = (alert.Delivery.NextSystem is not null || alert.RuleId == RouteFeature.AutopilotStopped
                     || GameLogFeature.IsAbyssAlert(alert.RuleId))
-                    && CanDispatchAlert is { } check ? () => check(alert) : null
+                    && CanDispatchAlert is { } check ? () => check(alert) : null,
+                IsCurrentAtPlayback = kind == "combat" && CanDispatchAlert is { } checkCombat ? () => checkCombat(alert) : null
             }));
         Publish(Raised, alert);
         if (interrupt) Publish(Interrupt, alert);

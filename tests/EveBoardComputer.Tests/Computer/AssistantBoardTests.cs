@@ -20,6 +20,22 @@ public sealed class AssistantBoardTests
         "Only haul at the stated floor.", ["quote:1"], Now, "first", Now.AddMinutes(5), Route, 120, 1_000);
 
     [Fact]
+    public void QuoteSigningRetriesAfterTheKeyFileIsUnavailable()
+    {
+        using var folder = new FakeSde();
+        var options = new ComputerOptions { DataPath = folder.Folder };
+        var ids = new HaulQuoteIds(options);
+        var keyPath = Path.Combine(options.Folder, "haul-quote-key.json");
+        Directory.CreateDirectory(keyPath);
+        var error = Record.Exception(() => ids.Issue(Route, Now, Now));
+        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+
+        Directory.Delete(keyPath);
+        var id = ids.Issue(Route, Now, Now);
+        Assert.True(new HaulQuoteIds(options).Verify(Route, id, Now, Now));
+    }
+
+    [Fact]
     public async Task SavePersistsAndConcurrentRetriesReturnOneId()
     {
         using var replay = new ReplayEngine(Now, new());

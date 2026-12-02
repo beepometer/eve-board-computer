@@ -1,3 +1,4 @@
+using System.Text;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Tests.Computer.Replay;
 
@@ -6,6 +7,30 @@ namespace EveBoardComputer.Tests.Computer;
 public sealed class ChatIntelTests
 {
     private static readonly DateTime Now = new(2026, 11, 29, 19, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void RescanReadsChatThatGrewAfterItsEmptyHeaderWasSeen()
+    {
+        var now = DateTime.UtcNow;
+        using var replay = new ReplayEngine(now, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var log = Path.Combine(replay.ChatLogs, "Tama_Intel.txt");
+        File.Create(log).Dispose();
+        replay.Chat.ReadOnce();
+        Assert.Empty(replay.Alerts.All);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(21));
+        File.WriteAllLines(log,
+        [
+            "Channel Name: Tama Intel",
+            $"[ {now:yyyy.MM.dd HH:mm:ss} ] Scout > Tama +5 on gate"
+        ], Encoding.Unicode);
+        replay.Chat.ReadOnce();
+
+        Assert.Equal("intel.report", Assert.Single(replay.Alerts.All).RuleId);
+        replay.Chat.ReadOnce();
+        Assert.Single(replay.Chat.LastLines());
+    }
 
     [Fact]
     public void SwitchingPilotsAfterValidationKeepsIntelWithTheLogOwner()

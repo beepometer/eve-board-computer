@@ -17,6 +17,8 @@ public sealed class SpeechArbiter
     {
         internal DateTime? Expires { get; init; }
         internal Func<bool>? IsCurrent { get; init; }
+        // Playback runs this outside the queue lock.
+        internal Func<bool>? IsCurrentAtPlayback { get; init; }
     }
 
     internal sealed record Line(string Text, int Priority, Func<bool>? IsCurrent = null);
@@ -125,11 +127,12 @@ public sealed class SpeechArbiter
             var parts = rest.GroupBy(r => r.Kind).Select(g => g.Count() == 1 ? g.First().Text.TrimEnd('.')
                 : $"{g.Count()} {Plural(g.Key)}").ToList();
             lines.Add(new(string.Join(". ", parts) + ".", rest.Max(r => r.Priority),
-                rest.Any(item => item.IsCurrent is not null) ? () => rest.All(item => item.IsCurrent?.Invoke() != false) : null));
+                rest.Any(item => CheckAtPlayback(item) is not null) ? () => rest.All(item => CheckAtPlayback(item)?.Invoke() != false) : null));
         }
         return lines;
 
-        static Line ToLine(Item item) => new(item.Text, item.Priority, item.IsCurrent);
+        static Line ToLine(Item item) => new(item.Text, item.Priority, CheckAtPlayback(item));
+        static Func<bool>? CheckAtPlayback(Item item) => item.IsCurrentAtPlayback ?? item.IsCurrent;
     }
 
     private static string Plural(string kind) => kind switch

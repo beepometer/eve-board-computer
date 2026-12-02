@@ -18,6 +18,37 @@ public sealed class FightStateTests
         => f.Feed(Line(T0.AddSeconds(second), text), T0.AddSeconds(second));
 
     [Fact]
+    public void RemoteRepairsRestoreTheirOwnLayerInLogOrder()
+    {
+        var f = New();
+        Feed(f, 0, "0 from Raider - Hits");
+        f.Anchor(T0, 1, 0.9, 0.5, "pilot");
+        Feed(f, 1, "150 remote shield boosted by Logi");
+        Feed(f, 2, "300 from Raider - Hits");
+        Feed(f, 3, "100 remote hull repaired by Logi");
+        Feed(f, 4, "200 remote armor repaired by Logi");
+
+        var hp = f.Estimate(T0.AddSeconds(4));
+        Assert.Equal((200d, 1000d, 550d), (hp.ShieldLow, hp.ArmorLow, hp.HullLow));
+        Assert.Equal((200d, 1000d, 550d), (hp.ShieldHigh, hp.ArmorHigh, hp.HullHigh));
+        Feed(f, 5, "225 from Raider - Hits");
+        Assert.Equal(975d, f.Estimate(T0.AddSeconds(5)).ArmorLow);
+    }
+
+    [Fact]
+    public void LateFitReplaysEarlierRemoteRepairsAndDamageInOrder()
+    {
+        var f = new FightState();
+        Feed(f, 0, "300 remote shield boosted by Logi");
+        Feed(f, 1, "550 from Raider - Hits");
+        Feed(f, 2, "25 remote armor repaired by Logi");
+        f.Ship = New().Ship;
+
+        var hp = f.Estimate(T0.AddSeconds(2));
+        Assert.Equal((0d, 975d, 900d), (hp.ShieldLow, hp.ArmorLow, hp.HullLow));
+    }
+
+    [Fact]
     public void Hits_InAndOut_AreCounted()
     {
         var f = New();

@@ -47,12 +47,14 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     private readonly ReporterReliability? _reporters;
+    private readonly KillfeedFeature? _killfeed;
 
     /// <param name="reporters">Optional intel report counts.</param>
     public ChatIntelFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, EveClientProbe client, TimeProvider? time = null,
-        ReporterReliability? reporters = null)
+        ReporterReliability? reporters = null, KillfeedFeature? killfeed = null)
     {
         _reporters = reporters;
+        _killfeed = killfeed;
         _time = time ?? TimeProvider.System;
         _sources = sources;
         _settings = settings;
@@ -81,7 +83,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var config = _settings.Current;
         if (!config.Enabled || !config.ChatIntel)
             return;
-        _reporters?.Expire(Now, config.Killfeed);
+        _reporters?.Expire(Now, config.Killfeed, HasCoverage);
         var channels = config.IntelChannels;
         _source ??= _sources.Open(LogKind.Chat);
         var read = _source.Read(Now, f => f.Channel is { } ch && MatchesChannel(ch, channels));
@@ -101,6 +103,9 @@ public sealed partial class ChatIntelFeature : IBoardFeature
             }
         }
     }
+
+    private bool HasCoverage(long system, DateTime from, DateTime through)
+        => _killfeed?.CoveredThrough(system, from) >= through;
 
     internal static bool MatchesChannel(string channel, IEnumerable<string> matches)
         => matches.Any(match => channel.Contains(match, StringComparison.OrdinalIgnoreCase));
