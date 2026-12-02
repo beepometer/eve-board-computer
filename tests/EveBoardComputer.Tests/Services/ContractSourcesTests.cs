@@ -69,7 +69,7 @@ public sealed class ContractSourcesTests
         Assert.Equal("ESI", json.GetProperty("source").GetString());
         var coverage = json.GetProperty("listing_coverage");
         Assert.False(coverage.GetProperty("complete").GetBoolean());
-        const string note = "Turn on the board computer to refresh ESI contracts.";
+        const string note = "Board paused";
         Assert.Equal(note, coverage.GetProperty("note").GetString());
         var board = await ContractFinder.OpportunitiesAsync(service, await data.Service.GetAsync(), me, replay.Get<MarketService>(),
             TradeHubs.Resolve("jita"), 10000002, "", null, null, null, null, null, default);

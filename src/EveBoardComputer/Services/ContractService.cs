@@ -87,7 +87,7 @@ public sealed class ContractService
             _esi.Request(area);
             _remote?.WakeForContractPrefetch();
         }
-        else note = "Turn on the board computer to refresh ESI contracts.";
+        else note = "Board paused";
 
         var now = _clock.GetUtcNow();
         var listings = new HashSet<long>();
