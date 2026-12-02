@@ -58,7 +58,13 @@ public static class Composition
         services.AddSingleton<CharacterService>();
         services.AddSingleton<GameplayService>();
         services.AddSingleton<InfrastructureService>();
-        services.AddSingleton<ContractService>();
+        string ContractsFolder(IServiceProvider sp) => Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "contracts");
+        services.AddSingleton(sp => new EveRefContracts(ThirdPartyHttp.Create(sp.GetRequiredService<IHttpClientFactory>()),
+            ContractsFolder(sp), sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton(sp => new EsiContractCache(sp.GetRequiredService<EsiClient>(), ContractsFolder(sp),
+            sp.GetRequiredService<ILogger<EsiContractCache>>(), TimeSpan.FromSeconds(1)));
+        services.AddSingleton(sp => new ContractService(sp.GetRequiredService<SettingsStore>(),
+            sp.GetRequiredService<EveRefContracts>(), sp.GetRequiredService<EsiContractCache>(), sp.GetService<RemoteBoardComputer>()));
 
         // Local EVE client logs (read-only). Override the folder with EveLogs__Path.
         var logOptions = config.GetSection("EveLogs").Get<EveLogOptions>() ?? new EveLogOptions();
@@ -237,6 +243,7 @@ public static class Composition
 #endif
         services.AddBoardFeature<WatchersFeature>();
         services.AddBoardFeature<ContractWatchFeature>();
+        services.AddBoardFeature<ContractPrefetchFeature>();
         services.AddBoardFeature<BriefingFeature>();
         services.AddBoardFeature<ModuleHostFeature>();
         // Trust and learning: scores the calls above, debriefs fights (reads the other features, changes none)
@@ -319,7 +326,7 @@ public static class Composition
     {
         builder.Services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
             sp.GetRequiredService<ILogger<SettingsStore>>(), engineOwned: true));
-        builder.Services.AddSingleton<IBoardComputerView>(sp =>
+        builder.Services.AddSingleton(sp =>
         {
             var paths = sp.GetRequiredService<DataPathOptions>();
             var options = sp.GetRequiredService<ComputerOptions>();
@@ -329,6 +336,7 @@ public static class Composition
                 Scope = EngineScope.For(paths, options)
             };
         });
+        builder.Services.AddSingleton<IBoardComputerView>(sp => sp.GetRequiredService<RemoteBoardComputer>());
         return builder;
     }
 

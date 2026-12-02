@@ -468,6 +468,24 @@ public sealed class RemoteBoardComputer : IBoardComputerView
         }
     }
 
+    private DateTime _lastWake;
+
+    // Cache-only contract reads can finish while the engine starts filling a newly requested area.
+    internal void WakeForContractPrefetch()
+    {
+        lock (_spawnLock)
+        {
+            if (DateTime.UtcNow - _lastWake < TimeSpan.FromMinutes(1)) return;
+            _lastWake = DateTime.UtcNow;
+        }
+        _ = WakeAsync();
+        async Task WakeAsync()
+        {
+            try { await CallAsync("hello", null, CancellationToken.None); }
+            catch (Exception ex) { _logger?.LogDebug(ex, "Could not wake contract prefetch"); }
+        }
+    }
+
     private bool TryStartEngine()
     {
         if (_startEngine is null) return false;

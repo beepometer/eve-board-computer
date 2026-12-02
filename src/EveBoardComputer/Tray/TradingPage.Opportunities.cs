@@ -799,11 +799,12 @@ internal sealed partial class MainWindow
             Money(row.Resale, profit: true), new(EveTime.Stamp(row.Expires.UtcDateTime), Quoted: false)],
         row.Books, EvidenceColumn: 5, ContractId: row.Id, Expires: row.Expires);
 
-    private static OpportunityResult ContractMatchRow(ContractMatch match) => new(
+    private OpportunityResult ContractMatchRow(ContractMatch match) => new(
         [ContractRow(new(match.ContractId, match.Name, match.Location, match.Price, null, null, null,
             match.Expires, "", string.Join("\n", match.Included.Select(i => $"{i.Quantity:N0}× {i.Name}")),
             new Books(match.Checked, null, "Unverified"), match.Buyout,
-            match.Security < 0.5 ? match.PickupRisk : ""))]);
+            match.Security < 0.5 ? match.PickupRisk : ""))],
+        match.SnapshotAt is { } at ? $"Snapshot {EveTime.Age(at, _computer.UtcNow)}" : null);
 
     internal void ShowOpportunityMatchDemo() => OpenTradingContract(Demo<ContractMatch>("contract-partial"));
 

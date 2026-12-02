@@ -81,7 +81,7 @@ public sealed class TradingOpportunitiesTests
         var sso = new EveSsoService(login, new TokenStore(login), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, sso, new UniverseService(esi, data.Tables, data.Service),
             new SearchService(esi), market);
-        var contracts = new ContractService(esi, NullLogger<ContractService>.Instance, data.Folder);
+        var contracts = ContractSourcesTests.EsiService(esi, data.Folder, out var cache);
 
         handler.QueueJsonResponse(new[] { new
         {
@@ -99,6 +99,7 @@ public sealed class TradingOpportunitiesTests
         }, expiresIn: TimeSpan.FromMinutes(3));
 
         var hub = TradeHubs.Resolve("jita");
+        await cache.PrefetchAsync(hub.RegionId, _ => true, default);
         var result = await ContractFinder.OpportunitiesAsync(contracts, sde, me, market,
             hub, hub.RegionId, "Tritanium", null, null, 0.05, null, null, default);
 

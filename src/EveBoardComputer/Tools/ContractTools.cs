@@ -38,7 +38,7 @@ public static class ContractTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var o = new ContractFinder.Options(want, Math.Clamp(jumps, 0, 30), hubs, minDiscount, minProfit, maxPrice, includeLowsec, priceHub,
-                40, TimeSpan.FromSeconds(30));
+                40);
             long? pilotId = null;
             try { pilotId = me.ResolveCharacter(character).CharacterId; }
             catch (NotLoggedInException) { }
@@ -50,6 +50,8 @@ public static class ContractTools
             {
                 from = r.From,
                 searched = r.Searched,
+                source = r.SnapshotAt.HasValue ? "EVE Ref" : "ESI",
+                snapshot_age_minutes = r.SnapshotAgeMinutes,
                 listing_coverage = new { complete = r.ListingsComplete, regions_capped_at_60_pages = r.CappedRegions },
                 content_coverage = new { complete_for_observed = r.Known == r.Listed, known = r.Known, observed = r.Listed,
                     retryable = r.RetryableContents },

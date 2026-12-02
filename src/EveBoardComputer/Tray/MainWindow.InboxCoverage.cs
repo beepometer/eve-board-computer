@@ -141,7 +141,8 @@ internal sealed partial class MainWindow
             var card = InboxSection("Watch matches");
             foreach (var group in matches)
             {
-                card.Controls.Add(InboxPilot(group.Pilot, group.State, group.LastSuccess, now, "Partial scan"));
+                var evidence = group.SnapshotAt is { } at ? $"Snapshot {EveTime.Age(at, now)}" : group.Coverage;
+                card.Controls.Add(InboxPilot(group.Pilot, group.State, group.LastSuccess, now, "Partial scan", evidence));
                 foreach (var item in group.Items)
                     card.Controls.Add(InboxRow(item.Name, $"{Price(item.Price)} · {item.Location}", $"Expires {InboxTime(item.Expires)}",
                         open: () => ShowContract(item)).Also(row => row.Name = $"inbox-contract-{group.PilotId}-{item.ContractId}"));
@@ -201,10 +202,10 @@ internal sealed partial class MainWindow
         _ => item.Kind
     };
 
-    private Control InboxPilot(string pilot, string state, DateTime? checkedAt, DateTime now, string partial = "Partial")
+    private Control InboxPilot(string pilot, string state, DateTime? checkedAt, DateTime now, string partial = "Partial", string? evidence = null)
     {
         var (status, time) = InboxCheck(state, checkedAt, now, partial);
-        return InboxRow(pilot, time: time, status: status, color: Theme.Gold, separator: false)
+        return InboxRow(pilot, evidence, time: time, status: status, color: Theme.Gold, separator: false)
             .Also(row => row.Margin = new Padding(0, 4, 0, 0));
     }
 
