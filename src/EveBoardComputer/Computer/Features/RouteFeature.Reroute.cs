@@ -148,7 +148,7 @@ public sealed partial class RouteFeature
             _pendingFork = null;
             _visitedPin = null;
             _autoStopped = _stopSaved = false;
-            _routeWarning = _routeChange = _avoidedCamp = null;
+            _routeWarning = _routeChange = _avoidedCamp = _restoredWarning = null;
             _warningRoute = null;
             _evaluation = null;
 #if DEBUG

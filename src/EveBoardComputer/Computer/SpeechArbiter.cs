@@ -45,7 +45,7 @@ public sealed class SpeechArbiter
 
     private readonly List<Item> _queue = [];
     private readonly object _lock = new();
-    private long _queueVersion;
+    private long _headVersion;
     private DateTime _lastUrgent = DateTime.MinValue;
 
     /// <summary>Queue a line. Returns true when it should interrupt whatever is playing.</summary>
@@ -55,7 +55,6 @@ public sealed class SpeechArbiter
         lock (_lock)
         {
             _queue.Add(item);
-            _queueVersion++;
             return item.Priority >= 2 && playingPriority is >= 0 and < 2;
         }
     }
@@ -66,36 +65,45 @@ public sealed class SpeechArbiter
 
     internal List<Line> TakeForPlayback(DateTime now, bool inCombat)
     {
-        Item[] snapshot;
+        List<Item> pending;
         long version;
         lock (_lock)
         {
             if (_queue.Count == 0) return [];
-            snapshot = [.. _queue];
-            version = _queueVersion;
+            pending = [.. _queue];
+            version = _headVersion;
         }
 
-        // IsCurrent can enter the route feature. Intake and mute must remain free to change the queue.
-        var stale = snapshot.Where(i => i.Kind != "say" && Stale(i, now)).ToHashSet(ReferenceEqualityComparer.Instance);
+        // Validate this burst outside the lock. Intake appends the next burst while we check.
+        var snapshotCount = pending.Count;
+        pending.RemoveAll(i => i.Kind != "say" && Stale(i, now));
+        List<Item> due = [];
         lock (_lock)
         {
-            if (version != _queueVersion) return []; // The next pass checks the new burst.
-            _queue.RemoveAll(stale.Contains);
-            // Let a burst finish arriving, then speak it as a whole
-            if (_queue.Count == 0 || now - _queue.Max(i => i.At) < Window())
-                return [];
+            if (version != _headVersion) return []; // Cleared or consumed by another Take.
+            if (pending.Count > 0 && now - pending.Max(i => i.At) >= Window(pending))
+            {
+                due = pending.FindAll(IsUrgent);
+                if (due.Count > 0)
+                    pending.RemoveAll(IsUrgent);
+                else if (!inCombat && now - _lastUrgent >= QuietAfterUrgent && !_queue.Skip(snapshotCount).Any(IsUrgent))
+                {
+                    due = pending;
+                    pending = [];
+                }
+            }
 
-            var urgent = _queue.Where(i => i.Priority >= 2 || i.Kind == "say").ToList();
-            var quiet = !inCombat && now - _lastUrgent >= QuietAfterUrgent && urgent.Count == 0;
-            var notable = quiet ? _queue.Where(i => i.Priority == 1 && i.Kind != "say").ToList() : [];
-            var due = urgent.Concat(notable).ToList();
-            if (due.Count == 0)
-                return [];
-            foreach (var i in due) _queue.Remove(i);
-            if (urgent.Any(i => i.Priority >= 2))
-                _lastUrgent = now;
-            return Compose(due);
+            if (pending.Count != snapshotCount)
+            {
+                _queue.RemoveRange(0, snapshotCount);
+                _queue.InsertRange(0, pending);
+                _headVersion++;
+            }
+            if (due.Any(i => i.Priority >= 2)) _lastUrgent = now;
         }
+        return Compose(due);
+
+        static bool IsUrgent(Item i) => i.Priority >= 2 || i.Kind == "say";
     }
 
     /// <summary>How long the speaker should wait before asking again: until the current burst settles, else a second.</summary>
@@ -104,12 +112,12 @@ public sealed class SpeechArbiter
         lock (_lock)
         {
             if (_queue.Count == 0) return TimeSpan.FromSeconds(1);
-            var left = _queue.Max(i => i.At) + Window() - now;
+            var left = _queue.Max(i => i.At) + Window(_queue) - now;
             return left > TimeSpan.Zero ? left + TimeSpan.FromMilliseconds(5) : TimeSpan.FromSeconds(1);
         }
     }
 
-    private TimeSpan Window() => _queue.Any(i => i.Priority >= 2) ? UrgentBurstWindow : BurstWindow;
+    private static TimeSpan Window(List<Item> burst) => burst.Any(i => i.Priority >= 2) ? UrgentBurstWindow : BurstWindow;
 
     public int Pending
     {
@@ -121,7 +129,7 @@ public sealed class SpeechArbiter
         lock (_lock)
         {
             _queue.Clear();
-            _queueVersion++;
+            _headVersion++;
         }
     }
 
