@@ -14,6 +14,7 @@ namespace EveBoardComputer.Sde;
 public sealed class DangerBaseline
 {
     public const long CapsuleTypeId = 670;
+    private const long GenolutionCapsuleTypeId = 33328;
 
     public string Month { get; init; } = "";
     public int Days { get; init; }
@@ -85,7 +86,8 @@ public sealed class DangerBaseline
             if (c.Length <= Math.Max(time, Math.Max(system, victim))) continue;
             if (!DateTime.TryParse(c[time], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var t)) continue;
             days.Add(DateOnly.FromDateTime(t));
-            if (!long.TryParse(c[system], out var sys) || long.TryParse(c[victim], out var ship) && ship == CapsuleTypeId) continue;
+            if (!long.TryParse(c[system], out var sys)
+                || long.TryParse(c[victim], out var ship) && ship is CapsuleTypeId or GenolutionCapsuleTypeId) continue;
             if (!systems.TryGetValue(sys, out var hours)) systems[sys] = hours = new int[24];
             hours[t.Hour]++;
         }

@@ -55,6 +55,45 @@ public sealed class LogToolsTests : IDisposable
     }
 
     [Fact]
+    public void GameLinesSkipsOldUnreadableHeadersAndLogsRemovedAfterEnumeration()
+    {
+        const string stale = "stale.txt";
+        const string first = "a-first.txt";
+        const string removed = "b-removed.txt";
+        const string last = "c-last.txt";
+        string FullPath(string name) => Path.Combine(_root, "Gamelogs", name);
+        var started = Now(30);
+        foreach (var name in new[] { stale, first, removed, last })
+            WriteSession(name, "Pilot", started, $"[ {Now()} ] (info) {name}");
+        File.SetLastWriteTimeUtc(FullPath(stale), DateTime.UtcNow.AddDays(-1));
+
+        using var locked = File.Open(FullPath(stale), FileMode.Open, FileAccess.Read, FileShare.None);
+        using var lines = _logs.GameLines(file: null, hours: 1, character: "Pilot").GetEnumerator();
+        Assert.True(lines.MoveNext());
+        Assert.Equal(first, lines.Current.File);
+        File.Delete(FullPath(removed));
+        Assert.True(lines.MoveNext());
+        Assert.Equal(last, lines.Current.File);
+        Assert.False(lines.MoveNext());
+    }
+
+    [Theory]
+    [InlineData(LogKind.Game, "20261128_230322.txt", null)]
+    [InlineData(LogKind.Chat, "Local_20261128_230322.txt", null)]
+    [InlineData(LogKind.Game, "20261128_230322_90000001.txt", 90000001L)]
+    [InlineData(LogKind.Chat, "Local_20261128_230322_90000001.txt", 90000001L)]
+    public void DescribeReadsCharacterIdOnlyAfterDateAndTime(LogKind kind, string name, long? expected)
+    {
+        var folder = kind == LogKind.Game ? "Gamelogs" : "Chatlogs";
+        File.WriteAllText(Path.Combine(_root, folder, name), "Listener: Test Pilot");
+
+        var log = _logs.Describe(_logs.Resolve(kind, name), kind);
+
+        Assert.Equal(expected, log.CharacterId);
+        Assert.Equal("Test Pilot", log.Listener);
+    }
+
+    [Fact]
     public async Task GamelogSummary_ParsesBountiesCombatAndMining()
     {
         WriteGamelog("20261128_193506_90000001.txt", "Test Pilot",

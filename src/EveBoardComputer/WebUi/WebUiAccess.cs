@@ -15,7 +15,7 @@ public static class WebUiAccess
 {
     private static readonly TimeSpan PinLifetime = TimeSpan.FromMinutes(15);
     private const int MaxWrongAttempts = 5;
-    private const int MaxPeers = 1024;
+    private const int MaxTotalWrongAttempts = 15;
     internal static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(180);
     internal static readonly TimeSpan IdleLifetime = TimeSpan.FromDays(30);
 
@@ -23,6 +23,7 @@ public static class WebUiAccess
     private sealed record PairingPin(string Value, string QrSecret, TimeProvider Clock, long IssuedAt)
     {
         internal Dictionary<IPAddress, int> Attempts { get; } = [];
+        internal int TotalWrongAttempts { get; set; }
     }
 
     private static readonly object Gate = new();
@@ -73,7 +74,7 @@ public static class WebUiAccess
     private static string NewSecret() =>
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
 
-    /// <summary>Manual attempts are limited per peer, and either credential can pair one device.</summary>
+    /// <summary>Manual attempts are limited globally and per peer. Either credential can pair one device.</summary>
     internal static string? Pair(string credential, string device, IPAddress? peer = null, TimeProvider? time = null)
     {
         lock (Gate)
@@ -87,14 +88,15 @@ public static class WebUiAccess
             if (credential.Length != 43 || !SameSecret(credential, current.QrSecret))
             {
                 if (credential.Length != 4 || !credential.All(char.IsAsciiDigit)) return null;
+                if (current.TotalWrongAttempts >= MaxTotalWrongAttempts) return null;
                 peer ??= IPAddress.Loopback;
                 if (peer.IsIPv4MappedToIPv6) peer = peer.MapToIPv4();
-                if (!current.Attempts.TryGetValue(peer, out var attempts) && current.Attempts.Count >= MaxPeers
-                    || attempts >= MaxWrongAttempts)
-                    return null;
+                var attempts = current.Attempts.GetValueOrDefault(peer);
+                if (attempts >= MaxWrongAttempts) return null;
                 if (!SameSecret(credential, current.Value))
                 {
                     current.Attempts[peer] = attempts + 1;
+                    current.TotalWrongAttempts++;
                     return null;
                 }
             }

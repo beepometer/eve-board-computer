@@ -1,0 +1,42 @@
+using System.Text.Json;
+
+namespace EveBoardComputer.Tests;
+
+public sealed class DistributionTests
+{
+    private static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "fixtures", name);
+
+    [Fact]
+    public void PhoneScriptSuiteRunsInCi()
+    {
+        var workflow = File.ReadAllLines(Fixture("ci.yml"));
+        Assert.Contains("        run: node --test tests/WebUi/app.test.cjs", Job(workflow, "web-ui-script"));
+    }
+
+    [Fact]
+    public void MacBuildAndFixtureTestsAreRequiredByCi()
+    {
+        var workflow = File.ReadAllLines(Fixture("ci.yml"));
+        var mac = Job(workflow, "macos-tests");
+        var gate = Job(workflow, "build-and-test");
+
+        Assert.Contains("    runs-on: macos-latest", mac);
+        Assert.Contains(mac, line => line.TrimStart().StartsWith("run: dotnet build EveBoardComputer.sln", StringComparison.Ordinal));
+        Assert.Contains(mac, line => line.Contains("Get-TestData.sh dotnet test EveBoardComputer.sln", StringComparison.Ordinal)
+            && line.Contains("--filter 'Platform!=Windows'", StringComparison.Ordinal));
+        Assert.Contains(gate, line => line.TrimStart().StartsWith("needs:", StringComparison.Ordinal)
+            && line.Contains("macos-tests", StringComparison.Ordinal));
+        Assert.Contains(gate, line => line.Contains("${{ needs.macos-tests.result }}", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void BundleDeclaresTheDistributedBinaryLicense()
+    {
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Fixture("mcpb-manifest.json")));
+        Assert.Equal("GPL-3.0-or-later", manifest.RootElement.GetProperty("license").GetString());
+    }
+
+    private static string[] Job(string[] workflow, string name)
+        => workflow.SkipWhile(line => line != $"  {name}:").Skip(1)
+            .TakeWhile(line => string.IsNullOrWhiteSpace(line) || line.StartsWith("    ", StringComparison.Ordinal)).ToArray();
+}

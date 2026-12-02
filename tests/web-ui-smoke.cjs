@@ -14,7 +14,7 @@ const contentTypes = {
   '.webmanifest': 'application/manifest+json',
 };
 
-test('phone startup, PIN and QR pairing, route cue, and reroute stop', { timeout: 120_000 }, async () => {
+test('phone pairing, live stream recovery after 429, and reroute stop', { timeout: 120_000 }, async () => {
   const demo = JSON.parse(await readFile(join(web, 'Demo/demo.json'), 'utf8'));
   const reroute = { ...demo.phone, ...demo['phone-states'].reroute };
   const expectedStop = { pilotId: reroute.RouteControl.PilotId, routeId: reroute.RouteControl.StopRouteId };
@@ -24,9 +24,10 @@ test('phone startup, PIN and QR pairing, route cue, and reroute stop', { timeout
   const qrSecret = 'a'.repeat(43);
   const pairedWith = [];
   const streams = new Set();
+  let eventAttempts = 0;
   let routeStopped = false;
   const status = () => routeStopped ? { ...reroute, ...demo['phone-states'].stopped } : reroute;
-  const writeStatus = res => res.write(`event: status\ndata: ${JSON.stringify(status())}\n\n`);
+  const writeStatus = (res, next = status()) => res.write(`event: status\ndata: ${JSON.stringify(next)}\n\n`);
   const server = createServer(async (req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
     const json = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
@@ -47,17 +48,18 @@ test('phone startup, PIN and QR pairing, route cue, and reroute stop', { timeout
         if (req.headers.cookie !== 'demo=paired') return json(401, {});
         if (pathname === '/api/status') return json(200, status());
         if (pathname === '/api/events') {
+          if (++eventAttempts === 1) return json(429, {});
           streams.add(res);
           res.on('close', () => streams.delete(res));
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-          writeStatus(res);
+          writeStatus(res, eventAttempts === 2 ? { ...status(), Cue: { Tone: 'scram', Title: 'Scrambled' } } : status());
           return;
         }
         if (req.method === 'POST' && pathname === '/api/route/stop') {
           const { pilotId, routeId } = await body();
           if (pilotId !== expectedStop.pilotId || routeId !== expectedStop.routeId) return json(409, {});
           routeStopped = true;
-          streams.forEach(writeStatus);
+          streams.forEach(res => writeStatus(res));
           return json(200, status());
         }
         return json(404, {});
@@ -87,7 +89,14 @@ test('phone startup, PIN and QR pairing, route cue, and reroute stop', { timeout
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.getByRole('heading', { name: 'Pair device' }).waitFor();
     await page.getByRole('textbox', { name: 'PIN' }).fill('0427');
-    await Promise.all([subscribed(), page.getByRole('button', { name: 'Pair', exact: true }).click()]);
+    await Promise.all([
+      page.waitForResponse(res => res.url().endsWith('/api/events') && res.status() === 429),
+      subscribed(),
+      page.getByRole('button', { name: 'Pair', exact: true }).click(),
+    ]);
+    await page.getByRole('heading', { name: 'Scrambled', exact: true }).waitFor();
+    assert.equal(eventAttempts, 2);
+    streams.forEach(res => writeStatus(res));
     const cue = page.locator('#flight .cue.reroute');
     await cue.getByRole('heading', { name: 'Rerouted', exact: true }).waitFor();
     const [response] = await Promise.all([

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 
@@ -7,6 +8,48 @@ namespace EveBoardComputer.Tests.Sde;
 public sealed class NpcCatalogTests
 {
     private static readonly Lazy<NpcCatalog?> Catalog = new(() => File.Exists(TestData.SdeZip) ? NpcCatalog.Build(TestData.SdeZip) : null);
+
+    [Fact]
+    public void NewerCatalogCacheIsRebuiltForADifferentArchive()
+    {
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            var archive = Path.Combine(temp.FullName, "sde.zip");
+            var cache = Path.Combine(temp.FullName, "npc-catalog.json.gz");
+
+            void WriteArchive(string npcName)
+            {
+                File.Delete(archive);
+                using var zip = ZipFile.Open(archive, ZipArchiveMode.Create);
+                var tables = new Dictionary<string, string>
+                {
+                    ["groups"] = """{"_key":25,"categoryID":11,"name":{"en":"Pirates"}}""",
+                    ["types"] = $$$"""{"_key":587,"groupID":25,"name":{"en":"{{{npcName}}}"}}""",
+                    ["dogmaEffects"] = "",
+                    ["typeDogma"] = """{"_key":587,"dogmaAttributes":[{"attributeID":9,"value":250}]}"""
+                };
+                foreach (var (table, row) in tables)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(table + ".jsonl").Open());
+                    writer.WriteLine(row);
+                }
+            }
+
+            WriteArchive("First NPC");
+            var first = NpcCatalog.Load(cache, archive);
+            Assert.NotNull(first.Find("First NPC"));
+            Assert.Equal(first.Built, NpcCatalog.Load(cache, archive).Built);
+
+            WriteArchive("Replacement NPC");
+            File.SetLastWriteTimeUtc(archive, File.GetLastWriteTimeUtc(cache).AddDays(-1));
+            var replacement = NpcCatalog.Load(cache, archive);
+            Assert.Null(replacement.Find("First NPC"));
+            Assert.NotNull(replacement.Find("Replacement NPC"));
+            Assert.Equal(replacement.Built, NpcCatalog.Load(cache, archive).Built);
+        }
+        finally { temp.Delete(recursive: true); }
+    }
 
     [Fact]
     public async Task CombatLookupDoesNotWaitForColdCatalogBuild()

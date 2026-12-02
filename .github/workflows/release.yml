@@ -50,14 +50,14 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:VERSION
-          Copy-Item README.md, LICENSE, NOTICE.md, CHANGELOG.md publish/
+          Copy-Item README.md, LICENSE, COPYING, NOTICE.md, CHANGELOG.md publish/
           Compress-Archive -Path publish/* -DestinationPath eve-board-computer-win-x64.zip
           $hash = (Get-FileHash eve-board-computer-win-x64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  eve-board-computer-win-x64.zip" | Set-Content eve-board-computer-win-x64.zip.sha256
 
           # One-click Claude Desktop bundle (.mcpb = zip with manifest.json at the root)
           New-Item -ItemType Directory mcpb | Out-Null
-          Copy-Item publish/eve-board-computer.exe, publish/eve-board-computer-mcp.exe, publish/appsettings.json, publish/ABYSS-ROOMS-LICENSE.txt, publish/NOTICE.md, LICENSE mcpb/ -ErrorAction Stop
+          Copy-Item publish/eve-board-computer.exe, publish/eve-board-computer-mcp.exe, publish/appsettings.json, publish/ABYSS-ROOMS-LICENSE.txt, publish/NOTICE.md, LICENSE, COPYING mcpb/ -ErrorAction Stop
           Copy-Item src/EveBoardComputer/Assets/app-256.png mcpb/icon.png
           (Get-Content packaging/mcpb/manifest.json -Raw).Replace('"0.0.0"', "`"$version`"") | Set-Content mcpb/manifest.json
           Compress-Archive -Path mcpb/* -DestinationPath eve-board-computer.zip

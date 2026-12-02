@@ -74,6 +74,47 @@ public sealed class WebUiServerTests : IDisposable
     }
 
     [Fact]
+    public async Task StreamLimitAllowsAnotherPairedTabAfterCapacityReturns()
+    {
+        using var services = CreateServices();
+        using var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), NullLogger<WebUiServer>.Instance);
+        await using var app = CreateStreamApp(server);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await app.StartAsync(stop.Token);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var first = WebUiAccess.Pair(WebUiAccess.NewPin(), "Closing")!;
+        var other = WebUiAccess.Pair(WebUiAccess.NewPin(), "Other tabs")!;
+        using var firstResponse = await Connect(client, first, stop.Token);
+        Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
+        using var firstStream = new StreamReader(await firstResponse.Content.ReadAsStreamAsync(stop.Token));
+        var tabs = new List<HttpResponseMessage>();
+        try
+        {
+            for (var i = 0; i < 7; i++)
+            {
+                var tab = await Connect(client, other, stop.Token);
+                tabs.Add(tab);
+                Assert.Equal(HttpStatusCode.OK, tab.StatusCode);
+            }
+            using var full = await Connect(client, other, stop.Token);
+            Assert.Equal(HttpStatusCode.TooManyRequests, full.StatusCode);
+
+            WebUiAccess.SignOut(WebUiAccess.Sessions().Single(session => session.Device == "Closing").Hash);
+            await firstStream.ReadToEndAsync(stop.Token);
+            using var recovered = await Connect(client, other, stop.Token);
+            Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+            using var live = new StreamReader(await recovered.Content.ReadAsStreamAsync(stop.Token));
+            using var snapshot = JsonDocument.Parse(await ReadEvent(live, "status", stop.Token));
+            Assert.True(snapshot.RootElement.GetProperty("Enabled").GetBoolean());
+        }
+        finally
+        {
+            WebUiAccess.SignOutAll();
+            foreach (var tab in tabs) tab.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task ListenerRestartsWhenAnOccupiedPortChangeIsReverted()
     {
         using var services = CreateServices();

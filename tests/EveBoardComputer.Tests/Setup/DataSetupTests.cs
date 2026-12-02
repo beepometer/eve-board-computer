@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Net;
@@ -18,6 +19,35 @@ public sealed class DataSetupTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_paths.Root)) Directory.Delete(_paths.Root, true);
+    }
+
+    [Fact]
+    public async Task DangerBaselineRequestsGregorianMonthsUnderThaiCulture()
+    {
+        var before = DateTime.UtcNow;
+        var requests = new List<string>();
+        var setup = NewSetup(NewSde(), (request, _) =>
+        {
+            Assert.Equal(HttpMethod.Head, request.Method);
+            requests.Add(request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+        var culture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("th-TH");
+            Assert.Null(await setup.RefreshDangerBaselineAsync(default));
+        }
+        finally { CultureInfo.CurrentCulture = culture; }
+
+        var after = DateTime.UtcNow;
+        Assert.Equal(2, requests.Count);
+        for (var i = 0; i < requests.Count; i++)
+        {
+            string Url(DateTime now) =>
+                $"https://web.ccpgamescdn.com/aws/community/EVEOnline_MER_{now.AddMonths(-i - 1).ToString("yyyyMM", CultureInfo.InvariantCulture)}.zip";
+            Assert.Contains(requests[i], new[] { Url(before), Url(after) });
+        }
     }
 
     [Theory]
@@ -74,8 +104,8 @@ public sealed class DataSetupTests : IDisposable
     {
         Directory.CreateDirectory(_paths.Sde);
         Directory.CreateDirectory(_paths.Wormholes);
-        File.WriteAllText(Path.Combine(_paths.Wormholes, "system_static.csv"), "");
-        foreach (var file in WormholeData.Files) File.WriteAllText(Path.Combine(_paths.Wormholes, file), "");
+        foreach (var (file, body) in WormholeTables())
+            File.WriteAllText(Path.Combine(_paths.Wormholes, file), body);
         var sde = NewSde();
         File.WriteAllBytes(sde.ZipPath, SdeZip(41, dogma: """{"_key":587,"dogmaAttributes":false}"""));
         var calls = 0;
@@ -89,6 +119,77 @@ public sealed class DataSetupTests : IDisposable
 
         Assert.Equal(1, calls);
         Assert.True(setup.SdeInstalled);
+        Assert.Equal(42, (await sde.GetAsync()).Build);
+    }
+
+    [Fact]
+    public async Task MalformedWormholeUpdatePreservesWorkingTablesAndStartupRepairsInvalidFiles()
+    {
+        var tables = WormholeTables();
+        var sde = NewSde();
+        var setup = NewSetup(sde, (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            return Task.FromResult(Response(uri.Host == "developers.eveonline.com"
+                ? SdeZip(42)
+                : System.Text.Encoding.UTF8.GetBytes(tables.GetValueOrDefault(Path.GetFileName(uri.AbsolutePath), "MIT"))));
+        });
+        var updates = new List<StaticDataKind>();
+        await setup.DownloadSdeAsync(default);
+        setup.Updated += updates.Add;
+        await setup.DownloadStaticsAsync(default);
+        Assert.True(setup.StaticsInstalled);
+        var original = Directory.GetFiles(_paths.Wormholes).ToDictionary(path => path, File.ReadAllText);
+
+        tables["system_static.csv"] = "id;systemId;typeId\n1;31000001;30584\n";
+        tables["signatures.json"] = "{}";
+        await Assert.ThrowsAsync<InvalidDataException>(() => setup.DownloadStaticsAsync(default));
+        Assert.True(setup.StaticsInstalled);
+        Assert.Equal([StaticDataKind.Wormholes], updates);
+        foreach (var (path, contents) in original)
+            Assert.Equal(contents, File.ReadAllText(path));
+        Assert.Empty(Directory.GetDirectories(_paths.Root, "wormholes-*"));
+
+        File.WriteAllText(Path.Combine(_paths.Wormholes, "signatures.json"), "{}");
+        Assert.False(setup.StaticsInstalled);
+        tables["signatures.json"] = """{"types":[{"name":"Replacement site"}]}""";
+        await setup.EnsureRequiredAsync(default);
+
+        Assert.True(setup.StaticsInstalled);
+        var store = new WormholeStore(_paths);
+        Assert.Equal("Replacement site", Assert.Single(store.Data!.Sites).Name);
+        Assert.Equal([30584L], store.Statics[31000001]);
+        Assert.Equal([StaticDataKind.Wormholes, StaticDataKind.Wormholes], updates);
+        Assert.Empty(Directory.GetDirectories(_paths.Root, "wormholes-*"));
+    }
+
+    private static Dictionary<string, string> WormholeTables() => new()
+    {
+        ["system_static.csv"] = "id;systemId;typeId\n1;31000001;30583\n",
+        ["wormhole_systems.json"] = """{"systems":[]}""",
+        ["wormholes.json"] = """{"wormholes":{}}""",
+        ["wormhole_effects.json"] = "{}",
+        ["signatures.json"] = """{"types":[]}"""
+    };
+
+    [Fact]
+    public async Task OpenSdeTableReaderSurvivesValidatedArchiveReplacement()
+    {
+        var sde = NewSde();
+        var archive = SdeZip(41, direct: true);
+        var setup = NewSetup(sde, (_, _) => Task.FromResult(Response(archive)));
+        await setup.DownloadSdeAsync(default);
+        var tables = new SdeTables(sde);
+        using var reader = tables.Containing("mapSolarSystems", "\"name\"").GetEnumerator();
+        Assert.True(reader.MoveNext());
+        Assert.Equal("Jita", SdeTables.Text(reader.Current, "name"));
+
+        archive = SdeZip(42);
+        await setup.DownloadSdeAsync(default);
+
+        Assert.True(reader.MoveNext());
+        Assert.Equal("Demo Intermediate", SdeTables.Text(reader.Current, "name"));
+        Assert.Null(tables.Find("mapSolarSystems", 30000143));
         Assert.Equal(42, (await sde.GetAsync()).Build);
     }
 
