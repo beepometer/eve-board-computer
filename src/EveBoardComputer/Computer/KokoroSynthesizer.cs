@@ -107,8 +107,20 @@ internal sealed class KokoroSynthesizer(ComputerOptions options, IHttpClientFact
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
-            _retryAfter = Environment.TickCount64 + 30_000;
-            logger.LogWarning(ex, "Kokoro setup failed. Using system speech and retrying on a later alert");
+            if (_model.ArchiveRetryExhausted)
+            {
+                _retryAfter = long.MaxValue;
+                logger.LogWarning(ex, "Kokoro archive verification failed three times. Using system speech until restart");
+            }
+            else
+            {
+                var archiveDelay = _model.ArchiveRetryDelay;
+                _retryAfter = Environment.TickCount64 + Math.Max(30_000, (long)Math.Ceiling(archiveDelay.TotalMilliseconds));
+                if (archiveDelay > TimeSpan.Zero && ex is InvalidOperationException)
+                    logger.LogDebug(ex, "Kokoro archive verification will retry on a later alert");
+                else
+                    logger.LogWarning(ex, "Kokoro setup failed. Using system speech and retrying on a later alert");
+            }
             return false;
         }
     }

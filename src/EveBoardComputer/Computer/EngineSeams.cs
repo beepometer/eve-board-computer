@@ -172,9 +172,13 @@ public sealed class FolderLogSource : ILogSource, IDisposable
             foreach (var t in _added)
             {
                 if (_tails.ContainsKey(t.File.FullName)) continue;
+                var length = t.File.Length;
                 var info = _describe?.Invoke(t.File) ?? default;
                 // Start at the end: only new lines matter (a file created just now: from its start)
-                _tails[t.File.FullName] = new LogTail { Offset = t.FromStart ? 0 : t.File.Length, Channel = info.Channel, Listener = info.Listener };
+                _tails[t.File.FullName] = new LogTail
+                {
+                    Offset = t.FromStart ? 0 : length, Channel = info.Channel, Listener = info.Listener, DescribedLength = length
+                };
                 opened.Add(new LogOpened(t.File.Name, t.FromStart));
             }
             var lines = new List<LogLines>();
@@ -187,8 +191,10 @@ public sealed class FolderLogSource : ILogSource, IDisposable
                 {
                     // Seen the moment it was created, before EVE wrote the header: read it once it has grown
                     t.File.Refresh();
-                    if (!LogFollower.Grew(t, now)) continue;
+                    if (!t.File.Exists || t.File.Length == tail.DescribedLength) continue;
+                    tail.DescribedLength = t.File.Length;
                     (tail.Channel, tail.Listener) = _describe(t.File);
+                    if (tail.Channel is null) continue;
                 }
                 try
                 {

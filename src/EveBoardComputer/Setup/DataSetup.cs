@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using EveBoardComputer.Sde;
 using Microsoft.Extensions.Logging;
 
@@ -20,6 +22,9 @@ public sealed class DataSetup
     private readonly ILogger<DataSetup> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly DataPathOptions _paths;
+    private readonly StampedCache<StaticsValidation> _staticsValidation;
+
+    private sealed record StaticsValidation(bool Installed);
 
     /// <param name="caches">Data-set caches to reset after an update of their kind (see <see cref="Updated"/>).</param>
     /// <param name="paths">The data folder; null = <see cref="DataPaths.Current"/>.</param>
@@ -30,6 +35,17 @@ public sealed class DataSetup
         _http = http;
         _logger = logger;
         _paths = paths ?? DataPaths.Current;
+        var staticsFiles = WormholeData.Files.Append("system_static.csv")
+            .Select(file => Path.Combine(_paths.Wormholes, file)).ToArray();
+        _staticsValidation = new(() => FileStamp.Of(staticsFiles), () =>
+        {
+            try
+            {
+                ValidateStatics(_paths.Wormholes);
+                return new(true);
+            }
+            catch (InvalidDataException) { return new(false); }
+        });
         foreach (var cache in caches ?? [])
             Updated += kind =>
             {
@@ -62,8 +78,14 @@ public sealed class DataSetup
 
     public bool SdeInstalled => _sde.HasArchive;
     internal int? SdeBuild => _sde.LoadedBuild;
-    public bool StaticsInstalled => File.Exists(Path.Combine(_paths.Wormholes, "system_static.csv"))
-                                    && WormholeData.Files.All(f => File.Exists(Path.Combine(_paths.Wormholes, f)));
+    public bool StaticsInstalled
+    {
+        get
+        {
+            try { return _staticsValidation.Get()?.Installed == true; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
 
     private HttpClient Client() => _http.CreateClient(nameof(DataSetup));
 
@@ -141,13 +163,60 @@ public sealed class DataSetup
 
     private async Task DownloadStaticsCoreAsync(CancellationToken ct)
     {
-        Directory.CreateDirectory(_paths.Wormholes);
-        await DownloadTableAsync(StaticsUrl, Path.Combine(_paths.Wormholes, "system_static.csv"), "wormhole statics", ct);
-        await DownloadTableAsync(StaticsLicenseUrl, Path.Combine(_paths.Wormholes, "PATHFINDER-LICENSE.txt"), "wormhole statics license", ct);
-        foreach (var file in WormholeData.Files)
-            await DownloadTableAsync($"{WormholeSystemsBase}data/static/{file}", Path.Combine(_paths.Wormholes, file), $"wormhole data ({file})", ct);
-        await DownloadTableAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(_paths.Wormholes, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", ct);
+        var stage = Path.Combine(_paths.Root, $"wormholes-{Guid.NewGuid():N}.download");
+        Directory.CreateDirectory(stage);
+        try
+        {
+            await DownloadTableAsync(StaticsUrl, Path.Combine(stage, "system_static.csv"), "wormhole statics", ct);
+            await DownloadTableAsync(StaticsLicenseUrl, Path.Combine(stage, "PATHFINDER-LICENSE.txt"), "wormhole statics license", ct);
+            foreach (var file in WormholeData.Files)
+                await DownloadTableAsync($"{WormholeSystemsBase}data/static/{file}", Path.Combine(stage, file), $"wormhole data ({file})", ct);
+            await DownloadTableAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(stage, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", ct);
+            ValidateStatics(stage);
+            ct.ThrowIfCancellationRequested();
+
+            PublishStatics(stage);
+            _staticsValidation.Reset();
+        }
+        finally { DeleteStaticsStage(stage); }
         RaiseUpdated(StaticDataKind.Wormholes);
+    }
+
+    private void PublishStatics(string stage)
+    {
+        var live = _paths.Wormholes;
+        var previous = stage + ".previous";
+        if (Directory.Exists(live))
+            Directory.Move(live, previous);
+        try { Directory.Move(stage, live); }
+        catch
+        {
+            if (Directory.Exists(previous) && !Directory.Exists(live))
+                Directory.Move(previous, live);
+            throw;
+        }
+        DeleteStaticsStage(previous);
+    }
+
+    private static void DeleteStaticsStage(string folder)
+    {
+        try { Directory.Delete(folder, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static void ValidateStatics(string folder)
+    {
+        try
+        {
+            if (WormholeData.ParseStatics(Path.Combine(folder, "system_static.csv")).Count == 0)
+                throw new InvalidDataException("Wormhole statics table is empty.");
+            WormholeData.Parse(folder);
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException
+                                   or FormatException or ArgumentException)
+        {
+            throw new InvalidDataException("Wormhole tables are invalid. Retry the update.", ex);
+        }
     }
 
     /// <summary>
@@ -159,7 +228,7 @@ public sealed class DataSetup
         var current = DangerBaseline.Read(_paths.DangerBaseline);
         foreach (var back in new[] { 1, 2 })
         {
-            var month = DateTime.UtcNow.AddMonths(-back).ToString("yyyyMM");
+            var month = DateTime.UtcNow.AddMonths(-back).ToString("yyyyMM", CultureInfo.InvariantCulture);
             if (current?.Month == month) return month;
             var url = $"https://web.ccpgamescdn.com/aws/community/EVEOnline_MER_{month}.zip";
             using (var head = new HttpRequestMessage(HttpMethod.Head, url))

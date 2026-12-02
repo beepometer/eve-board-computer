@@ -42,6 +42,7 @@ public class EngineChannelTests : IDisposable
         public Func<JsonObject, ComputerConfig>? Configure { get; init; }
         public Func<RouteRequest?, CancellationToken, long?, Task<object>>? OnRoute { get; set; }
         public Func<BoardResultDraft, string, CancellationToken, Task<Guid>>? OnBoardSave { get; init; }
+        public Func<WatchRuleDraft, string, CancellationToken, Task<WatchRuleView>>? OnWatchPropose { get; init; }
         public PilotNow? Pilot { get; init; }
         public Func<Task<List<string>>>? OnBriefing { get; init; }
 
@@ -67,7 +68,7 @@ public class EngineChannelTests : IDisposable
         public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)
             => OnBoardSave?.Invoke(draft, actor, ct) ?? throw new NotSupportedException();
         public Task<WatchRuleView> WatchProposeAsync(WatchRuleDraft draft, string actor, CancellationToken ct)
-            => throw new NotSupportedException();
+            => OnWatchPropose?.Invoke(draft, actor, ct) ?? throw new NotSupportedException();
 
         public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant")
             => Task.FromResult(SettingsStore.Redacted(Configure?.Invoke(patch) ?? Settings.Apply(patch, SettingsScope.Claude, strict: true)));
@@ -605,6 +606,45 @@ public class EngineChannelTests : IDisposable
                 id: watch.Id.ToString(), ct: stop.Token));
             Assert.Contains(receipts.RootElement.GetProperty("data").EnumerateArray(),
                 r => r.GetProperty("Actor").GetString() == "Assistant" && r.GetProperty("Outcome").GetString() == "Proposed");
+        }
+        finally
+        {
+            stop.Cancel();
+            await server;
+        }
+    }
+
+    [Fact]
+    public async Task LostWatchProposalReplyIsUncertainAfterTheProposalCommits()
+    {
+        const long pilot = 42;
+        var now = new DateTime(2026, 11, 30, 16, 0, 0, DateTimeKind.Utc);
+        using var replay = new ReplayEngine(now, new());
+        replay.Pilot.SetWho(new(pilot, "Hauler", "", [], now));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(ReplayEngine.Okkamon, WatchOnly: true));
+        var trip = route.Watch.Current!.TripId;
+        var view = replay.Get<IBoardComputerView>();
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var engine = new FakeEngine
+        {
+            OnWatchPropose = async (draft, actor, ct) =>
+            {
+                var proposed = await view.WatchProposeAsync(draft, actor, ct);
+                stop.Cancel();
+                return proposed;
+            }
+        };
+        var pipe = NewPipe();
+        var server = EngineChannel.ServeAsync(pipe, engine, null, null, stop.Token);
+        var client = new RemoteBoardComputer(pipe, startEngine: null);
+        try
+        {
+            await Assert.ThrowsAsync<EngineOutcomeUncertainException>(() =>
+                client.WatchProposeAsync(new(pilot, trip, "fresh_camp", 2, "both", null), "Assistant", default));
+            Assert.Equal("proposed", Assert.Single(replay.Get<AssistantWatches>().Views(pilot)).State);
         }
         finally
         {

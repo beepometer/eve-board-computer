@@ -20,7 +20,8 @@ public sealed partial class TrustFeature
         {
             var followed = _pilot.Now;
             var ids = esi.Attackers.Select(a => a.CharacterId).OfType<long>().ToHashSet();
-            var jumps = _pilot.JumpsTo(esi.SolarSystemId);
+            var jumps = _pilot.JumpsTo(followed, esi.SolarSystemId);
+            var npc = ZkillAttacker.NpcOnly(esi.Attackers, kill.Zkb);
             var gate = followed.Sde is { } sde ? GateReport.GateId(sde, kill) : null;
             var (ship, pod) = Hull(followed, esi.Victim?.ShipTypeId);
             var attackers = AttackersText(followed, esi.Attackers.Count, esi.Attackers.Select(a => a.ShipTypeId));
@@ -34,10 +35,11 @@ public sealed partial class TrustFeature
             void Record(long? character, int? distance)
             {
                 if (!_seenKills.Add((kill.KillmailId, character))) return;
-                AddKill(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, kill.Zkb?.Npc == true,
+                AddKill(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, npc,
                     character is not null && character == esi.Victim?.CharacterId, character is { } id && ids.Contains(id), pod,
                     ship, ids, distance, kill.KillmailId, attackers, character, esi.Victim?.CharacterId,
-                    AbyssNpcs: ids.Count == 0 ? AbyssAttackers(followed.Sde, esi.SolarSystemId, esi.Attackers.Select(a => a.ShipTypeId)) : null));
+                    AbyssNpcs: ids.Count == 0 ? AbyssAttackers(followed.Sde, esi.SolarSystemId, esi.Attackers.Select(a => a.ShipTypeId)) : null,
+                    DistancePilotId: distance is not null ? followed.Who?.CharacterId : null));
             }
         }
     }
@@ -140,6 +142,7 @@ public sealed partial class TrustFeature
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop);
             cts.CancelAfter(TimeSpan.FromSeconds(20));
             batch = await _killmails.RecentAsync(who, known, 10, cts.Token);
+            stop.ThrowIfCancellationRequested();
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
         {
@@ -164,12 +167,14 @@ public sealed partial class TrustFeature
                 var attackers = k.Attackers ?? [];
                 var ids = attackers.Select(a => a.CharacterId).OfType<long>().ToHashSet();
                 var (ship, pod) = Hull(fix, k.Victim?.ShipTypeId);
+                var followed = _pilot.Now;
+                var jumps = who.CharacterId == followed.Who?.CharacterId ? _pilot.JumpsTo(followed, k.SolarSystemId) : null;
                 var kill = new Evidence.Kill(k.KillmailTime.ToUniversalTime(), k.SolarSystemId, null, ids.Count == 0,
-                    k.Victim?.CharacterId == who.CharacterId, ids.Contains(who.CharacterId), pod, ship, ids,
-                    fix.Who?.CharacterId == _pilot.Now.Who?.CharacterId ? _pilot.JumpsTo(k.SolarSystemId) : null, k.KillmailId,
+                    k.Victim?.CharacterId == who.CharacterId, ids.Contains(who.CharacterId), pod, ship, ids, jumps, k.KillmailId,
                     k.Attackers is null ? null : AttackersText(fix, attackers.Count, attackers.Select(a => a.ShipTypeId)),
                     who.CharacterId, k.Victim?.CharacterId,
-                    AbyssNpcs: ids.Count == 0 ? AbyssAttackers(fix.Sde, k.SolarSystemId, attackers.Select(a => a.ShipTypeId)) : null);
+                    AbyssNpcs: ids.Count == 0 ? AbyssAttackers(fix.Sde, k.SolarSystemId, attackers.Select(a => a.ShipTypeId)) : null,
+                    DistancePilotId: jumps is not null ? who.CharacterId : null);
                 if (_seenKills.Add((k.KillmailId, who.CharacterId))) AddKill(kill);
                 else if (kill.AbyssNpcs is { Count: > 0 }) OnEvidence(kill);
             }

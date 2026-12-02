@@ -329,7 +329,7 @@
   "assistant-haul-standalone": {
     "Id": "32000000-0000-0000-0000-000000000003", "Actor": "Codex", "SavedAt": "@-1080",
     "Draft": {
-      "Kind": "haul_plan", "PilotId": 2, "ObjectRef": "demo-quote",
+      "Kind": "haul_plan", "PilotId": 1, "ObjectRef": "demo-quote",
       "Conclusion": "Review the Ahbazon crossing before hauling to Jita.",
       "EvidenceRefs": ["market-quote", "route"], "EvidenceAt": "@-1320", "DedupeKey": "demo-haul-only",
       "HaulRoute": { "From": "amarr", "To": "jita", "TypeId": 97545, "Units": 294 },
@@ -339,7 +339,7 @@
   "assistant-haul": {
     "Id": "32000000-0000-0000-0000-000000000002", "Actor": "Codex", "SavedAt": "@-90",
     "Draft": {
-      "Kind": "haul_plan", "PilotId": 2, "ObjectRef": "demo-quote",
+      "Kind": "haul_plan", "PilotId": 1, "ObjectRef": "demo-quote",
       "Conclusion": "Buy the quoted load in Jita. Review the Ahbazon crossing before undocking.",
       "EvidenceRefs": ["market-quote", "route"], "EvidenceAt": "@-120", "DedupeKey": "demo-haul",
       "HaulRoute": { "From": "jita", "To": "amarr", "TypeId": 1, "Units": 2860 },

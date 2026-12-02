@@ -38,6 +38,8 @@ let snapshot = null;
 let received = 0;
 let connected = false;
 let events;
+let eventRetry;
+let eventRetryDelay = 1000;
 let pairing = false;
 let stopping;
 let stopError;
@@ -93,10 +95,20 @@ function disconnect() {
 
 function connectEvents() {
   const stream = events = new EventSource("/api/events");
+  stream.onopen = () => { eventRetryDelay = 1000; };
   stream.addEventListener("status", event => accept(JSON.parse(event.data)));
   stream.onerror = async () => {
     if (events !== stream) return;
     disconnect();
+    if (stream.readyState === EventSource.CLOSED && eventRetry == null) {
+      eventRetry = setTimeout(() => {
+        eventRetry = undefined;
+        if (events !== stream) return;
+        events = null;
+        connectEvents();
+      }, eventRetryDelay);
+      eventRetryDelay = Math.min(eventRetryDelay * 2, 8000);
+    }
     try {
       const next = await api("/api/status");
       if (events === stream && stream.readyState !== EventSource.OPEN) accept(next);
@@ -415,6 +427,9 @@ async function stopRoute(pilotId, routeId) {
 }
 
 function showPair() {
+  if (eventRetry != null) clearTimeout(eventRetry);
+  eventRetry = undefined;
+  eventRetryDelay = 1000;
   events?.close();
   events = null;
   pairing = true;

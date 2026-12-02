@@ -110,17 +110,15 @@ internal sealed partial class MainWindow
                 if (_computer.IsDemo) return;
                 if (MessageBox.Show(this, $"Remove {pilot.Name} from this PC?", "Remove character",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                if (!Set(c =>
-                {
-                    if (string.Equals(c.Character, pilot.Name, StringComparison.OrdinalIgnoreCase)) c.Character = null;
-                    c.TradingAlts.Remove(pilot.CharacterId);
-                })) return;
-                await Task.Run(() => _sso.Logout(pilot.CharacterId));
-                await _roster.RefreshAsync(force: true);
-                if (IsDisposed) return;
+                await RemoveCharacterAsync(pilot);
+            })));
+        }
+        foreach (var pilot in _roster.PendingSettingsCleanup.Values.Where(pilot => characters.All(c => c.CharacterId != pilot.CharacterId)))
+        {
+            card.Controls.Add(Row(Field(pilot.Name, 170), Action("Retry cleanup", () =>
+            {
+                if (!CleanupRemovedCharacter(pilot)) return;
                 _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
-                _routeResult = null;
-                _routeOrigin = null;
                 ShowSetting("Characters");
             })));
         }
@@ -129,6 +127,30 @@ internal sealed partial class MainWindow
             card.Controls.Add(Toggle("Record Abyss HUD (alpha)", _computer.Config.AbyssHudSampling,
                 enabled => Set(c => c.AbyssHudSampling = enabled)));
         return card;
+    }
+
+    internal async Task RemoveCharacterAsync(StoredCharacter pilot)
+    {
+        await Task.Run(() => _sso.Logout(pilot.CharacterId));
+        if (!CleanupRemovedCharacter(pilot))
+            _roster.PendingSettingsCleanup[pilot.CharacterId] = pilot;
+        await _roster.RefreshAsync(force: true);
+        if (IsDisposed) return;
+        _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
+        _routeResult = null;
+        _routeOrigin = null;
+        if (_page == "Settings" && _setting == "Characters") ShowSetting("Characters");
+    }
+
+    private bool CleanupRemovedCharacter(StoredCharacter pilot)
+    {
+        if (!Set(c =>
+        {
+            if (string.Equals(c.Character, pilot.Name, StringComparison.OrdinalIgnoreCase)) c.Character = null;
+            c.TradingAlts.Remove(pilot.CharacterId);
+        })) return false;
+        _roster.PendingSettingsCleanup.Remove(pilot.CharacterId);
+        return true;
     }
 
     internal void PairPhone()

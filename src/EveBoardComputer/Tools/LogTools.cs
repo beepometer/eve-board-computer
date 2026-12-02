@@ -1,7 +1,10 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Services;
+using Microsoft.Extensions.Caching.Memory;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
@@ -73,25 +76,52 @@ public static class LogTools
                 throw new ArgumentException("last must be between 1 and 500.", nameof(last));
             EnsureFolder(logs);
 
-            var page = new ReferencePage(new { tool = "eve_logs_gamelog", view, file, hours, character, categories, contains, last },
-                limit, cursor, ct);
+            var scope = new { tool = "eve_logs_gamelog", view, file, hours, character, categories, contains, last };
             var sourceLimit = string.IsNullOrWhiteSpace(file) ? (int?)EveLogService.GameFileScanLimit : null;
-            var lines = logs.GameLines(file, hours, character);
             if (view == GamelogView.Summary)
             {
-                var sessions = lines.GroupBy(line => (line.File, line.Listener)).Select(SummarizeSession).ToArray();
+                var page = new ReferencePage(scope, limit, cursor, ct);
+                var sessions = logs.GameLines(file, hours, character)
+                    .GroupBy(line => (line.File, line.Listener)).Select(SummarizeSession).ToArray();
                 return Task.FromResult<object?>(page.Rows(sessions, new { source_file_limit = sourceLimit },
                     defaultLimit: 5, untrusted: true, field: "sessions"));
             }
 
             var wanted = categories?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var matches = lines
-                .Where(l => wanted is null || wanted.Count == 0 || wanted.Contains(l.Line.Category ?? "other"))
-                .Where(l => contains is null || l.Line.Text.Contains(contains, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(l => l.Line.Time)
-                .ToList();
-            var selected = matches.AsEnumerable().Reverse().Take(last ?? matches.Count);
+            const int snapshotLimit = 32;
+            var snapshots = GameSnapshots.GetValue(logs, _ => new MemoryCache(new MemoryCacheOptions { SizeLimit = snapshotLimit }));
+            var separator = cursor?.IndexOf('.') ?? -1;
+            if (cursor is not null && separator != 32) throw ToolOutput.InvalidCursor();
+            var snapshotId = cursor is null ? Guid.NewGuid().ToString("N") : cursor[..separator];
+            var linePage = new ReferencePage(scope, limit, cursor, ct, cursorPrefix: snapshotId);
+            var matches = new List<EveLogService.SourcedLine>();
+            GameLogSnapshot? initialSnapshot = null;
+            if (cursor is null)
+            {
+                var files = logs.GameSources(file, hours, character, out var cutoff);
+                var bounds = new List<GameLogBound>();
+                // Pin the number of matches per file in read order, including timestamp ties.
+                foreach (var source in files)
+                {
+                    var before = matches.Count;
+                    matches.AddRange(ReadMatches(source, cutoff));
+                    if (matches.Count > before) bounds.Add(new(source, matches.Count - before));
+                }
+                initialSnapshot = new(cutoff, bounds);
+            }
+            else
+            {
+                if (!snapshots.TryGetValue<GameLogSnapshot>(snapshotId, out var snapshot) || snapshot is null)
+                    throw ToolOutput.InvalidCursor();
+                foreach (var bound in snapshot.Bounds)
+                {
+                    var before = matches.Count;
+                    matches.AddRange(ReadMatches(bound.File, snapshot.Cutoff).Take(bound.Count));
+                    if (matches.Count - before != bound.Count) throw ToolOutput.InvalidCursor();
+                }
+            }
+            var selected = matches.OrderBy(l => l.Line.Time).Reverse().Take(last ?? matches.Count);
             var rows = selected.Select(l => new
             {
                 time = l.Line.Time,
@@ -100,9 +130,34 @@ public static class LogTools
                 file = l.File,
                 listener = l.Listener
             }).ToArray();
-            return Task.FromResult<object?>(page.Rows(rows, new { matching_lines = matches.Count, source_file_limit = sourceLimit },
-                untrusted: true, field: "lines", project: slice => slice.Reverse().ToArray()));
+            var result = linePage.Rows(rows, new { matching_lines = matches.Count, source_file_limit = sourceLimit },
+                untrusted: true, field: "lines", project: slice => slice.Reverse().ToArray());
+            if (initialSnapshot is not null)
+            {
+                using var json = JsonDocument.Parse(result.Json);
+                if (json.RootElement.TryGetProperty("next_cursor", out _))
+                {
+                    lock (snapshots)
+                    {
+                        if (snapshots.Count >= snapshotLimit) snapshots.Compact(0.25);
+                        snapshots.Set(snapshotId, initialSnapshot, new MemoryCacheEntryOptions
+                        {
+                            Size = 1, SlidingExpiration = TimeSpan.FromMinutes(5)
+                        });
+                    }
+                }
+            }
+            return Task.FromResult<object?>(result);
+
+            IEnumerable<EveLogService.SourcedLine> ReadMatches(LogFileInfo source, DateTime? cutoff)
+                => logs.GameLines(source, cutoff)
+                    .Where(l => wanted is null || wanted.Count == 0 || wanted.Contains(l.Line.Category ?? "other"))
+                    .Where(l => contains is null || l.Line.Text.Contains(contains, StringComparison.OrdinalIgnoreCase));
         }, cancellationToken: ct);
+
+    private static readonly ConditionalWeakTable<EveLogService, MemoryCache> GameSnapshots = new();
+    private sealed record GameLogBound(LogFileInfo File, int Count);
+    private sealed record GameLogSnapshot(DateTime? Cutoff, List<GameLogBound> Bounds);
 
     private static object SummarizeSession(IGrouping<(string File, string? Listener), EveLogService.SourcedLine> lines)
     {

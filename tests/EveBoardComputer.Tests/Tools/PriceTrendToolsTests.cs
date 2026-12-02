@@ -36,7 +36,9 @@ public sealed class PriceTrendToolsTests
         Assert.Equal(4, items[0].EnumerateObject().Count());
         Assert.DoesNotContain("ERROR", response);
         Assert.Equal("2026-11-28", items[1].GetProperty("data_date").GetString());
-        Assert.Equal(4, items[1].GetProperty("vwap_quarter").GetDouble());
+        Assert.False(items[1].TryGetProperty("vwap_quarter", out _));
+        Assert.Equal(4, items[1].GetProperty("average").GetProperty("quarter").GetDouble());
+        Assert.Equal("avg_price_quarter", items[1].GetProperty("comparison_baseline").GetString());
         Assert.Equal(25, items[1].GetProperty("buy_now").GetProperty("vs_quarter_pct").GetDouble());
     }
 
@@ -86,6 +88,8 @@ public sealed class PriceTrendToolsTests
 
         using var result = JsonDocument.Parse(await PriceTrendTools.PriceTrend(sde.Service, new Factory(http), "Tritanium"));
         var item = result.RootElement.GetProperty("items")[0];
+        Assert.Equal(100, item.GetProperty("vwap_quarter").GetDouble());
+        Assert.Equal("vwap_quarter", item.GetProperty("comparison_baseline").GetString());
         if (live)
         {
             Assert.Equal(50, item.GetProperty("buy_now").GetProperty("vs_quarter_pct").GetDouble());

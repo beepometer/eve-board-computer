@@ -81,6 +81,7 @@ public sealed partial class NpcCatalog
     public const int Version = 3;
     public int CatalogVersion { get; set; }
     public DateTime Built { get; set; }
+    public string? Source { get; set; }
     public Dictionary<string, NpcInfo> ByName { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public NpcInfo? Find(string name) => ByName.GetValueOrDefault(name.Trim());
@@ -165,13 +166,15 @@ public sealed partial class NpcCatalog
 
     public static NpcCatalog Load(string cachePath, string zipPath)
     {
+        using var archive = SdeService.OpenArchive(zipPath);
+        var source = FileStamp.OfOpenFile(archive);
         try
         {
-            if (File.Exists(cachePath) && File.GetLastWriteTimeUtc(cachePath) >= File.GetLastWriteTimeUtc(zipPath))
+            if (File.Exists(cachePath))
             {
                 using var gz = new GZipStream(File.OpenRead(cachePath), CompressionMode.Decompress);
                 var c = JsonSerializer.Deserialize<NpcCatalog>(gz);
-                if (c?.CatalogVersion == Version)
+                if (c is { CatalogVersion: Version } && c.Source == source)
                 {
                     c.ByName = new Dictionary<string, NpcInfo>(c.ByName, StringComparer.OrdinalIgnoreCase);
                     return c;
@@ -179,7 +182,7 @@ public sealed partial class NpcCatalog
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException) { }
-        var built = Build(zipPath);
+        var built = Build(archive, source);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
@@ -192,7 +195,13 @@ public sealed partial class NpcCatalog
 
     public static NpcCatalog Build(string zipPath)
     {
-        using var zip = ZipFile.OpenRead(zipPath);
+        using var archive = SdeService.OpenArchive(zipPath);
+        return Build(archive, FileStamp.OfOpenFile(archive));
+    }
+
+    private static NpcCatalog Build(FileStream archive, string source)
+    {
+        using var zip = new ZipArchive(archive, ZipArchiveMode.Read, leaveOpen: true);
         IEnumerable<JsonElement> Rows(string name)
         {
             using var reader = new StreamReader(zip.GetEntry(name)!.Open());
@@ -240,7 +249,7 @@ public sealed partial class NpcCatalog
                 attrs[id] = a; // possibly a missile an NPC launches
         }
 
-        var catalog = new NpcCatalog { CatalogVersion = Version, Built = DateTime.UtcNow };
+        var catalog = new NpcCatalog { CatalogVersion = Version, Built = DateTime.UtcNow, Source = source };
         foreach (var (id, (name, group)) in npcs)
         {
             if (!attrs.TryGetValue(id, out var a)) continue;

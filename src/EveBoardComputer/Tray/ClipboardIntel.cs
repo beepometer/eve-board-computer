@@ -20,14 +20,20 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
     private const int WmClipboardUpdate = 0x031D;
     private readonly IServiceProvider _services;
     private readonly BoardComputer _computer;
+    private readonly Func<uint> _currentSequence;
+    private readonly Func<string> _readClipboard;
     private (uint Sequence, ScanMemory.Scope? Scope, DateTime At)? _identifiedCopy;
     private (uint Sequence, ScanMemory.Scope Scope)? _analyzed;
     private readonly CancellationTokenSource _stop = new();
 
-    public ClipboardIntel(IServiceProvider services)
+    public ClipboardIntel(IServiceProvider services) : this(services, GetClipboardSequenceNumber, Clipboard.GetText) { }
+
+    internal ClipboardIntel(IServiceProvider services, Func<uint> currentSequence, Func<string> readClipboard)
     {
         _services = services;
         _computer = services.GetRequiredService<BoardComputer>();
+        _currentSequence = currentSequence;
+        _readClipboard = readClipboard;
         CreateHandle(new CreateParams { Parent = new IntPtr(-3) }); // message-only window
         AddClipboardFormatListener(Handle);
     }
@@ -41,41 +47,52 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
 
     private void OnClipboard()
     {
-        var sequence = GetClipboardSequenceNumber();
+        var sequence = _currentSequence();
         var window = GetForegroundWindow();
-        var fix = _computer.FollowedPilot;
         var ownerWindow = GetClipboardOwner();
         var owner = WindowProcessId(ownerWindow);
         if (sequence == 0 || owner == 0 || !IsEveProcess(owner)) return;
         var foregroundOwnsCopy = WindowProcessId(window) == owner;
         var title = WindowTitle(foregroundOwnsCopy ? window : ownerWindow);
-        if (!title.StartsWith("EVE - ", StringComparison.OrdinalIgnoreCase)) return;
-        var scope = IsPilotWindow(title, fix.Who?.Name) && fix.Online ? ScanMemory.Scope.For(fix) : null;
-        // Record known provenance in manual mode without reading the clipboard contents.
-        _identifiedCopy = (sequence, scope, _computer.UtcNow);
-        if (_computer.Config.ClipboardIntel && foregroundOwnsCopy && scope is not null)
-            AnalyzeClipboard();
+        OnClipboard(sequence, title, foregroundOwnsCopy);
     }
 
-    internal string? AnalyzeClipboard()
+    internal void OnClipboard(uint sequence, string title, bool foregroundOwnsCopy)
+    {
+        if (!title.StartsWith("EVE - ", StringComparison.OrdinalIgnoreCase)) return;
+        var fix = _computer.FollowedPilot;
+        var scope = IsPilotWindow(title, fix.Who?.Name) && fix.Online ? ScanMemory.Scope.For(fix) : null;
+        // Record known provenance in manual mode without reading the clipboard contents.
+        var copiedAt = _computer.UtcNow;
+        _identifiedCopy = (sequence, scope, copiedAt);
+        if (_computer.Config.ClipboardIntel && foregroundOwnsCopy && scope is { } validatedScope)
+            AnalyzeClipboard((sequence, validatedScope, copiedAt));
+    }
+
+    internal string? AnalyzeClipboard() => AnalyzeClipboard(null);
+
+    private string? AnalyzeClipboard((uint Sequence, ScanMemory.Scope Scope, DateTime At)? automaticCopy)
     {
         var fix = _computer.FollowedPilot;
         if (!_computer.Summary.Active || !fix.Online || fix.SystemName is not { } system || ScanMemory.Scope.For(fix) is not { } scope)
             return "Pilot or system unavailable";
 
-        var sequence = GetClipboardSequenceNumber();
+        var sequence = automaticCopy?.Sequence ?? _currentSequence();
         var copiedAt = _computer.UtcNow;
-        if (_identifiedCopy is { } copy && copy.Sequence == sequence)
+        if (automaticCopy is { } validated)
+        {
+            if (validated.Scope != scope) return "Copy from the followed pilot in this system";
+            copiedAt = validated.At;
+        }
+        else if (_identifiedCopy is { } copy && copy.Sequence == sequence)
         {
             if (copy.Scope != scope) return "Copy from the followed pilot in this system";
             copiedAt = copy.At;
         }
         if (sequence != 0 && _analyzed == (sequence, scope)) return null;
 
-        string text;
-        try { text = Clipboard.GetText(); }
-        catch (ExternalException) { return "Clipboard busy"; }
-        if (sequence != GetClipboardSequenceNumber()) return "Clipboard changed";
+        var (text, error) = ReadClipboard(sequence, _currentSequence, _readClipboard);
+        if (text is null) return error;
         var kind = text.Length is > 0 and <= 200_000 ? Classify(text) : Kind.None;
         if (kind == Kind.None) return "Copy Local, d-scan or probe results";
 
@@ -102,6 +119,17 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
             });
         }
         return null;
+    }
+
+    internal static (string? Text, string? Error) ReadClipboard(uint sequence, Func<uint> currentSequence, Func<string> read)
+    {
+        if (sequence != currentSequence()) return (null, "Clipboard changed");
+        try
+        {
+            var text = read();
+            return sequence == currentSequence() ? (text, null) : (null, "Clipboard changed");
+        }
+        catch (ExternalException) { return (null, "Clipboard busy"); }
     }
 
     private (ScanMemory.ScanResult Result, List<string> Arrivals) Observe(
@@ -169,7 +197,8 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                 var flagged = assessment.Ranked.Where(p => p.Dangerous || p.RedListed).Take(2)
                     .Select(p => $"{p.Name} · {(p.RedListed ? "Red list" : p.Threat)}{(p.RecentShips?.FirstOrDefault() is { } ship ? $" · {ship}" : "")}").ToList();
                 var findings = flagged.Concat(result.Findings).ToList();
-                if (assessment.Pilots < arrivals.Count || assessment.ZkillChecked < assessment.Ranked.Count(p => !p.Friendly && p.Standing <= 0))
+                if (assessment.Pilots < arrivals.Count || assessment.Ranked.Any(p => p.Standing is null)
+                    || assessment.ZkillChecked < assessment.Ranked.Count(p => !p.Friendly && p.Standing is null or <= 0))
                     findings.Add("Partial intel");
                 result = result with { Warning = flagged.Count > 0, Findings = findings };
             }

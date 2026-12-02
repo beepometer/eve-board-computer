@@ -1,4 +1,5 @@
 using EveBoardComputer.Esi;
+using EveBoardComputer.Auth;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -64,6 +65,35 @@ public sealed class EsiGuardTests
         {
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetiredGrantCannotSendQueuedWriteOrRetry(bool retry)
+    {
+        var time = new FakeTimeProvider();
+        var (client, handler) = TestEsiClientFactory.Create(time);
+        using var retirement = new CancellationTokenSource();
+        var retiring = new EsiAuth(1, "token") { Retired = retirement.Token };
+        const string path = "/characters/1/fittings/";
+        var delay = TimeSpan.FromSeconds(5);
+        handler.Queue429(retry ? delay : TimeSpan.FromSeconds(70)).QueueJsonResponse(new { ok = true });
+        if (!retry)
+        {
+            await Assert.ThrowsAsync<EsiApiException>(() => client.WriteAsync(HttpMethod.Post, path, null, retiring));
+            Assert.Single(handler.Requests);
+            time.Advance(TimeSpan.FromSeconds(65));
+        }
+        var write = client.WriteAsync(HttpMethod.Post, path, null, retiring);
+        Assert.False(write.IsCompleted);
+        Assert.Single(handler.Requests);
+
+        retirement.Cancel();
+        time.Advance(delay);
+
+        await Assert.ThrowsAsync<SsoException>(() => write.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Single(handler.Requests);
     }
 
     [Fact]

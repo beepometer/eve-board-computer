@@ -42,7 +42,7 @@ internal static class AbyssHudCalibration
                         Pixel(args[i + 1], out var count) && count is >= 1 and <= 18 &&
                         long.TryParse(args[i + 2], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks):
                         fitKey = new AbyssHistory(new ComputerOptions { DataPath = folder }).Runs(pilot)
-                            .FirstOrDefault(run => run.Start.Ticks == ticks)?.Fit?.Key;
+                            .FirstOrDefault(run => run.Start.Ticks == ticks)?.Fit?.CapacitorKey;
                         if (fitKey is null) throw new ArgumentException("The capacitor run needs a recorded fit for this pilot.");
                         spokes = count;
                         i += 2;

@@ -46,7 +46,7 @@ public sealed class RecordedFightTests
         foreach (var due in new[] { At(19, 36, 13), At(19, 40, 4), At(20, 34, 29) })
             replay.At(due, () => replay.GameLog.StepAsync(clientRunning: true, default));
         // Let the quiet timeout run before the later jump.
-        replay.At(At(19, 40, 58), () => { });
+        replay.At(At(19, 41, 8), () => { });
         await replay.RunAsync(At(20, 36, 0));
 
         Assert.DoesNotContain(replay.Alerts.All, a => a.Kind == "combat");
@@ -98,7 +98,7 @@ public sealed class RecordedFightTests
             Assert.Empty(replay.GameLog.Fight.TacklesOn(At(17, 32, 34)));
         }
 
-        replay.Time.SetUtcNow(at.AddSeconds(45));
+        replay.Time.SetUtcNow(at.AddSeconds(55));
         await replay.GameLog.StepAsync(true, default);
         await replay.Trust.StepAsync(default);
         var debrief = Assert.Single(replay.Trust.Debriefs.All());

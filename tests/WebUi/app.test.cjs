@@ -34,6 +34,9 @@ function board(...responses) {
   const elements = new Map();
   const requests = [];
   const posts = [];
+  const timers = new Map();
+  let timerId = 0;
+  let connections = 0;
   let stream;
   let tick;
   let elapsed = 0;
@@ -43,9 +46,11 @@ function board(...responses) {
     return elements.get(selector);
   };
   class EventSource {
-    constructor() { stream = this; }
+    static OPEN = 1;
+    static CLOSED = 2;
+    constructor() { stream = this; connections++; }
     addEventListener(kind, listener) { this[kind] = listener; }
-    close() {}
+    close() { this.readyState = EventSource.CLOSED; }
   }
 
   runInNewContext(app, {
@@ -57,6 +62,11 @@ function board(...responses) {
     performance: { now: () => elapsed }, window: new Element("window"),
     history: { replaceState() { location.hash = ""; } },
     setInterval: callback => { tick = callback; },
+    setTimeout: (callback, delay) => {
+      timers.set(++timerId, { callback, due: elapsed + delay });
+      return timerId;
+    },
+    clearTimeout: id => timers.delete(id),
     fetch: async (path, options) => {
       requests.push(path);
       if (options.method === "POST") posts.push(JSON.parse(options.body));
@@ -75,8 +85,18 @@ function board(...responses) {
 
   return {
     element, requests, posts, find,
+    connections: () => connections,
+    streamRejected: () => { stream.close(); return stream.onerror(); },
     status: snapshot => stream.status({ data: JSON.stringify(snapshot) }),
-    advance: ms => { elapsed += ms; tick(); },
+    advance: ms => {
+      elapsed += ms;
+      for (const [id, { callback, due }] of timers) {
+        if (due > elapsed) continue;
+        timers.delete(id);
+        callback();
+      }
+      tick();
+    },
     click: (label, selector = "#event") => {
       const button = find(selector, node => node.tag === "button" && node.textContent === label);
       assert.ok(button, label);
@@ -101,19 +121,37 @@ test("a linked event survives offline startup and can retry a failed fetch on re
   assert.match(ui.element("#event").textContent, /Demo event/);
 });
 
-test("combat remains visible above event detail and after Close, with a labeled hull estimate", async () => {
+test("combat and the separate hull cue remain visible above event detail and after Close", async () => {
   const ui = board(flight, event);
   await settled();
   assert.equal(ui.element("#flight").hidden, true);
-  ui.status({ ...flight, Cue: { Tone: "scram", Title: "Scrambled", HullSeconds: 8 } });
+  ui.status({ ...flight, Cue: { Tone: "scram", Title: "Scrambled" },
+    OtherCues: [{ Tone: "hull", Title: "Hull 8 s" }] });
   assert.equal(ui.element("#flight").hidden, false);
   assert.equal(ui.element("#event").hidden, false);
-  assert.match(ui.element("#flight").textContent, /ScrambledHULL~8s/);
-  const countdown = ui.element("#flight").children[0].children[0].children.at(-1);
-  assert.equal(countdown.attributes["aria-label"], "About 8 seconds to hull");
+  assert.match(ui.element("#flight").textContent, /Scrambled.*Hull 8 s/);
   ui.click("Close");
   assert.equal(ui.element("#board").hidden, false);
   assert.equal(ui.element("#event").hidden, true);
+  assert.equal(ui.element("#flight").hidden, false);
+  assert.match(ui.element("#flight").textContent, /Scrambled.*Hull 8 s/);
+});
+
+test("a closed live stream reconnects after backoff and accepts fresh updates", async () => {
+  const ui = board(flight, event, flight, flight);
+  await settled();
+  ui.click("Close");
+  await ui.streamRejected();
+  ui.advance(999);
+  assert.equal(ui.connections(), 1);
+  ui.advance(1);
+  assert.equal(ui.connections(), 2);
+  await ui.streamRejected();
+  ui.advance(1999);
+  assert.equal(ui.connections(), 2);
+  ui.advance(1);
+  assert.equal(ui.connections(), 3);
+  ui.status({ ...flight, Cue: { Tone: "scram", Title: "Scrambled" } });
   assert.match(ui.element("#flight").textContent, /Scrambled/);
 });
 

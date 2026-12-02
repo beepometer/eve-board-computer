@@ -391,7 +391,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             var before = await File.ReadAllTextAsync(file.FullName);
             var blocked = Directory.CreateDirectory(file.FullName + ".tmp");
 
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => test.Stop(routeId));
+            var error = await Assert.ThrowsAsync<RouteFeature.StopSaveException>(() => test.Stop(routeId));
             Assert.Contains("Stop not saved", error.Message);
             Assert.Equal(before, await File.ReadAllTextAsync(file.FullName));
             Assert.True(test.Route.View(test.Engine.Pilot.Now)!.AutoRerouteStopped);
@@ -999,8 +999,10 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.DoesNotContain("Re-engage", stop.Text);
     }
 
-    [Fact]
-    public async Task CampBrakeReplaysTheQueueOnceAndReplacesTheReminderUntilClear()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CampBrakeReplaysTheQueueOnceAndWaitsForLiveFeedsToClear(bool outage)
     {
         using var test = new Flight();
         var board = test.Engine.Get<BoardComputer>();
@@ -1047,7 +1049,19 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Empty(test.Stops());
         Assert.Equal(brake.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
 
-        test.Engine.Time.Advance(TimeSpan.FromMinutes(5));
+        if (outage)
+        {
+            await test.PauseFeed(TimeSpan.FromMinutes(5));
+            Assert.True(test.Engine.Killfeed.FeedsDown());
+            test.Route.Step();
+            await test.Check();
+            Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+            test.Engine.Feed.BackingOff = false;
+            test.Engine.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+        else test.Engine.Time.Advance(TimeSpan.FromMinutes(5));
+        await test.Engine.Killfeed.StepAsync(default);
+        Assert.False(test.Engine.Killfeed.FeedsDown());
         test.RefreshPosition();
         test.Route.Step();
         await test.Check();
@@ -1544,9 +1558,10 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(false, Start)]
-    [InlineData(true, Bypass)]
-    public async Task RestartRestoresTheWaypointOrderPathAndStopState(bool stopped, long position)
+    [InlineData(false, Start, false)]
+    [InlineData(true, Bypass, false)]
+    [InlineData(true, Bypass, true)]
+    public async Task RestartRestoresTheWaypointOrderPathAndStopState(bool stopped, long position, bool clearBeforeStep)
     {
         var folder = Directory.CreateTempSubdirectory("evebc-route-");
         try
@@ -1595,6 +1610,9 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 Assert.Equal("13 / 12 gate", after.View()?.Warning?.Place);
             else
                 Assert.Null(after.View()?.Change);
+            if (clearBeforeStep) after.Route.Apply(new RouteRequest(0, Clear: true));
+            after.Route.Step();
+            Assert.Equal(stopped && !clearBeforeStep, after.Engine.Alerts.All.Any(alert => alert.RuleId == RouteFeature.RerouteWarning));
             await after.Cover();
             await after.CampAt(Bypass, BypassGate);
             await after.Check();
@@ -1772,6 +1790,106 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         test.Engine.Time.Advance(TimeSpan.FromSeconds(20));
         test.Route.Step();
         Assert.Equal(2, test.Stops().Length);
+    }
+
+    [Theory]
+    [InlineData("stop", false)]
+    [InlineData("stop", true)]
+    [InlineData("reminder", false)]
+    [InlineData("reminder", true)]
+    [InlineData("camp brake", false)]
+    [InlineData("camp brake", true)]
+    public async Task RoutePublicationAllowsConcurrentPlaybackValidationAndIntakeOrMute(string publication, bool mute)
+    {
+        using var test = new Flight(realSpeech: true);
+        var board = test.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        board.Settings.Update(config => { config.Voice = true; config.AutopilotReminderSeconds = 11; });
+        await test.Set(End, End);
+        if (publication == "reminder")
+        {
+            await test.Log("Autopilot disabled");
+            test.Engine.Time.Advance(TimeSpan.FromSeconds(11));
+        }
+        if (publication == "camp brake")
+        {
+            await test.Log("Autopilot engaged");
+            await test.CampAt(Next, ReverseCommittedGate);
+            test.Accept(1);
+        }
+
+        var timeout = TimeSpan.FromSeconds(5);
+        var speech = test.Engine.Get<SpeechService>();
+        var published = new TaskCompletionSource<Alert>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releasePublisher = new ManualResetEventSlim();
+        board.AlertRaised += alert =>
+        {
+            if (alert.RuleId != (publication == "camp brake" ? RouteFeature.CampBrakeStopped : RouteFeature.AutopilotStopped)) return;
+            published.SetResult(alert);
+            releasePublisher.Wait(timeout * 3);
+        };
+        await speech.RunAudioAsync(async (session, stop) =>
+        {
+            var publish = Task.Run(async () =>
+            {
+                if (publication == "camp brake") await test.Check();
+                else if (publication == "reminder") test.Route.Step();
+                else test.Route.ObserveAutopilot(PilotId, false, false, Now);
+            });
+            try
+            {
+                var alert = await published.Task.WaitAsync(timeout);
+                Assert.True(session.Queue.Reader.TryRead(out var cue));
+                Assert.Equal(alert.Speech ?? alert.Text, cue.Text);
+                await SpeechService.RunWorkersAsync(ct => speech.IntakeLoop(session, ct), _ => CheckPlayback(session, cue), stop);
+            }
+            finally
+            {
+                releasePublisher.Set();
+                await publish.WaitAsync(timeout);
+            }
+        }, CancellationToken.None);
+
+        async Task CheckPlayback(SpeechService.AudioSession session, SpeechArbiter.Item cue)
+        {
+            var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var validated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var releaseValidation = new ManualResetEventSlim();
+            session.Arbiter.Add(cue with { IsCurrent = () =>
+            {
+                checking.TrySetResult();
+                var current = cue.IsCurrent!();
+                validated.TrySetResult(current);
+                releaseValidation.Wait(timeout * 3);
+                return current;
+            } }, -1);
+            var due = cue.At.AddSeconds(1);
+            var take = Task.Run(() => session.Arbiter.Take(due, false));
+            try
+            {
+                await checking.Task.WaitAsync(timeout);
+                var interrupt = Task.Run(async () =>
+                {
+                    if (mute) speech.MuteFor(TimeSpan.FromMinutes(1));
+                    else
+                    {
+                        speech.Say("Test.");
+                        Assert.True(await session.Signal.WaitAsync(timeout)); // Intake has added the line.
+                    }
+                });
+                await Task.WhenAll(validated.Task, interrupt).WaitAsync(timeout);
+                Assert.True(await validated.Task);
+            }
+            finally
+            {
+                releaseValidation.Set();
+                releasePublisher.Set();
+                await take.WaitAsync(timeout);
+            }
+
+            Assert.Equal(mute ? [] : new[] { cue.Text }, (await take).Select(line => line.Text));
+            Assert.Equal(mute ? [] : new[] { "Test." }, session.Arbiter.Take(due, false).Select(line => line.Text));
+        }
     }
 
     [Fact]
@@ -1955,7 +2073,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         internal MockHttpMessageHandler Handler { get; }
         internal RouteFeature Route { get; }
         internal Flight(bool? auto = null, string? folder = null, DateTime? start = null, long position = Start,
-            long pilotId = PilotId, SdeLite? map = null, bool shortest = false, SdeService? sde = null)
+            long pilotId = PilotId, SdeLite? map = null, bool shortest = false, SdeService? sde = null, bool realSpeech = false)
         {
             Handler = new MockHttpMessageHandler();
             var config = new ComputerConfig();
@@ -1968,6 +2086,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 b.Services.AddSingleton(new SsoOptions { ClientId = "test", TokenFile = b.Configuration["EveSso:TokenFile"] });
                 if (folder is not null) b.Services.AddSingleton(new ComputerOptions { DataPath = folder });
                 if (sde is not null) b.Services.AddSingleton(sde);
+                if (realSpeech) b.Services.AddSingleton<ISpeechOutput>(sp => sp.GetRequiredService<SpeechService>());
             });
             var pilot = new StoredCharacter(pilotId, "Test Pilot", "refresh", [.. SsoOptions.DefaultScopes, CharacterDataService.WaypointScope], DateTimeOffset.UtcNow);
             Engine.Get<TokenStore>().Upsert(pilot);

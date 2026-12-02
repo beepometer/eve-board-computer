@@ -31,17 +31,19 @@ public sealed class UniverseToolsTests : IDisposable
     [InlineData(true, true)]
     public async Task ActivityDistinguishesUnknownSystemsFromZeroAndMissingFeeds(bool killsAvailable, bool jumpsAvailable)
     {
+        using var data = new FakeSde(tamaSecurity: 0.0346);
         var (esi, handler) = TestEsiClientFactory.Create();
-        var universe = new UniverseService(esi, _sde.Tables, _sde.Service);
+        var universe = new UniverseService(esi, data.Tables, data.Service);
         var search = new SearchService(esi);
         foreach (var available in new[] { killsAvailable, jumpsAvailable, killsAvailable })
             if (available) handler.QueueJsonResponse(Array.Empty<object>());
             else handler.Queue404();
 
-        using var activity = JsonDocument.Parse(await NavTools.HotSystems(_sde.Service, universe, search, null!,
-            NavTools.ActivityScope.Systems, systemIds: "30000142,1"));
+        using var activity = JsonDocument.Parse(await NavTools.HotSystems(data.Service, universe, search, null!,
+            NavTools.ActivityScope.Systems, systemIds: "30002813,1"));
         var summary = activity.RootElement.GetProperty("summary");
         var rows = activity.RootElement.GetProperty("data");
+        Assert.Equal(0.1, rows[0].GetProperty("security").GetDouble());
         foreach (var (available, feed, field) in new[]
         {
             (jumpsAvailable, "jump_feed", "ship_jumps"), (killsAvailable, "kill_feed", "ship_kills"),
@@ -55,9 +57,10 @@ public sealed class UniverseToolsTests : IDisposable
             Assert.False(rows[1].TryGetProperty(field, out _));
         }
 
-        using var danger = JsonDocument.Parse(await NavTools.Danger(_sde.Service, universe,
-            new DangerBaselineStore(new DataPathOptions(_sde.Folder)), "Jita"));
+        using var danger = JsonDocument.Parse(await NavTools.Danger(data.Service, universe,
+            new DangerBaselineStore(new DataPathOptions(data.Folder)), "Tama"));
         var row = danger.RootElement.GetProperty("systems")[0];
+        Assert.Equal(0.1, row.GetProperty("security").GetDouble());
         Assert.Equal(killsAvailable, row.TryGetProperty("verdict", out _));
         Assert.Equal(killsAvailable, row.TryGetProperty("ship_kills_last_hour", out _));
     }

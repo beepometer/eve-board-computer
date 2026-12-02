@@ -56,8 +56,12 @@ try {
     foreach ($archive in @($WindowsZip, $Bundle)) {
         $folder = Join-Path $temp.FullName ([IO.Path]::GetExtension($archive).TrimStart('.'))
         [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $archive).Path, $folder)
-        foreach ($name in @('LICENSE', 'NOTICE.md', 'ABYSS-ROOMS-LICENSE.txt')) {
+        foreach ($name in @('LICENSE', 'COPYING', 'NOTICE.md', 'ABYSS-ROOMS-LICENSE.txt')) {
             if (-not (Test-Path -LiteralPath (Join-Path $folder $name) -PathType Leaf)) { throw "$name missing from $archive" }
+        }
+        $copying = Get-Content -LiteralPath (Join-Path $folder 'COPYING') -Raw
+        if (-not $copying.Contains('GNU GENERAL PUBLIC LICENSE') -or -not $copying.Contains('Version 3, 29 June 2007')) {
+            throw "GPL-3.0 text missing from $archive"
         }
         $notice = Get-Content -LiteralPath (Join-Path $folder 'NOTICE.md') -Raw
         foreach ($source in @('EVE Ref', 'Fuzzwork', 'Pyfa', 'fit-alias-sources.json')) {
@@ -66,6 +70,7 @@ try {
         $launcher = 'eve-board-computer-mcp.exe'
         if ($archive -eq $Bundle) {
             $manifest = Get-Content -LiteralPath (Join-Path $folder 'manifest.json') -Raw | ConvertFrom-Json
+            if ($manifest.license -cne 'GPL-3.0-or-later') { throw 'Incorrect binary license in the bundle manifest' }
             $launcher = $manifest.server.entry_point
             if ($manifest.server.mcp_config.command -cne ('${__dirname}/' + $launcher)) {
                 throw 'The manifest MCP command and entry point differ'

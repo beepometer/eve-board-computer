@@ -1,4 +1,5 @@
 using EveBoardComputer.Auth;
+using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
 using EveBoardComputer.Services;
 
@@ -27,8 +28,22 @@ public sealed class EsiPilotKillmails(CharacterDataService me, GameplayService g
         var unseen = refs.Where(r => !known.Contains(r.KillmailId)).Take(max + 1).ToList();
         var mails = new List<Killmail>();
         foreach (var r in unseen.Take(max))
-            if (await gameplay.GetKillmailAsync(r.KillmailId, r.KillmailHash, ct) is { } k)
-                mails.Add(k);
+        {
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                if (await gameplay.GetKillmailAsync(r.KillmailId, r.KillmailHash, ct) is { } k)
+                    mails.Add(k);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested && mails.Count > 0)
+            {
+                break;
+            }
+            catch (Exception ex) when (ex is EsiApiException or HttpRequestException or System.Text.Json.JsonException or ArgumentException)
+            {
+                // Leave this detail unread so the next poll can retry it.
+            }
+        }
         return new PilotKillmailBatch(mails, mails.Count == Math.Min(max, unseen.Count), unseen.Count > max);
     }
 }

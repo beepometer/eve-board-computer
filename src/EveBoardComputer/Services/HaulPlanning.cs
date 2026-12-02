@@ -17,8 +17,8 @@ internal static class HaulPlanning
         var (origin, destination) = await MarketQuotes.PairAsync(market, TradeHubs.Resolve(route.From),
             TradeHubs.Resolve(route.To), route.TypeId, ct);
         var now = DateTimeOffset.UtcNow;
-        var buy = origin.Fresh(now, requireBids: false) ? origin.BuyNow(route.Units) : default;
-        var sell = destination.Fresh(now) ? destination.InstantSell(route.Units) : default;
+        var buy = origin.Fresh(now, requireBids: false) ? origin.BuyNow(route.Units, now: now) : default;
+        var sell = destination.Fresh(now) ? destination.InstantSell(route.Units, now: now) : default;
         var executable = buy.Quantity == route.Units && sell.Quantity == route.Units;
         return new
         {
@@ -115,38 +115,39 @@ internal static class HaulPlanning
         if (origin.Coverage != "complete" || destination.Coverage != "complete" || destination.BidRangeIncomplete)
             return new(null, null, "books_unavailable");
         if (capacity <= 0) return new(null, null, "over_cargo");
-        if (origin.Asks.Count == 0 || destination.Bids.Count == 0) return new(null, null, "insufficient_depth");
-        var max = origin.BuyNow(capacity, budget).Quantity;
+        var now = DateTimeOffset.UtcNow;
+        var asks = origin.ActiveAsks(now);
+        var bids = destination.ActiveBids(now);
+        if (!asks.Any() || !bids.Any()) return new(null, null, "insufficient_depth");
+        var max = origin.BuyNow(capacity, budget, now).Quantity;
         if (max == 0)
-            return new(null, null, origin.BuyNow(capacity).Quantity > 0 ? "over_budget" : "insufficient_depth");
+            return new(null, null, origin.BuyNow(capacity, now: now).Quantity > 0 ? "over_budget" : "insufficient_depth");
 
         if (exactUnits is { } requested)
         {
             if (requested > max) return new(null, null, "insufficient_depth");
-            var exactBuy = origin.BuyNow(requested, budget);
-            var exactSell = destination.InstantSell(requested);
+            var exactBuy = origin.BuyNow(requested, budget, now);
+            var exactSell = destination.InstantSell(requested, now: now);
             if (exactBuy.Quantity != requested || exactSell.Quantity != requested)
                 return new(null, null, "insufficient_depth");
             var profit = exactSell.Total * (1 - tax) - exactBuy.Total;
             var margin = profit / exactBuy.Total * 100;
             var exact = new HaulFill(requested, exactBuy.Total, exactSell.Total, profit, margin, max,
-                destination.InstantSell(max).Quantity);
+                destination.InstantSell(max, now: now).Quantity);
             return new(margin >= minMargin && profit >= minProfit ? exact : null, exact);
         }
 
         var quantities = new HashSet<long> { max };
         // Try depth tiers as smaller alternatives when a full hold would erode the margin.
-        foreach (var orders in new[] { origin.Asks, destination.Bids })
+        foreach (var orders in new[] { asks, bids })
         {
             long depth = 0;
             foreach (var order in orders)
             {
                 var minimum = Math.Min(Math.Max(1, order.MinVolume), order.VolumeRemain);
-                if (minimum <= max - depth)
-                {
-                    quantities.Add(depth + minimum - 1);
-                    quantities.Add(depth + minimum);
-                }
+                if (minimum > max - depth) continue;
+                quantities.Add(depth + minimum - 1);
+                quantities.Add(depth + minimum);
                 depth += Math.Min(order.VolumeRemain, max - depth);
                 quantities.Add(depth);
                 if (depth == max) break;
@@ -155,15 +156,15 @@ internal static class HaulPlanning
 
         HaulFill? bestDeal = null;
         HaulFill? bestFill = null;
-        var sellDepth = destination.InstantSell(max).Quantity;
+        var sellDepth = destination.InstantSell(max, now: now).Quantity;
         foreach (var quantity in quantities.Where(q => q > 0))
         {
-            var buy = origin.BuyNow(quantity, budget);
-            var sell = destination.InstantSell(buy.Quantity);
+            var buy = origin.BuyNow(quantity, budget, now);
+            var sell = destination.InstantSell(buy.Quantity, now: now);
             if (sell.Quantity == 0) continue;
             if (sell.Quantity != buy.Quantity)
             {
-                buy = origin.BuyNow(sell.Quantity, budget);
+                buy = origin.BuyNow(sell.Quantity, budget, now);
                 if (buy.Quantity != sell.Quantity) continue;
             }
             var profit = sell.Total * (1 - tax) - buy.Total;

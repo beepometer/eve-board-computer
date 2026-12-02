@@ -40,6 +40,176 @@ public sealed class AbyssEvidenceTests : IDisposable
     private static AbyssLoadout Loadout => new("fixture", Hull, 3754864, "destroyer", "defense", [], [], []);
 
     [Fact]
+    public void SampleFlushUpdatesOnlyItsRunAndRehydratesHistoricalReports()
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        var firstSample = new AbyssReportSample(Start.AddSeconds(5), ShieldPct: 60);
+        history.Observe(Pilot, "a", [Log(0, "You entered Abyssal Deadspace"),
+            Log(30, "You successfully exited the Abyssal Deadspace")], map, Abyss, Start.AddSeconds(30));
+        history.AppendReportSamples(Pilot, Start, [firstSample]);
+        var oldPath = Assert.Single(Directory.GetFiles(Path.Combine(_temp.FullName, $"abyss-runs-{Pilot}"), "*.json"));
+        File.SetLastWriteTimeUtc(oldPath, Start);
+        var historical = File.ReadAllText(oldPath);
+
+        var next = Start.AddSeconds(60);
+        history.Observe(Pilot, "a", [Log(60, "You entered Abyssal Deadspace"),
+            Log(90, "You successfully exited the Abyssal Deadspace")], map, Abyss, Start.AddSeconds(90));
+        var sample = new AbyssReportSample(next.AddSeconds(5), ShieldPct: 75);
+        history.AppendReportSamples(Pilot, next, [sample]);
+
+        Assert.Equal(Start, File.GetLastWriteTimeUtc(oldPath));
+        Assert.Equal(historical, File.ReadAllText(oldPath));
+        var currentPath = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(oldPath)!, "*.json"), path => path != oldPath);
+        using var stored = JsonDocument.Parse(File.ReadAllText(currentPath));
+        Assert.Equal(1, stored.RootElement.GetProperty("ReportSamples").GetArrayLength());
+        Assert.False(stored.RootElement.GetProperty("Report").TryGetProperty("Samples", out _));
+        var runs = new AbyssHistory(Options).Runs(Pilot);
+        Assert.Collection(runs, run => Assert.Equal(firstSample, Assert.Single(run.Report!.Samples)),
+            run => Assert.Equal(sample, Assert.Single(run.Report!.Samples)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedHistoryReadPreservesFilesAndRetriesAfterRecovery(bool losses)
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        history.Observe(Pilot, "a", [Log(0, "You entered Abyssal Deadspace"),
+            Log(30, "You successfully exited the Abyssal Deadspace")], map, Abyss, Start.AddSeconds(30));
+        history.ObserveKill(Mail(1, Abyss, 48234), map, Pilot);
+        var path = losses ? Path.Combine(_temp.FullName, "abyss-losses.json") :
+            Assert.Single(Directory.GetFiles(Path.Combine(_temp.FullName, $"abyss-runs-{Pilot}"), "*.json"));
+        var saved = File.ReadAllText(path);
+        File.WriteAllText(path, "{");
+
+        var restarted = new AbyssHistory(Options);
+        void Observe()
+        {
+            if (losses) restarted.ObserveKill(Mail(2, Abyss, 48234), map, Pilot);
+            else restarted.Observe(Pilot, "b", [Log(60, "You entered Abyssal Deadspace")], map, Abyss, Start.AddSeconds(60));
+        }
+
+        Assert.Throws<IOException>(Observe);
+        Assert.Equal("{", File.ReadAllText(path));
+        File.WriteAllText(path, saved);
+        Observe();
+
+        if (losses) Assert.Equal([1L, 2L], restarted.Losses("destroyer", Hull).Select(loss => loss.KillId).Order());
+        else Assert.Equal([Start, Start.AddSeconds(60)], restarted.Runs(Pilot).Select(run => run.Start));
+    }
+
+    [Theory]
+    [InlineData(0, "You entered Abyssal Deadspace")]
+    [InlineData(4, "You entered Abyssal Deadspace")]
+    [InlineData(0, "Jumping from Normal to AD001")]
+    public void LateEntryRebasesInferredRunAndKeepsRoomEvidence(int second, string notice)
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        var inferred = Start.AddSeconds(4);
+        history.TrackPosition(Pilot, map, Abyss, inferred);
+        history.SaveFit(Pilot, inferred, Loadout);
+        history.Observe(Pilot, "a", [Log(5, "10 from Ephialtes Lancer - Hits", "combat"),
+            Log(15, "You jumped through the Transfer Conduit"), Log(16, "20 from Ephialtes Dissipator - Hits", "combat")],
+            map, Abyss, Start.AddSeconds(16));
+        var sample = new AbyssReportSample(Start.AddSeconds(17), ShieldPct: 60);
+        history.AppendReportSamples(Pilot, inferred, [sample]);
+
+        history.Observe(Pilot, "a", [Log(second, notice)], map, Abyss, Start.AddSeconds(18));
+        var run = Assert.Single(new AbyssHistory(Options).Runs(Pilot));
+        var entry = Start.AddSeconds(second);
+        Assert.True(run.EntryMarked);
+        Assert.Equal(entry, run.Start);
+        Assert.Equal(Start.AddSeconds(16), run.LastEvidence);
+        Assert.Equal(Loadout.Key, run.Fit?.Key);
+        Assert.Equal(sample, Assert.Single(run.ReportSamples!));
+        Assert.Collection(run.Rooms, first => Assert.Equal((1, entry, "entry_log", 10L),
+                (first.Index, first.Start, first.StartSource, first.DamageTaken)),
+            secondRoom => Assert.Equal((2, Start.AddSeconds(15), "transfer_log", 20L),
+                (secondRoom.Index, secondRoom.Start, secondRoom.StartSource, secondRoom.DamageTaken)));
+    }
+
+    [Fact]
+    public void LateEntryRecordsHitsBeforeInferredStartInSameBatch()
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        history.TrackPosition(Pilot, map, Abyss, Start.AddSeconds(4));
+
+        history.Observe(Pilot, "a", [Log(0, "You entered Abyssal Deadspace"),
+            Log(2, "10 from Ephialtes Lancer - Hits", "combat")], map, Abyss, Start.AddSeconds(5));
+
+        var run = Assert.Single(history.Runs(Pilot));
+        var room = Assert.Single(run.Rooms);
+        Assert.Equal((1, Start, 10L), (room.Index, room.Start, room.DamageTaken));
+        Assert.Equal(1, room.MinimumCounts["Ephialtes Lancer"]);
+        Assert.Equal(Start.AddSeconds(2), Assert.Single(run.ReportEvents!).At);
+    }
+
+    [Fact]
+    public void PocketKillmailResolvesEntryWithoutAPocketPositionFix()
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        history.Observe(Pilot, "a", [Log(0, "You entered Abyssal Deadspace")], map, 1, Start);
+        Assert.Null(Assert.Single(history.Runs(Pilot)).SystemId);
+
+        var kill = Mail(1, Abyss, 48234);
+        history.ObserveKill(kill, map, Pilot);
+
+        var run = Assert.Single(new AbyssHistory(Options).Runs(Pilot));
+        Assert.Equal(("lost", Abyss, kill.Esi!.KillmailTime, kill.KillmailId),
+            (run.Outcome, run.SystemId, run.End, run.LossKillmailId));
+        Assert.Equal("killmail", run.Report!.Clock.EndSource);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PocketKillmailPrefersKnownSystemAndDoesNotGuessBetweenUnknownRuns(bool knownSystem)
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        history.Observe(Pilot, "a", [Log(0, "You entered Abyssal Deadspace")], map, 1, Start);
+        history.MarkIdle(Pilot, Start.AddMinutes(20));
+        var next = Start.AddSeconds(1201);
+        history.Observe(Pilot, "a", [Log(1201, "You entered Abyssal Deadspace")], map, knownSystem ? Abyss : 1, next);
+        var mail = new Killmail
+        {
+            KillmailId = 1, KillmailTime = next.AddSeconds(10), SolarSystemId = Abyss,
+            Victim = new() { CharacterId = Pilot, ShipTypeId = Hull }
+        };
+
+        history.ObserveKill(mail, map, Pilot);
+
+        Assert.Collection(history.Runs(Pilot), first => Assert.Null(first.LossKillmailId),
+            second => Assert.Equal(knownSystem ? 1L : (long?)null, second.LossKillmailId));
+    }
+
+    [Fact]
+    public void PositionExitBoundsEveryBackfilledHitInTheBatch()
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        history.Observe(Pilot, "a", [Log(0, "Jumping from Normal to AD001")], map, Abyss, Start);
+        var exit = Start.AddSeconds(120);
+        history.TrackPosition(Pilot, map, 1, exit);
+
+        history.Observe(Pilot, "a", [Log(119, "30 from Ephialtes Lancer - Hits", "combat"),
+            Log(125, "90 from Ephialtes Lancer - Hits", "combat")], map, 1, Start.AddSeconds(126));
+        var run = Assert.Single(history.Runs(Pilot));
+        Assert.Equal(("position_exit", exit, Start.AddSeconds(119)), (run.ReportEndSource, run.End, run.LastEvidence));
+        Assert.Equal(30, Assert.Single(run.Rooms).DamageTaken);
+        Assert.Equal(30, run.Report!.Combat.LoggedDamageTaken);
+
+        history.Observe(Pilot, "a", [Log(127, "You successfully exited the Abyssal Deadspace")], map, 1, Start.AddSeconds(127));
+        run = Assert.Single(history.Runs(Pilot));
+        Assert.Equal(("completed", Start.AddSeconds(127), 30L), (run.Outcome, run.End, run.Report!.Combat.LoggedDamageTaken));
+    }
+
+    [Fact]
     public void FollowedLogKeepsEntryRoomBoundariesHitTotalsAndUnknownMultiplicity()
     {
         var history = new AbyssHistory(Options);

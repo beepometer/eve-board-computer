@@ -73,6 +73,58 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Empty(_handler.Requests);
     }
 
+    [Theory]
+    [InlineData(20)]
+    [InlineData(21)]
+    public async Task ContactRemovalLimitsDistinctResolvedIds(int distinct)
+    {
+        var names = Enumerable.Range(1, 21).Select(i => $"Contact {i}").ToArray();
+        _handler.QueueJsonResponse(new
+        {
+            characters = names.Select((name, index) => new { name, id = 90000002 + index % distinct }).ToArray()
+        }).QueueResponse(HttpStatusCode.NoContent);
+
+        var result = await ActionTools.SetContact(_me, _sso, _search, string.Join(',', names), remove: true);
+        if (distinct == 21)
+        {
+            Assert.Contains("20 distinct contacts", result);
+            Assert.Single(_handler.Requests);
+        }
+        else
+        {
+            using var json = JsonDocument.Parse(result);
+            Assert.Equal(20, json.RootElement.GetProperty("affected").GetInt32());
+            Assert.Equal(HttpMethod.Delete, _handler.LastRequest.Method);
+            Assert.Equal("?contact_ids=" + string.Join(',', Enumerable.Range(90000002, 20)) + "&datasource=tranquility",
+                _handler.LastRequest.RequestUri!.Query);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ContactRemovalRejectsReplacedGrantAfterLookupOrBeforeRetry(bool duringRetry)
+    {
+        const string contact = "Demo Contact";
+        _handler.QueueJsonResponse(new { characters = new[] { new { id = 90000002, name = contact } } });
+        if (duringRetry) _handler.Queue429();
+        _handler.BeforeResponse = (request, _) =>
+        {
+            if (duringRetry != (request.Method == HttpMethod.Delete)) return Task.CompletedTask;
+            var pilot = _me.ResolveCharacter(null);
+            Assert.True(_sso.Logout(pilot.CharacterId));
+            _tokens.Upsert(pilot with { GrantId = Guid.NewGuid(), RefreshToken = "replacement-refresh" });
+            _sso.SeedAccessToken(pilot.CharacterId, "replacement-access", TimeSpan.FromMinutes(20));
+            return Task.CompletedTask;
+        };
+
+        var result = await ActionTools.SetContact(_me, _sso, _search, contact, remove: true);
+
+        Assert.Equal("Pilot login changed.", result);
+        Assert.Equal(duringRetry ? 1 : 0, _handler.Requests.Count(r => r.Method == HttpMethod.Delete));
+        Assert.DoesNotContain(_handler.Requests, r => r.Headers.Authorization?.Parameter == "replacement-access");
+    }
+
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     [Fact]
@@ -185,12 +237,12 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task KillmailValuation_IncludesDroppedAndDestroyedNestedCargo()
     {
-        using var sde = new FakeSde();
+        using var sde = new FakeSde(tamaSecurity: 0.0346);
         _handler.QueueJsonResponse(new[] { new { killmail_id = 1, killmail_hash = new string('a', 40) } });
         _handler.QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 }, new { type_id = 34, average_price = 10 } });
         _handler.QueueJsonResponse(new
         {
-            killmail_id = 1, solar_system_id = 30000142,
+            killmail_id = 1, solar_system_id = 30002813,
             victim = new { character_id = 90000001, ship_type_id = 587, items = new[]
             {
                 new { item_type_id = 34, quantity_dropped = 1, items = new[]
@@ -207,7 +259,32 @@ public sealed class ActionToolsTests : IDisposable
         using var result = JsonDocument.Parse(await AdvisorTools.Killmails(_me, new GameplayService(_me.Client), sde.Service));
         var root = result.RootElement;
         Assert.Equal(200, root.GetProperty("isk_lost").GetDouble());
-        Assert.Equal(200, root.GetProperty("killmails")[0].GetProperty("estimated_isk").GetDouble());
+        var killmail = root.GetProperty("killmails")[0];
+        Assert.Equal(200, killmail.GetProperty("estimated_isk").GetDouble());
+        Assert.Equal(0.1, killmail.GetProperty("security").GetDouble());
+    }
+
+    [Fact]
+    public async Task MissionToolsKeepSmallPositiveSecurityVisible()
+    {
+        const long tama = 30002813, station = 60003760, agent = 3000123;
+        using var data = new FakeSde(tamaSecurity: 0.0346);
+        using (var zip = ZipFile.Open(data.Service.ZipPath, ZipArchiveMode.Update))
+        using (var writer = new StreamWriter(zip.CreateEntry("epicArcs.jsonl").Open()))
+            writer.WriteLine(JsonSerializer.Serialize(new { name = new { en = "Test arc" }, missions = new[] { new { agentID = agent } } }));
+        var map = await data.Service.GetAsync();
+        map.StationSystem[station] = tama;
+        map.Divisions[1] = "Security";
+        map.Agents.Add(new(agent, "Test agent", 1000035, station, 1, 1, 2, false));
+        _handler.QueueJsonResponse(new { solar_system_id = tama }).QueueJsonResponse(Array.Empty<object>())
+            .QueueJsonResponse(new { skills = Array.Empty<object>() }).QueueJsonResponse(new { charisma = 19 })
+            .QueueJsonResponse(new { solar_system_id = tama });
+
+        using var agents = JsonDocument.Parse(await StrategyTools.FindAgents(data.Service, _me, highSecOnly: false));
+        using var arcs = JsonDocument.Parse(await WorldTools.EpicArcs(data.Service, new EpicArcStore(data.Service), _me, _search));
+
+        Assert.Equal(0.1, agents.RootElement.GetProperty("agents")[0].GetProperty("security").GetDouble());
+        Assert.Equal(0.1, arcs.RootElement.GetProperty("arcs")[0].GetProperty("security").GetDouble());
     }
 
     [Fact]
@@ -290,6 +367,41 @@ public sealed class ActionToolsTests : IDisposable
             Assert.Equal(0, root.GetProperty("saves_pct").GetDouble());
         }
         Assert.Equal(3, _handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task RemapPlanCountsOnlyRemainingQueueSp()
+    {
+        using var data = new FakeSde();
+        var sde = await AddPlanTargetAsync(data);
+        sde.Skills[112] = new(1, 167, 168);
+        var now = DateTime.UtcNow;
+        _handler.QueueJsonResponse(new { charisma = 19, intelligence = 19, memory = 19, perception = 20, willpower = 20 })
+            .QueueJsonResponse(Array.Empty<long>())
+            .QueueJsonResponse(new SkillQueueEntry[]
+            {
+                new() { SkillId = 112, FinishDate = now.AddHours(-1), LevelEndSp = 500 },
+                new() { SkillId = 112, StartDate = now.AddDays(-1), FinishDate = now.AddDays(1), TrainingStartSp = 100, LevelEndSp = 2100 },
+                new() { SkillId = 112, StartDate = now.AddDays(1), FinishDate = now.AddDays(2), LevelStartSp = 2100, LevelEndSp = 5100 }
+            });
+
+        using var result = JsonDocument.Parse(await AdvisorTools.RemapPlan(data.Service, _me));
+        Assert.Equal(4000, result.RootElement.GetProperty("sp").GetInt64());
+        Assert.Equal("current skill queue (2 entries)", result.RootElement.GetProperty("plan").GetString());
+    }
+
+    [Fact]
+    public async Task RemapPlanRejectsMixedResolvedAndUnresolvedTargets()
+    {
+        using var data = new FakeSde();
+        await AddPlanTargetAsync(data);
+        _handler.QueueJsonResponse(new { charisma = 19, intelligence = 19, memory = 19, perception = 20, willpower = 20 })
+            .QueueJsonResponse(Array.Empty<long>());
+
+        var result = await AdvisorTools.RemapPlan(data.Service, _me, "Drones IV, Invalid Target, Another Invalid Target");
+
+        Assert.Equal("Unresolved training targets: Invalid Target, Another Invalid Target.", result);
+        Assert.DoesNotContain(_handler.Requests, r => r.RequestUri!.AbsolutePath.EndsWith("/skills"));
     }
 
     [SdeFact]
@@ -695,6 +807,27 @@ public sealed class ActionToolsTests : IDisposable
             .Any(a => a.GetProperty("kind").GetString() == "training_idle"));
     }
 
+    [Fact]
+    public async Task DailyBriefingCountsExplicitlyReadyIndustryJobs()
+    {
+        var now = DateTime.UtcNow;
+        _handler.Queue404().Queue404().Queue404().Queue404().Queue404().Queue404().Queue404()
+            .QueueJsonResponse(new[]
+            {
+                new { status = "ready", end_date = now.AddHours(-1) },
+                new { status = "active", end_date = now.AddHours(-1) },
+                new { status = "active", end_date = now.AddHours(1) },
+                new { status = "delivered", end_date = now.AddHours(-1) }
+            }).Queue404().Queue404().Queue404();
+
+        using var result = JsonDocument.Parse(await AdvisorTools.Briefing(_me, new GameplayService(_me.Client), _sde,
+            new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir })), new CharacterService(_me.Client)));
+
+        Assert.Equal(2, result.RootElement.GetProperty("industry").GetProperty("ready").GetInt32());
+        Assert.Contains(result.RootElement.GetProperty("attention").EnumerateArray(),
+            item => item.GetProperty("kind").GetString() == "industry_ready" && item.GetProperty("text").GetString() == "2 industry jobs ready.");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1048,6 +1181,36 @@ public sealed class ActionToolsTests : IDisposable
         var cursor = root.GetProperty("next_cursor").GetString();
         Assert.False(string.IsNullOrWhiteSpace(cursor));
         Assert.Equal(300, root.GetProperty("estimated_total_isk").GetDouble());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(60003760L)]
+    public async Task AssetValuesExcludeBlueprintCopiesWithOriginalPrices(long? location)
+    {
+        using var data = new FakeSde();
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        _handler.QueueJsonResponse(new[]
+        {
+            new { item_id = 1, type_id = 997, location_id = 60003760, quantity = 1, is_blueprint_copy = false },
+            new { item_id = 2, type_id = 997, location_id = 60003760, quantity = 1, is_blueprint_copy = true },
+            new { item_id = 3, type_id = 587, location_id = 60003760, quantity = 1, is_blueprint_copy = false }
+        }).QueueJsonResponse(new[] { new { type_id = 997, average_price = 100 } }).Queue404();
+
+        using var result = JsonDocument.Parse(await MeTools.Assets(me, locationId: location));
+        var root = result.RootElement;
+        Assert.Contains("subtotals", root.GetProperty("note").GetString());
+        if (location is null)
+        {
+            Assert.Equal(100, root.GetProperty("estimated_total_isk").GetDouble());
+            Assert.Equal(100, root.GetProperty("locations")[0].GetProperty("estimated_isk").GetDouble());
+        }
+        else
+        {
+            Assert.Equal(100, root.GetProperty("estimated_isk").GetDouble());
+            var copy = Assert.Single(root.GetProperty("list").EnumerateArray(), item => item.TryGetProperty("bpc", out _));
+            Assert.Equal(0, copy.GetProperty("estimated_isk").GetDouble());
+        }
     }
 
     [Fact]
@@ -1482,6 +1645,18 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.StartsWith("Invalid parameter", result);
         Assert.Single(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task SendMailEscapesLiteralTextAndNormalizesLineEndings()
+    {
+        const string contact = "Demo Contact";
+        _handler.QueueJsonResponse(new { characters = new[] { new { id = 90000002, name = contact } } }).QueueJsonResponse(42);
+
+        await ActionTools.SendMail(_me, _sso, _search, contact, "Subject", "Stage at <Jita 4-4>\r\nA & B\r\"quote\" 'apostrophe' é\nDone");
+
+        using var body = JsonDocument.Parse(_handler.RequestBodies[^1]!);
+        Assert.Equal("Stage at &lt;Jita 4-4&gt;<br>A &amp; B<br>\"quote\" 'apostrophe' é<br>Done", body.RootElement.GetProperty("body").GetString());
     }
 
     [Theory]

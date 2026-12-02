@@ -20,6 +20,22 @@ public sealed class AssistantBoardTests
         "Only haul at the stated floor.", ["quote:1"], Now, "first", Now.AddMinutes(5), Route, 120, 1_000);
 
     [Fact]
+    public void QuoteSigningRetriesAfterTheKeyFileIsUnavailable()
+    {
+        using var folder = new FakeSde();
+        var options = new ComputerOptions { DataPath = folder.Folder };
+        var ids = new HaulQuoteIds(options);
+        var keyPath = Path.Combine(options.Folder, "haul-quote-key.json");
+        Directory.CreateDirectory(keyPath);
+        var error = Record.Exception(() => ids.Issue(Route, Now, Now));
+        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+
+        Directory.Delete(keyPath);
+        var id = ids.Issue(Route, Now, Now);
+        Assert.True(new HaulQuoteIds(options).Verify(Route, id, Now, Now));
+    }
+
+    [Fact]
     public async Task SavePersistsAndConcurrentRetriesReturnOneId()
     {
         using var replay = new ReplayEngine(Now, new());
@@ -151,6 +167,25 @@ public sealed class AssistantBoardTests
         Assert.Equal((null, (DateTimeOffset?)Now.AddMinutes(1)), AssistantBoard.Evaluate(draft, buy, sell, Now));
         Assert.Equal("stale", AssistantBoard.Evaluate(draft with { MaxSpend = 30.89m }, buy, sell, Now).Invalidation);
         Assert.Equal("below_floor", AssistantBoard.Evaluate(draft with { FloorPrice = 10.31m }, buy, sell, Now).Invalidation);
+    }
+
+    [Fact]
+    public void BidExpiresBeforeTheBookAndStopsCoveringTheHaul()
+    {
+        var expires = Now.AddMinutes(2);
+        var origin = new MarketQuotes.Quote([new() { Price = 100, VolumeRemain = 10 }], [],
+            "complete", Now, Now.AddMinutes(4));
+        var destination = new MarketQuotes.Quote([], [
+            new() { Price = 120, VolumeRemain = 10, Issued = expires.AddDays(-1), Duration = 1 }
+        ], "complete", Now, Now.AddMinutes(4));
+        var draft = Plan();
+
+        Assert.Equal((null, (DateTimeOffset?)expires), AssistantBoard.Evaluate(draft, origin, destination, Now));
+        Assert.True(destination.Fresh(expires));
+        var fill = destination.InstantSell(10, now: expires);
+        Assert.Equal(0, fill.Quantity);
+        Assert.Equal("empty", destination.BuyStatus(10, fill, expires));
+        Assert.Equal("stale", AssistantBoard.Evaluate(draft, origin, destination, expires).Invalidation);
     }
 
     [Fact]

@@ -14,8 +14,13 @@ public sealed class SdeTables
 {
     private static readonly HashSet<string> Streamed = ["types", "typeDogma", "mapPlanets", "mapMoons"];
     private readonly SdeService _sde;
-    private readonly ConcurrentDictionary<string, Lazy<Dictionary<long, string>>> _indexed = new();
-    private readonly ConcurrentDictionary<(string, long), string?> _hits = new();
+    private sealed class TableCaches
+    {
+        internal readonly ConcurrentDictionary<string, Lazy<Dictionary<long, string>>> Indexed = new();
+        internal readonly ConcurrentDictionary<(string, long), string?> Hits = new();
+    }
+
+    private TableCaches _caches = new();
 
     private readonly Func<DateTime> _now;
 
@@ -35,34 +40,33 @@ public sealed class SdeTables
     internal static readonly TimeSpan StampCheckInterval = TimeSpan.FromSeconds(30);
 
     private readonly object _stampLock = new();
-    private DateTime _zipStamp;
+    private string? _zipStamp;
     private DateTime _stampCheckedAt = DateTime.MinValue;
 
     /// <summary>Drop caches when the SDE zip was replaced (after an update); checked at most every 30 s.</summary>
-    private void EnsureFresh()
+    private TableCaches GetCaches()
     {
         var now = _now();
         lock (_stampLock)
         {
-            if (now - _stampCheckedAt < StampCheckInterval && now >= _stampCheckedAt) return;
+            if (now - _stampCheckedAt < StampCheckInterval && now >= _stampCheckedAt) return _caches;
             _stampCheckedAt = now;
-            var stamp = File.Exists(_sde.ZipPath) ? File.GetLastWriteTimeUtc(_sde.ZipPath) : default;
-            if (stamp == _zipStamp) return;
-            _indexed.Clear();
-            _hits.Clear();
+            var stamp = _sde.ZipStamp;
+            if (stamp == _zipStamp) return _caches;
             _zipStamp = stamp;
+            return _caches = new TableCaches();
         }
     }
 
     /// <summary>One record by its key, or null.</summary>
     public JsonElement? Find(string table, long key)
     {
-        EnsureFresh();
+        var caches = GetCaches();
         string? raw;
         if (Streamed.Contains(table))
-            raw = _hits.GetOrAdd((table, key), k => Scan(k.Item1, k.Item2));
+            raw = caches.Hits.GetOrAdd((table, key), k => Scan(k.Item1, k.Item2));
         else
-            Index(table).TryGetValue(key, out raw);
+            Index(caches, table).TryGetValue(key, out raw);
         return raw is null ? null : JsonDocument.Parse(raw).RootElement.Clone();
     }
 
@@ -71,8 +75,7 @@ public sealed class SdeTables
     {
         if (Streamed.Contains(table))
             throw new InvalidOperationException($"{table} is too large to enumerate.");
-        EnsureFresh();
-        foreach (var raw in Index(table).Values)
+        foreach (var raw in Index(GetCaches(), table).Values)
             yield return JsonDocument.Parse(raw).RootElement.Clone();
     }
 
@@ -129,8 +132,8 @@ public sealed class SdeTables
             ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number).Select(x => x.GetInt64()).ToList()
             : [];
 
-    private Dictionary<long, string> Index(string table)
-        => _indexed.GetOrAdd(table, t => new Lazy<Dictionary<long, string>>(() =>
+    private Dictionary<long, string> Index(TableCaches caches, string table)
+        => caches.Indexed.GetOrAdd(table, t => new Lazy<Dictionary<long, string>>(() =>
         {
             var map = new Dictionary<long, string>();
             foreach (var line in Lines(t))
@@ -152,7 +155,8 @@ public sealed class SdeTables
         var zipPath = _sde.ZipPath;
         if (!File.Exists(zipPath))
             throw new InvalidOperationException("EVE static data is not installed yet (it downloads on first start).");
-        using var zip = ZipFile.OpenRead(zipPath);
+        using var archive = SdeService.OpenArchive(zipPath);
+        using var zip = new ZipArchive(archive);
         var entry = zip.Entries.FirstOrDefault(e => e.Name.Equals(table + ".jsonl", StringComparison.OrdinalIgnoreCase))
                     ?? throw new InvalidOperationException($"The static data has no {table} table.");
         using var reader = new StreamReader(entry.Open());

@@ -73,7 +73,7 @@ internal static class AbyssReportModel
                 FitEngine Build(FitParser.ParsedFit input, long? modeType) => FitAnalysisService.BuildEngine(sde, dogma, input,
                     modeType, id => fit.Skills!.GetValueOrDefault(id), fit.Implants!, fit.Boosters!, [0, 0, 0, 0]);
                 var context = new FitAnalysisService.PreparedFit(sde, dogma, parsed, "recorded", "recorded entry skills",
-                    modes, mode, Build, [], []);
+                    modes, mode, (input, modeType, _) => Build(input, modeType), [], []);
                 var engine = context.BuildChosen(parsed);
                 AbyssFit.Validate(context, engine, parsed, supplies: null);
 

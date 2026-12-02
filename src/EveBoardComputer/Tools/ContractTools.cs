@@ -69,24 +69,24 @@ public static class ContractTools
     private static object Describe(ContractFinder.Deal deal)
     {
         var a = deal.Appraisal;
-        var discount = a.Unvalued ? null : a.DiscountPct;
+        var discount = a.DiscountPct;
         return new
         {
             contract_id = deal.ContractId,
             where = deal.Location,
             jumps = deal.Jumps,
-            security = Math.Round(deal.Security, 1),
+            security = Galaxy.RoundSecurity(deal.Security),
             title = string.IsNullOrWhiteSpace(deal.Contract.Title) ? null : deal.Contract.Title,
             price = Format.Isk(a.Price),
-            parts_value = !a.Unvalued && a.Value is { } value ? Format.Isk(value) : "unknown",
+            parts_value = a.Value is { } value ? Format.Isk(value) : null,
             discount_pct = discount,
             verdict = discount switch
             {
                 >= 0 => $"{discount:0}% under the parts",
                 < 0 => $"{-discount:0}% over the parts: buying the parts is cheaper",
-                _ => a.NeedsItems ? "required items unpriced" : "cannot value (mostly blueprint copies or mutated modules)"
+                _ => a.NeedsItems ? "required items unpriced" : "included items unpriced"
             },
-            saving = !a.Unvalued && a.Profit is { } profit ? Format.Isk(profit) : null,
+            saving = a.Profit is { } profit ? Format.Isk(profit) : null,
             instant_resale = a.ResaleValue is { } resale && resale > a.Price
                 ? $"{Format.Isk(resale)} into buy orders (profit before tax {Format.Isk(resale - a.Price)})" : null,
             contains = a.Included.OrderByDescending(l => (l.UnitValue ?? 0) * l.Quantity)

@@ -68,6 +68,10 @@ internal sealed class RerouteNotification : Form
                     stop(cue);
                     Close();
                 }
+                catch (RouteFeature.StopSaveException ex)
+                {
+                    detail.Text = ex.Message;
+                }
                 catch (InvalidOperationException)
                 {
                     button.Visible = false;

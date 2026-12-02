@@ -17,6 +17,8 @@ public sealed class SpeechArbiter
     {
         internal DateTime? Expires { get; init; }
         internal Func<bool>? IsCurrent { get; init; }
+        // Playback runs this outside the queue lock.
+        internal Func<bool>? IsCurrentAtPlayback { get; init; }
     }
 
     internal sealed record Line(string Text, int Priority, Func<bool>? IsCurrent = null);
@@ -43,6 +45,7 @@ public sealed class SpeechArbiter
 
     private readonly List<Item> _queue = [];
     private readonly object _lock = new();
+    private long _headVersion;
     private DateTime _lastUrgent = DateTime.MinValue;
 
     /// <summary>Queue a line. Returns true when it should interrupt whatever is playing.</summary>
@@ -62,24 +65,45 @@ public sealed class SpeechArbiter
 
     internal List<Line> TakeForPlayback(DateTime now, bool inCombat)
     {
+        List<Item> pending;
+        long version;
         lock (_lock)
         {
-            _queue.RemoveAll(i => i.Kind != "say" && Stale(i, now));
-            // Let a burst finish arriving, then speak it as a whole
-            if (_queue.Count == 0 || now - _queue.Max(i => i.At) < Window())
-                return [];
-
-            var urgent = _queue.Where(i => i.Priority >= 2 || i.Kind == "say").ToList();
-            var quiet = !inCombat && now - _lastUrgent >= QuietAfterUrgent && urgent.Count == 0;
-            var notable = quiet ? _queue.Where(i => i.Priority == 1 && i.Kind != "say").ToList() : [];
-            var due = urgent.Concat(notable).ToList();
-            if (due.Count == 0)
-                return [];
-            foreach (var i in due) _queue.Remove(i);
-            if (urgent.Any(i => i.Priority >= 2))
-                _lastUrgent = now;
-            return Compose(due);
+            if (_queue.Count == 0) return [];
+            pending = [.. _queue];
+            version = _headVersion;
         }
+
+        // Validate this burst outside the lock. Intake appends the next burst while we check.
+        var snapshotCount = pending.Count;
+        pending.RemoveAll(i => i.Kind != "say" && Stale(i, now));
+        List<Item> due = [];
+        lock (_lock)
+        {
+            if (version != _headVersion) return []; // Cleared or consumed by another Take.
+            if (pending.Count > 0 && now - pending.Max(i => i.At) >= Window(pending))
+            {
+                due = pending.FindAll(IsUrgent);
+                if (due.Count > 0)
+                    pending.RemoveAll(IsUrgent);
+                else if (!inCombat && now - _lastUrgent >= QuietAfterUrgent && !_queue.Skip(snapshotCount).Any(IsUrgent))
+                {
+                    due = pending;
+                    pending = [];
+                }
+            }
+
+            if (pending.Count != snapshotCount)
+            {
+                _queue.RemoveRange(0, snapshotCount);
+                _queue.InsertRange(0, pending);
+                _headVersion++;
+            }
+            if (due.Any(i => i.Priority >= 2)) _lastUrgent = now;
+        }
+        return Compose(due);
+
+        static bool IsUrgent(Item i) => i.Priority >= 2 || i.Kind == "say";
     }
 
     /// <summary>How long the speaker should wait before asking again: until the current burst settles, else a second.</summary>
@@ -88,12 +112,12 @@ public sealed class SpeechArbiter
         lock (_lock)
         {
             if (_queue.Count == 0) return TimeSpan.FromSeconds(1);
-            var left = _queue.Max(i => i.At) + Window() - now;
+            var left = _queue.Max(i => i.At) + Window(_queue) - now;
             return left > TimeSpan.Zero ? left + TimeSpan.FromMilliseconds(5) : TimeSpan.FromSeconds(1);
         }
     }
 
-    private TimeSpan Window() => _queue.Any(i => i.Priority >= 2) ? UrgentBurstWindow : BurstWindow;
+    private static TimeSpan Window(List<Item> burst) => burst.Any(i => i.Priority >= 2) ? UrgentBurstWindow : BurstWindow;
 
     public int Pending
     {
@@ -102,7 +126,11 @@ public sealed class SpeechArbiter
 
     internal void Clear()
     {
-        lock (_lock) _queue.Clear();
+        lock (_lock)
+        {
+            _queue.Clear();
+            _headVersion++;
+        }
     }
 
     /// <summary>
@@ -125,11 +153,12 @@ public sealed class SpeechArbiter
             var parts = rest.GroupBy(r => r.Kind).Select(g => g.Count() == 1 ? g.First().Text.TrimEnd('.')
                 : $"{g.Count()} {Plural(g.Key)}").ToList();
             lines.Add(new(string.Join(". ", parts) + ".", rest.Max(r => r.Priority),
-                rest.Any(item => item.IsCurrent is not null) ? () => rest.All(item => item.IsCurrent?.Invoke() != false) : null));
+                rest.Any(item => CheckAtPlayback(item) is not null) ? () => rest.All(item => CheckAtPlayback(item)?.Invoke() != false) : null));
         }
         return lines;
 
-        static Line ToLine(Item item) => new(item.Text, item.Priority, item.IsCurrent);
+        static Line ToLine(Item item) => new(item.Text, item.Priority, CheckAtPlayback(item));
+        static Func<bool>? CheckAtPlayback(Item item) => item.IsCurrentAtPlayback ?? item.IsCurrent;
     }
 
     private static string Plural(string kind) => kind switch

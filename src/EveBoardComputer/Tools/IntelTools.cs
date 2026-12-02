@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -53,6 +54,7 @@ public static class IntelTools
                 not_found = a.NotFound,
                 friendly = a.Friendly,
                 hostile_by_standing = a.HostileByStanding,
+                standings_unavailable = a.Ranked.Count(r => r.Standing is null),
                 dangerous = a.Dangerous,
                 observed_at = DateTime.UtcNow,
                 roster_limit = 500,
@@ -73,6 +75,8 @@ public static class IntelTools
                     alliance = r.Alliance, kills_7d = r.Kills7d
                 }).ToArray(), summary, defaultLimit: 10);
 
+            // Preserve an explicit null standing in the compact tool output.
+            object unknownStanding = JsonSerializer.SerializeToElement<double?>(null);
             return page.Rows(ranked.Select(r => new
             {
                 pilot_id = r.Id,
@@ -84,7 +88,7 @@ public static class IntelTools
                 corps_last_90d = r.CorpsLast90d,
                 corp = r.Corporation,
                 alliance = r.Alliance,
-                your_standing = r.Standing != 0 ? r.Standing : (double?)null,
+                your_standing = (object?)r.Standing ?? unknownStanding,
                 friendly = r.Friendly ? true : (bool?)null,
                 kills_7d = r.Kills7d,
                 danger_ratio = r.Danger,

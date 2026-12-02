@@ -198,6 +198,47 @@ public sealed class ReplayTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DockingDropsQueuedHullSpeechBeforePlayback(bool samePoll)
+    {
+        const long pilot = 90000001;
+        using var replay = new ReplayEngine(Start, new ComputerConfig { Voice = true });
+        replay.Pilot.SetWho(new StoredCharacter(pilot, "Demo Pilot", "", [], Start));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.SetOnline(true);
+        replay.GameLog.Fight.Ship = new("Confessor", 500, 1000, 900, 0, 0, 5);
+        var board = replay.Get<BoardComputer>();
+        var log = Path.Combine(replay.GameLogs, $"20261128_205800_{pilot}.txt");
+        await File.WriteAllTextAsync(log, "Listener: Demo Pilot\r\n");
+        await replay.GameLog.StepAsync(true, default);
+
+        var hitAt = Start.AddSeconds(1);
+        var dockAt = Start.AddSeconds(2);
+        var hit = $"[ {hitAt:yyyy.MM.dd HH:mm:ss} ] (combat) 1000 from Raider - Hits";
+        var dock = $"[ {dockAt:yyyy.MM.dd HH:mm:ss} ] (notify) Docked at Tama Station.";
+        replay.Time.SetUtcNow(samePoll ? dockAt : hitAt);
+        await File.AppendAllLinesAsync(log, samePoll ? [hit, dock] : [hit]);
+        await replay.GameLog.StepAsync(true, default);
+
+        var alert = Assert.Single(replay.Alerts.All, a => a.RuleId == "fight.hull_soon");
+        var arbiter = new SpeechArbiter();
+        arbiter.Add(Assert.Single(replay.Speech.All), -1);
+        var batch = arbiter.TakeForPlayback(replay.Time.GetUtcNow().UtcDateTime.AddMilliseconds(100), inCombat: true);
+        if (!samePoll)
+        {
+            Assert.True(board.CanInterrupt(alert));
+            Assert.Single(batch);
+            replay.Time.SetUtcNow(dockAt);
+            await File.AppendAllLinesAsync(log, [dock]);
+            await replay.GameLog.StepAsync(true, default);
+        }
+        Assert.False(board.CanInterrupt(alert));
+        Assert.True(alert.Delivery!.Fresh(replay.Time.GetUtcNow().UtcDateTime));
+        await SpeechService.PlayBatchAsync(batch, (line, _) => throw new InvalidOperationException($"Spoke stale warning: {line}"));
+    }
+
+    [Theory]
     [InlineData(true, "fight.capacitor", "Cap")]
     [InlineData(false, "fight.hull_soon", "Hull")]
     public async Task CombatCountdownIsTheOnlyAlertAndSpokenLine(bool repair, string rule, string prefix)
@@ -258,7 +299,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Matches($@"^{prefix} \d+ seconds\.$", Assert.Single(arbiter.Take(queued.At.AddMilliseconds(100), inCombat: true)).Text);
         Assert.Matches($@"^{prefix} \d+ s$", alert.Delivery!.Title);
 
-        replay.Time.Advance(TimeSpan.FromSeconds(46));
+        replay.Time.Advance(TimeSpan.FromSeconds(56));
         await replay.Trust.StepAsync(default);
         var review = replay.Trust.Review(Assert.Single(replay.Trust.Debriefs.All()).Id);
         Assert.Equal(100, review?.Estimate?.GrazedPercent);
@@ -295,8 +336,8 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 6, 32), 2, "fight.tackle", "Scrambled"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
             (At(21, 7, 31), 1, "intel.raw", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
-            // The fight's log has been quiet 45 s: its debrief (phase E)
-            (At(21, 7, 31), 1, "debrief.fight", "Debrief: 9 s in the Rifter in Nourvukaiken, logged 1,166 in, 275 out"),
+            // The next replay tick after the fight's log delivery grace.
+            (At(21, 8, 1), 1, "debrief.fight", "Debrief: 9 s in the Rifter in Nourvukaiken, logged 1,166 in, 275 out"),
             // Twenty quiet minutes end the session
             (At(21, 27, 1), 1, "session.report", "Session 21:06-21:06 UTC: 0 thousand ISK bounties, damage taken 1,166, dealt 275, 1 jumps."),
         ];

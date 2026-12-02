@@ -17,7 +17,10 @@ internal sealed class KokoroModel(string folder, IHttpClientFactory httpFactory,
     internal const long ArchiveSize = 132353410;
 
     private readonly string _voices = Path.Combine(folder, "voices");
-    private readonly ExtractionRetry _extraction = new(time ?? TimeProvider.System);
+    private readonly InstallRetry _extraction = new(time ?? TimeProvider.System, "extraction");
+    private readonly InstallRetry _verification = new(time ?? TimeProvider.System, "archive verification");
+    internal bool ArchiveRetryExhausted => _verification.Exhausted;
+    internal TimeSpan ArchiveRetryDelay => _verification.Delay;
     internal const string InstallName = Name + "-72c347230107";
     internal readonly record struct ModelFile(string Path, long Size, string Hash);
     private static readonly Lazy<ModelFile[]> Manifest = new(ReadManifest);
@@ -33,6 +36,7 @@ internal sealed class KokoroModel(string folder, IHttpClientFactory httpFactory,
             return installed;
 
         _extraction.Check();
+        _verification.Check();
         var partial = Path.Combine(_voices, InstallName + ".tar.bz2.part");
         await DownloadAsync(partial, ct);
         string digest;
@@ -40,9 +44,11 @@ internal sealed class KokoroModel(string folder, IHttpClientFactory httpFactory,
             digest = Convert.ToHexStringLower(await SHA256.HashDataAsync(archive, ct));
         if (digest != Sha256)
         {
+            _verification.Failed();
             File.Delete(partial);
             throw new InvalidDataException("The Kokoro archive failed SHA-256 verification.");
         }
+        _verification.Reset();
 
         logger.LogInformation("Kokoro model archive verified. Extracting to {Folder}", _voices);
         // Stage on the same volume so the finished model can be published with a directory rename.
@@ -138,19 +144,31 @@ internal sealed class KokoroModel(string folder, IHttpClientFactory httpFactory,
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    // The installer lock protects this state. A restart permits three more extraction attempts.
-    internal sealed class ExtractionRetry(TimeProvider time)
+    // The installer lock protects this state. A restart permits three more attempts.
+    internal sealed class InstallRetry(TimeProvider time, string stage)
     {
         private const int MaxAttempts = 3;
         private int _failures;
         private long _lastFailure;
 
+        internal bool Exhausted => _failures >= MaxAttempts;
+        internal TimeSpan Delay => _failures == 0 ? TimeSpan.Zero :
+            TimeSpan.FromSeconds(30 * (1 << (_failures - 1))) - time.GetElapsedTime(_lastFailure);
+
         internal void Check()
         {
-            if (_failures >= MaxAttempts)
-                throw new InvalidOperationException("Kokoro extraction retry limit reached for this session.");
-            if (_failures > 0 && time.GetElapsedTime(_lastFailure) < TimeSpan.FromSeconds(30 * _failures))
-                throw new InvalidOperationException("Kokoro extraction retry is waiting for backoff.");
+            if (Exhausted)
+                throw new InvalidOperationException($"Kokoro {stage} retry limit reached for this session.");
+            if (Delay > TimeSpan.Zero)
+                throw new InvalidOperationException($"Kokoro {stage} retry is waiting for backoff.");
+        }
+
+        internal void Reset() => _failures = 0;
+
+        internal void Failed()
+        {
+            _failures++;
+            _lastFailure = time.GetTimestamp();
         }
 
         internal void Run(Action extract)
@@ -159,12 +177,11 @@ internal sealed class KokoroModel(string folder, IHttpClientFactory httpFactory,
             try
             {
                 extract();
-                _failures = 0;
+                Reset();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _failures++;
-                _lastFailure = time.GetTimestamp();
+                Failed();
                 throw;
             }
         }

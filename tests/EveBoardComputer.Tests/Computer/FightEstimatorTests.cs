@@ -57,6 +57,25 @@ public sealed class FightEstimatorTests
     }
 
     [Fact]
+    public void MissesSwitchTheCurrentTargetAndUseItsRangeSamples()
+    {
+        var f = New(new FightState.ShipProfile("Confessor", 5000, 1000, 900, 0, 0, 5, Turret: Lasers));
+        for (var i = 0; i < 12; i++)
+            Feed(f, i, $"20 to First Raider - {Lasers.Weapon} - Smashes");
+        Assert.Equal("First Raider", f.CurrentTarget);
+        Assert.Equal("optimal", f.RangeEstimate(T0.AddSeconds(11))?.Regime);
+
+        for (var i = 12; i < 22; i++)
+            Feed(f, i, $"Your {Lasers.Weapon} misses Second Raider completely");
+
+        var now = T0.AddSeconds(21);
+        var snapshot = JsonSerializer.SerializeToElement(f.Snapshot(now));
+        Assert.Equal("Second Raider", snapshot.GetProperty("target").GetString());
+        var range = Assert.IsType<RangeInverter.RangeEstimate>(f.RangeEstimate(now));
+        Assert.Equal((10, "unknown"), (range.Shots, range.Regime));
+    }
+
+    [Fact]
     public void Cadence_WithTooFewShots_IsNotConfident_AndAStoppedStreamCountsNothing()
     {
         var c = EnemyCounter.Count("x", Train(2.5, 3, 0, 1.2), 2.5, T0.AddSeconds(3));

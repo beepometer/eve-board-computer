@@ -14,6 +14,7 @@ namespace EveBoardComputer.Computer;
 public sealed class AlertJournal
 {
     public const string FileName = "events.jsonl";
+    private const string RotatedFileName = "events.1.jsonl";
 
     /// <summary>Entries kept in memory (and read back from the file at start).</summary>
     public const int Keep = 300;
@@ -63,7 +64,7 @@ public sealed class AlertJournal
     {
         if (Recent(Keep).Find(a => a.Id == id) is { } recent) return recent;
         if (_folder is null || Path is not { } path) return null;
-        foreach (var file in new[] { path, System.IO.Path.Combine(_folder, "events.1.jsonl") })
+        foreach (var file in new[] { path, System.IO.Path.Combine(_folder, RotatedFileName) })
         {
             try
             {
@@ -115,7 +116,17 @@ public sealed class AlertJournal
     {
         if (_loaded) return;
         _loaded = true;
-        if (Path is not { } path) return;
+        if (_folder is null || Path is not { } path) return;
+        var active = ReadRecent(path, Keep);
+        if (active.Count < Keep)
+            foreach (var a in ReadRecent(System.IO.Path.Combine(_folder, RotatedFileName), Keep - active.Count))
+                Remember(a);
+        foreach (var a in active)
+            Remember(a);
+    }
+
+    private static List<Alert> ReadRecent(string path, int count)
+    {
         try
         {
             // Only the end matters: read the last part of a long journal
@@ -129,10 +140,11 @@ public sealed class AlertJournal
             while (reader.ReadLine() is { } line)
                 if (line.Length > 0 && FromLine(line) is { } a)
                     lines.Add(a);
-            foreach (var a in lines.TakeLast(Keep))
-                Remember(a);
+            if (skipFirst && lines.Count < count)
+                return ReadFile(path).TakeLast(count).ToList();
+            return lines.TakeLast(count).ToList();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* a missing or locked journal starts empty */ }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
     }
 
     private void Write(Alert alert)
@@ -141,7 +153,7 @@ public sealed class AlertJournal
         Directory.CreateDirectory(_folder);
         var info = new FileInfo(path);
         if (info.Exists && info.Length > RotateAt)
-            File.Move(path, System.IO.Path.Combine(_folder, "events.1.jsonl"), overwrite: true);
+            File.Move(path, System.IO.Path.Combine(_folder, RotatedFileName), overwrite: true);
         JsonLineAppend.Write(path, ToLine(alert));
     }
 }

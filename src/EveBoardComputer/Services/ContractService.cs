@@ -200,7 +200,7 @@ public sealed class ContractService
             foreach (var (id, c) in data.Where(kv => kv.Value.Expires > DateTime.UtcNow))
                 _items[id] = c;
         }
-        catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
             _logger.LogDebug(ex, "Contract cache unreadable; starting fresh");
         }
@@ -219,7 +219,7 @@ public sealed class ContractService
                 JsonSerializer.Serialize(gz, _items.ToDictionary(kv => kv.Key, kv => kv.Value));
             File.Move(tmp, _cacheFile, true);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogDebug(ex, "Contract cache not saved");
         }
@@ -252,27 +252,26 @@ public static partial class ContractAppraiser
         var warnings = new List<string>();
         string Name(long t) => sde.Types.GetValueOrDefault(t)?.Name ?? $"type {t}";
 
-        double unvaluedShare = 0;
-        Line Value(ContractItem i, out double v, out double r)
+        Line Value(ContractItem i, out double? v, out double? r)
         {
-            v = r = 0;
+            v = r = null;
             if (i.IsBlueprintCopy == true)
                 return new Line(Name(i.TypeId) + " (copy)", i.Quantity, null, $"blueprint copy, {i.Runs} runs: no market price");
             if (IsMutated(sde, i.TypeId))
                 return new Line(Name(i.TypeId), i.Quantity, null, "mutated (abyssal) module: its rolled stats decide the price");
+            if (buy.TryGetValue(i.TypeId, out var bid) && double.IsFinite(bid) && bid > 0)
+                r = bid * i.Quantity;
             if (!sell.TryGetValue(i.TypeId, out var unit) || !double.IsFinite(unit) || unit <= 0)
                 return new Line(Name(i.TypeId), i.Quantity, null, "no market price");
             v = unit * i.Quantity;
-            r = buy.GetValueOrDefault(i.TypeId) * i.Quantity;
             return new Line(Name(i.TypeId), i.Quantity, Math.Round(unit, 2), null);
         }
 
-        double value = 0, resale = 0;
+        double? value = 0, resale = 0;
         var included = new List<Line>();
         foreach (var i in items.Where(i => i.IsIncluded))
         {
             var line = Value(i, out var v, out var r);
-            if (line.UnitValue is null) unvaluedShare++;
             value += v;
             resale += r;
             included.Add(line);
@@ -282,14 +281,14 @@ public static partial class ContractAppraiser
         foreach (var i in items.Where(i => !i.IsIncluded))
         {
             var line = Value(i, out var v, out _);
-            askedValue += line.UnitValue is null ? null : v;
+            askedValue += v;
             asked.Add(line);
         }
         if (asked.Count > 0)
         {
             var summary = string.Join(", ", asked.Select(a => $"{a.Quantity}× {a.Name}"));
             warnings.Add(askedValue is { } known
-                ? $"You must also hand over {summary} (worth {Isk(known)})."
+                ? $"You must also hand over {summary} (worth {Format.Isk(known)})."
                 : $"You must also hand over {summary} (market value unknown).");
         }
 
@@ -313,13 +312,13 @@ public static partial class ContractAppraiser
         if (c.DateExpired < DateTime.UtcNow.AddHours(2))
             warnings.Add($"Expires {c.DateExpired:HH:mm} UTC.");
 
-        var unvalued = included.Count > 0 && unvaluedShare / included.Count >= 0.5;
-        if (askedValue is not { } handInCost)
-            return new Appraisal(price, null, null, null, null, included, asked, warnings, unvalued);
+        var net = value - askedValue;
+        var discount = net is { } n && value is { } replacement
+            ? replacement > 0 ? Math.Round(100 * (n - price) / replacement, 1) : 0 : (double?)null;
+        return new Appraisal(price, Rounded(net), Rounded(resale - askedValue), Rounded(net - price),
+            discount, included, asked, warnings, value is null);
 
-        var net = value - handInCost;
-        return new Appraisal(price, Math.Round(net), Math.Round(resale - handInCost), Math.Round(net - price),
-            value > 0 ? Math.Round(100 * (net - price) / value, 1) : 0, included, asked, warnings, unvalued);
+        static double? Rounded(double? amount) => amount is { } known ? Math.Round(known) : null;
     }
 
     /// <summary>The longest item or ship name in the title (whole words), if any.</summary>
@@ -339,12 +338,4 @@ public static partial class ContractAppraiser
 
     [GeneratedRegex(@"[\p{L}\p{N}'\-]+")]
     private static partial Regex Word();
-
-    public static string Isk(double v) => Math.Abs(v) switch
-    {
-        >= 1e9 => $"{v / 1e9:0.##}B",
-        >= 1e6 => $"{v / 1e6:0.#}M",
-        >= 1e3 => $"{v / 1e3:0}k",
-        _ => $"{v:0}"
-    };
 }

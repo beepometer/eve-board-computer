@@ -92,10 +92,14 @@ public sealed class BriefingFeature : IBoardFeature
         {
             var queue = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop) ?? [];
             var end = queue.Select(q => q.FinishDate).OfType<DateTime>().DefaultIfEmpty().Max();
-            if (queue.Count == 0)
+            var now = Now;
+            if (queue.Count == 0 || end != default && end <= now)
                 lines.Add("Your skill queue is empty.");
-            else if (end != default && end - Now < TimeSpan.FromHours(24))
-                lines.Add($"Skill queue ends in {Math.Max(1, (int)(end - Now).TotalHours)} hours.");
+            else if (end != default && end - now < TimeSpan.FromHours(24))
+            {
+                var hours = Math.Max(1, (int)(end - now).TotalHours);
+                lines.Add($"Skill queue ends in {hours} {(hours == 1 ? "hour" : "hours")}.");
+            }
         }
 
         // Money: change since about a day ago, from the history snapshots

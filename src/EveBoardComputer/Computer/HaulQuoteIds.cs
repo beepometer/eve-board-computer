@@ -13,7 +13,7 @@ public sealed class HaulQuoteIds(ComputerOptions options)
         var key = RandomNumberGenerator.GetBytes(32);
         AssistantFile.Write(path, key);
         return key;
-    }));
+    }), LazyThreadSafetyMode.PublicationOnly);
 
     internal string Issue(HaulBoardRoute route, DateTimeOffset origin, DateTimeOffset destination)
     {

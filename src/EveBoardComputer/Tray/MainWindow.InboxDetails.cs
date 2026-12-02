@@ -4,6 +4,7 @@ using System.Windows.Forms;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using EveBoardComputer.WebUi;
@@ -16,7 +17,7 @@ internal sealed partial class MainWindow
 {
     private ContractMatch? _contract;
 
-    private static string Price(double value) => $"{ContractAppraiser.Isk(value)} ISK";
+    private static string Price(double value) => $"{Format.Isk(value)} ISK";
 
     private void ShowContract(ContractMatch match)
     {
@@ -40,7 +41,7 @@ internal sealed partial class MainWindow
         card.Controls.Add(Section(match.Name));
         card.Controls.Add(Caption($"#{match.ContractId} · {pilot?.Name ?? "Pilot unavailable"}"));
         card.Controls.Add(Caption(match.Location, color: Theme.Text));
-        card.Controls.Add(Caption($"{match.PickupRisk} · {match.Security:0.0} sec"
+        card.Controls.Add(Caption($"{match.PickupRisk} · {Galaxy.DisplaySecurity(match.Security)} sec"
             + (match.Jumps is { } jumps ? $" · {jumps} {(jumps == 1 ? "jump" : "jumps")}" : ""),
             color: match.Security < 0.5 ? Theme.Warn : Theme.Dim));
         card.Controls.Add(Row(DataField(match.Buyout ? "Buyout" : "Price"), DataField($"{match.Price:N2} ISK", 170)

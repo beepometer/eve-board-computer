@@ -474,29 +474,44 @@ public sealed partial class RouteFeature : IBoardFeature
                 if (Watch.Current is { } route && State(fix, route) == "watching"
                     && RouteWatch.TravelLegs(route.Systems, route.Index, 3)
                         .FirstOrDefault(l => l.System == report.System && (l.Prev == report.Other || l.Next == report.Other)) is { } leg)
-                    RecordWarning(fix, leg, leg.Prev == report.Other ? "arrival" : "departure",
+                    RecordWarning(fix, route, leg, leg.Prev == report.Other ? "arrival" : "departure",
                         report.Channel, report.At, report.Observed, alert);
             }
         }
 
-        private void RecordWarning(PilotFix fix, RouteWatch.Leg leg, string side, string source, DateTime at,
+        private void RecordWarning(PilotFix fix, RouteWatch.State route, RouteWatch.Leg leg, string side, string source, DateTime at,
             DateTime? received, Alert? alert)
         {
             if (alert is not null && _owner._settings.Current.WarningLeadTime)
-                LeadTime?.Record(fix, leg, side, source, at, received, alert.Time, _lastCrossing);
+                lock (_routeGate)
+                    if (Watch.Current?.TripId == route.TripId)
+                        LeadTime?.Record(fix, leg, side, source, at, received, alert.Time, _lastCrossing);
         }
 
         internal void Step()
         {
-            lock (_routeGate) CheckGates(Fix);
+            PilotFix fix;
+            RouteWatch.State? route;
+            Action? announceStop;
+            RouteNotice? restored;
+            var now = Now;
+            lock (_routeGate)
+            {
+                fix = Fix;
+                FollowMoves(now, fix);
+                announceStop = PrepareAutopilotStop(fix, now);
+                restored = _restoredWarning;
+                _restoredWarning = null;
+                route = Watch.Current;
+                if (State(fix, route) != "watching") route = null;
+            }
+            if (restored is not null) Announce(restored, RerouteWarning);
+            announceStop?.Invoke();
+            if (route is not null && fix.Sde is { } sde) CheckGates(fix, route, sde, now);
         }
 
-        private void CheckGates(PilotFix fix)
+        private void CheckGates(PilotFix fix, RouteWatch.State route, SdeLite sde, DateTime now)
         {
-            var now = Now;
-            FollowMoves(now, fix);
-            CheckAutopilotStop(fix, now);
-            if (Watch.Current is not { } route || State(fix, route) != "watching" || fix.Sde is not { } sde) return;
             var threats = _owner._killfeed.Threats;
             var legs = RouteWatch.TravelLegs(route.Systems, route.Index, 3).ToList();
             var camps = _owner._killfeed.RouteCamps(legs, sde, now);
@@ -529,8 +544,8 @@ public sealed partial class RouteFeature : IBoardFeature
                         $"Gate kill on {gate} in {system}, {ahead} ahead.",
                         key: $"route-kill:{last.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(15),
                         facts: new AlertFacts("route.gate_kill_ahead", p, leg.System, gate,
-                            new { gate_id = last.GateId, jumps = leg.Jumps, side, kills = onGate.Count(), minutes_ago = minutes, last_kill = last.Time, route = Watch.Current?.Source }, fix.Who?.CharacterId));
-                    RecordWarning(fix, leg, side!, "Killmails", last.Time, last.Received, alert);
+                            new { gate_id = last.GateId, jumps = leg.Jumps, side, kills = onGate.Count(), minutes_ago = minutes, last_kill = last.Time, route = route.Source }, fix.Who?.CharacterId));
+                    RecordWarning(fix, route, leg, side!, "Killmails", last.Time, last.Received, alert);
                 }
             }
         }
@@ -621,15 +636,17 @@ public sealed partial class RouteFeature : IBoardFeature
 
         internal bool WarnCampOnRoute(ThreatField.Camp camp, PilotFix fix)
         {
+            RouteWatch.State? route;
             lock (_routeGate)
             {
                 FollowMoves(Now, fix);
-                if (Watch.Current is not { } route || State(fix, route) != "watching" || fix.Sde is not { } sde)
-                    return false;
-                var leg = RouteWatch.TravelLegs(route.Systems, route.Index, 3)
-                    .FirstOrDefault(l => l.System == camp.SystemId && l.Side(sde, camp.GateId) is not null);
-                return leg is not null && WarnCamp(camp, leg, sde, fix, route);
+                route = Watch.Current;
+                if (route is null || State(fix, route) != "watching") return false;
             }
+            if (fix.Sde is not { } sde) return false;
+            var leg = RouteWatch.TravelLegs(route.Systems, route.Index, 3)
+                .FirstOrDefault(l => l.System == camp.SystemId && l.Side(sde, camp.GateId) is not null);
+            return leg is not null && WarnCamp(camp, leg, sde, fix, route);
         }
 
         private AlertDelivery? NextGateDelivery(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde, PilotFix fix, RouteWatch.State route)
@@ -673,7 +690,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
                         last_kill = camp.LastKill, smartbombs = camp.Smartbombs, route = route.Source,
                         attribution = camp.Cyno }, fix.Who?.CharacterId), delivery: delivery);
-            RecordWarning(fix, leg, side!, GateReport.CampSource(camp), camp.LastKill, camp.Received, alert);
+            RecordWarning(fix, route, leg, side!, GateReport.CampSource(camp), camp.LastKill, camp.Received, alert);
             return alert is not null;
         }
     }

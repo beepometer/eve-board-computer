@@ -192,12 +192,14 @@ internal sealed partial class MainWindow
         var initialRoster = TradingRoster();
         IReadOnlyList<StoredCharacter> target = _allTraders ? initialRoster
             : SelectedPilot(TradingPilot(), initialRoster) is { } initial ? [initial] : [];
+        StoredCharacter? OpportunityPilot() => _allTraders ? null : target.FirstOrDefault();
+        var opportunityPilotId = OpportunityPilot()?.CharacterId;
         var hasTarget = target.Count > 0;
         (long, long)? exitOrder = null;
         long lastMinute = -1;
         var firstLoad = true;
 
-        var opportunities = CreateOpportunities(() => _allTraders ? null : target.FirstOrDefault(), ct,
+        var opportunities = CreateOpportunities(OpportunityPilot, ct,
             out var openOpportunityMatch, out var tickOpportunities, out var invalidateOpportunityPilot);
         opportunities.Visible = false;
         list.Controls.Add(opportunities);
@@ -238,8 +240,6 @@ internal sealed partial class MainWindow
             _locatingTradingOrder = false;
             review = _tradingDemo;
             closed = _closedTradingDemo;
-            RenderSummary();
-            invalidateOpportunityPilot();
             _ = Load();
         };
         BindAction(ordersTab, () => SetView(TradingView.Orders));
@@ -303,10 +303,8 @@ internal sealed partial class MainWindow
                 {
                     review = null;
                     closed = null;
-                    invalidateOpportunityPilot();
                     _tradingSelection = null;
                     _locatingTradingOrder = false;
-                    RenderSummary();
                 }
                 firstLoad = false;
                 _ = Load();
@@ -402,6 +400,13 @@ internal sealed partial class MainWindow
             loading = true;
             picker.Enabled = refresh.Enabled = false;
             tabs.Enabled = orderFilters.Enabled = performanceFilters.Enabled = false;
+            var newPilotId = OpportunityPilot()?.CharacterId;
+            if (newPilotId != opportunityPilotId)
+            {
+                opportunityPilotId = newPilotId;
+                RenderSummary();
+                invalidateOpportunityPilot();
+            }
             var choices = new List<TradingChoice> { new(null, followed?.Name ?? "No pilot"), new(0, "All trading characters") };
             choices.AddRange(roster.Where(c => c.CharacterId != followed?.CharacterId).Select(c => new TradingChoice(c.CharacterId, c.Name)));
             if (_tradingPilotId is { } selectedId && selectedId == followed?.CharacterId)

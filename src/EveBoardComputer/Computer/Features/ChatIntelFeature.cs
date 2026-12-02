@@ -47,12 +47,14 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     private readonly ReporterReliability? _reporters;
+    private readonly KillfeedFeature? _killfeed;
 
     /// <param name="reporters">Optional intel report counts.</param>
     public ChatIntelFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, EveClientProbe client, TimeProvider? time = null,
-        ReporterReliability? reporters = null)
+        ReporterReliability? reporters = null, KillfeedFeature? killfeed = null)
     {
         _reporters = reporters;
+        _killfeed = killfeed;
         _time = time ?? TimeProvider.System;
         _sources = sources;
         _settings = settings;
@@ -81,7 +83,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var config = _settings.Current;
         if (!config.Enabled || !config.ChatIntel)
             return;
-        _reporters?.Expire(Now, config.Killfeed);
+        _reporters?.Expire(Now, config.Killfeed, HasCoverage);
         var channels = config.IntelChannels;
         _source ??= _sources.Open(LogKind.Chat);
         var read = _source.Read(Now, f => f.Channel is { } ch && MatchesChannel(ch, channels));
@@ -101,6 +103,9 @@ public sealed partial class ChatIntelFeature : IBoardFeature
             }
         }
     }
+
+    private bool HasCoverage(long system, DateTime from, DateTime through)
+        => _killfeed?.CoveredThrough(system, from) >= through;
 
     internal static bool MatchesChannel(string channel, IEnumerable<string> matches)
         => matches.Any(match => channel.Contains(match, StringComparison.OrdinalIgnoreCase));
@@ -229,10 +234,11 @@ public sealed partial class ChatIntelFeature : IBoardFeature
                 continue;
             }
             var hasClear = ClearWords().IsMatch(clause);
-            var hasHostiles = HostileWords().IsMatch(clause);
+            var affirmative = NegatedHostileWords().Replace(clause, " ");
+            var hasHostiles = HostileWords().IsMatch(affirmative);
             var status = hasHostiles ? IntelStatus.Hostile
                 : hasClear && !UncertainClear().IsMatch(clause) ? IntelStatus.Clear
-                : !hasClear && mentions.Count == 1 ? IntelStatus.Hostile
+                : !hasClear && affirmative == clause && mentions.Count == 1 ? IntelStatus.Hostile
                 : IntelStatus.Raw;
             var id = systems[0];
             if (other is { } destination && status != IntelStatus.Raw)
@@ -326,8 +332,13 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     [GeneratedRegex(@"^(.+?)\s+gate\s+in\s+", RegexOptions.IgnoreCase)]
     private static partial Regex GateIn();
 
-    [GeneratedRegex(@"\+\s*\d|\b(red[s]?|hostile[s]?|camp(?:ed)?|neut[s]?)\b", RegexOptions.IgnoreCase)]
+    private const string HostileTerm = @"(?:reds?|hostiles?|camp(?:ed|s)?|neuts?)";
+
+    [GeneratedRegex(@"\+\s*\d|\b" + HostileTerm + @"\b", RegexOptions.IgnoreCase)]
     private static partial Regex HostileWords();
+
+    [GeneratedRegex(@"\b(?:no|not)\s+" + HostileTerm + @"(?:\s+(?:or|and)\s+" + HostileTerm + @")*\b", RegexOptions.IgnoreCase)]
+    private static partial Regex NegatedHostileWords();
 
     [GeneratedRegex(@"[?]|\b(?:not|maybe)\b", RegexOptions.IgnoreCase)]
     private static partial Regex UncertainClear();

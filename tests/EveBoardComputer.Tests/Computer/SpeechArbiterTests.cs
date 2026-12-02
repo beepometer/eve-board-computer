@@ -106,6 +106,34 @@ public sealed class SpeechArbiterTests
     }
 
     [Fact]
+    public async Task CombatSpeechPlaysWhenAnotherCueArrivesDuringValidation()
+    {
+        var arbiter = new SpeechArbiter();
+        var next = new SpeechArbiter.Item("Scrambled.", 2, "combat", T0) { IsCurrentAtPlayback = () => false };
+        arbiter.Add(new("Hold.", 2, "route", T0)
+        {
+            Expires = T0.AddMinutes(1),
+            IsCurrent = () => { arbiter.Add(next, -1); return false; }
+        }, -1);
+        arbiter.Add(new("Pointed.", 2, "combat", T0) { IsCurrentAtPlayback = () => true }, -1);
+
+        var now = T0.AddSeconds(1);
+        var played = new List<string>();
+        await SpeechService.PlayBatchAsync(arbiter.TakeForPlayback(now, inCombat: true), Play);
+        Assert.Equal(["Pointed."], played);
+        Assert.Equal(1, arbiter.Pending);
+        await SpeechService.PlayBatchAsync(arbiter.TakeForPlayback(now, inCombat: true), Play);
+        Assert.Equal(["Pointed."], played);
+        Assert.Equal(0, arbiter.Pending);
+
+        Task<bool> Play(string text, int priority)
+        {
+            played.Add(text);
+            return Task.FromResult(true);
+        }
+    }
+
+    [Fact]
     public void BurstIsSpokenAsAWhole()
     {
         var a = new SpeechArbiter();

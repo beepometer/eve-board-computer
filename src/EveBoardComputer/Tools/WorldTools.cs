@@ -132,7 +132,7 @@ public static class WorldTools
                     agent_level = agent?.Level,
                     corporation = agent is null ? null : sde.CorpNames.GetValueOrDefault(agent.CorporationId),
                     system = sde.Systems.GetValueOrDefault(system)?.Name,
-                    security = sde.Systems.TryGetValue(system, out var s) ? Math.Round(s.Security, 1, MidpointRounding.AwayFromZero) : (double?)null,
+                    security = sde.Systems.TryGetValue(system, out var s) ? Galaxy.RoundSecurity(s.Security) : (double?)null,
                     jumps = dist is not null && dist.TryGetValue(system, out var j) ? j : (int?)null,
                     restart_days = a.RestartSeconds is { } r ? Math.Round(r / 86400.0, 1) : (double?)null
                 };

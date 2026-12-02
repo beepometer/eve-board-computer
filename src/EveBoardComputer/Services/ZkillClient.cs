@@ -208,6 +208,19 @@ public sealed class ZkillClient : IKillHistory
         return page with { Kills = page.Kills.Where(kill => kill.SolarSystemId == system).ToList() };
     }
 
+    internal async Task<ZkillRecentKills> RecentSystemKillWindowAsync(SdeLite map, long system, TimeSpan window, CancellationToken ct)
+    {
+        var seconds = (int)Math.Ceiling((window + HistoryDelay).TotalHours) * 3600;
+        var page = await RecentSystemKillsAsync(map, system, seconds, ct);
+        var through = page.CoverageThrough;
+        var from = through - window;
+        return page with
+        {
+            Kills = page.Kills.Where(kill => kill.KillmailTime >= from && kill.KillmailTime <= through).ToList(),
+            IsPartial = page.IsPartial || page.Kills.Any(kill => kill.KillmailTime == default)
+        };
+    }
+
     private async Task<ZkillRecentKills> RecentKillsAsync(string entity, long id, int pastSeconds, CancellationToken ct)
     {
         // zKillboard requires pastSeconds to be a multiple of 3600
@@ -400,7 +413,10 @@ public sealed class ZkillClient : IKillHistory
 
 }
 
-public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPartial, DateTime Observed);
+public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPartial, DateTime Observed)
+{
+    internal DateTime CoverageThrough => Observed - ZkillClient.HistoryDelay;
+}
 
 /// <summary>zKillboard said "slow down" (429/403/420) or is failing (5xx); RetryAfter when it said how long.</summary>
 public sealed class ZkillBusyException(int status, TimeSpan? retryAfter)

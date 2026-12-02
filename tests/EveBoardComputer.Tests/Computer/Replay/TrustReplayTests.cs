@@ -1,4 +1,8 @@
+using System.Net;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Models;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit.Abstractions;
 
@@ -151,7 +155,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
             KillmailId = 99001, KillmailTime = last, SolarSystemId = ReplayEngine.Tama,
             Victim = new EveBoardComputer.Models.KillmailVictim { CharacterId = 90000001, ShipTypeId = 587 }
         });
-        Advance(last.AddSeconds(46));
+        Advance(last.AddSeconds(56));
         await replay.Trust.StepAsync(stop);
         var debrief = Assert.Single(replay.Trust.Debriefs.All());
         Assert.Contains("Tank fading after a tackle attempt from Hostile Pilot.", debrief.Change);
@@ -160,6 +164,120 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         var autopsy = Assert.Single(replay.Trust.Autopsies.All());
         Assert.Contains(autopsy.Timeline, e => e.At == last && e.Text == "Tackle attempt · Hostile Pilot");
         Assert.Equal(last, autopsy.PointOfNoReturn);
+    }
+
+    [Fact]
+    public async Task DelayedHitExtendsTheSameFightBeforeDebrief()
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig());
+        replay.Pilot.SetWho(new StoredCharacter(90000001, "Demo Pilot", "", [], Start));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.GameLog.HandleCombat("[ 2026.11.28 20:58:00 ] (combat) 100 from Hostile Pilot[RDLN](Sabre) - Hits");
+        await replay.Trust.StepAsync(default);
+
+        replay.Time.SetUtcNow(Start.AddSeconds(45));
+        await replay.Trust.StepAsync(default);
+        Assert.Empty(replay.Trust.Debriefs.All());
+
+        var recording = replay.GameLog.Fight.Recording;
+        replay.Time.SetUtcNow(Start.AddSeconds(46));
+        replay.GameLog.HandleCombat("[ 2026.11.28 20:58:43 ] (combat) 50 from Hostile Pilot[RDLN](Sabre) - Hits");
+        Assert.Same(recording, replay.GameLog.Fight.Recording);
+        await replay.Trust.StepAsync(default);
+        replay.Time.SetUtcNow(Start.AddSeconds(98));
+        await replay.Trust.StepAsync(default);
+
+        var debrief = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal((Start, Start.AddSeconds(43), (long?)150), (debrief.Start, debrief.End, debrief.DamageIn));
+    }
+
+    [Theory]
+    [InlineData("Tama +3", "intel.report", PredictionOutcome.Right)]
+    [InlineData("Tama clear", "intel.clear", PredictionOutcome.Wrong)]
+    public void NpcOnlyPublicKillDoesNotSettleIntel(string message, string rule, string outcome)
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var ledger = replay.Trust.Ledger;
+        replay.Chat.HandleIntel("Tama Intel", $"[ 2026.11.28 20:58:00 ] Scout > {message}");
+        Assert.Contains(ledger.Pending(), p => p.RuleId == rule);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(10));
+        PublicKill(replay, 1, ReplayEngine.Tama, new ZkillAttacker { CorporationId = 1000125 });
+        Assert.Empty(ledger.Outcomes());
+        Assert.Contains(ledger.Pending(), p => p.RuleId == rule);
+
+        PublicKill(replay, 2, ReplayEngine.Tama, new ZkillAttacker { CharacterId = 2120000009 });
+        Assert.Contains(ledger.Outcomes(), o => o.Prediction.RuleId == rule && o.Outcome == outcome);
+    }
+
+    [Fact]
+    public void GangDistanceUsesThePilotWhoReceivedTheWarning()
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig());
+        var first = new StoredCharacter(90000001, "First Pilot", "", [], Start);
+        var second = new StoredCharacter(90000002, "Second Pilot", "", [], Start);
+        replay.Pilot.SetRoster([first, second], first);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, () => 5, characterId: first.CharacterId);
+        replay.Pilot.MoveTo(ReplayEngine.Jita, () => 5, characterId: second.CharacterId);
+        var ledger = replay.Trust.Ledger;
+        const long attacker = 2120000009;
+        replay.Get<AlertBus>().Raise(2, "killfeed", "Gang closing", facts: new AlertFacts("threat.gang",
+            Payload: new { closing = true, attacker_ids = new[] { attacker } }));
+        Assert.Equal(first.CharacterId, Assert.Single(ledger.Pending()).CharacterId);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(10));
+        replay.Pilot.SetRoster([first, second], second);
+        PublicKill(replay, 1, ReplayEngine.Jita, new ZkillAttacker { CharacterId = attacker });
+        Assert.Empty(ledger.Outcomes());
+        Assert.Single(ledger.Pending());
+
+        replay.Pilot.SetRoster([first, second], first);
+        PublicKill(replay, 2, ReplayEngine.Kedama, new ZkillAttacker { CharacterId = attacker });
+        Assert.Equal(PredictionOutcome.Right, Assert.Single(ledger.Outcomes()).Outcome);
+    }
+
+    private static void PublicKill(ReplayEngine replay, long id, long system, ZkillAttacker attacker)
+        => replay.Killfeed.ProcessKill(new LiveKill
+        {
+            KillmailId = id,
+            Esi = new LiveKillEsi { KillmailTime = replay.Time.GetUtcNow().UtcDateTime, SolarSystemId = system, Attackers = [attacker] }
+        }, notify: false);
+
+    [Fact]
+    public async Task FailedKillmailDetailKeepsSuccessfulLossAndRetries()
+    {
+        var (esi, handler) = TestEsiClientFactory.Create();
+        using var client = esi;
+        using var replay = new ReplayEngine(Start, new ComputerConfig(), esi,
+            configure: b => b.Services.AddSingleton<IPilotKillmails, EsiPilotKillmails>());
+        var pilot = new StoredCharacter(90000001, "Demo Pilot", "refresh", ["esi-killmails.read_killmails.v1"], Start);
+        replay.Get<TokenStore>().Upsert(pilot);
+        replay.Get<EveSsoService>().SeedAccessToken(pilot.CharacterId, "test-pilot", TimeSpan.FromHours(1));
+        replay.Pilot.SetWho(pilot);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        const string hash = "0123456789abcdef0123456789abcdef01234567";
+        var refs = new[] { new { killmail_id = 111, killmail_hash = hash }, new { killmail_id = 222, killmail_hash = hash } };
+        handler.QueueJsonResponse(refs)
+            .QueueJsonResponse(new { killmail_id = 111, killmail_time = Start, solar_system_id = ReplayEngine.Tama,
+                victim = new { character_id = pilot.CharacterId, ship_type_id = 587 } })
+            .QueueResponse(HttpStatusCode.BadGateway);
+
+        replay.GameLog.HandleCombat("[ 2026.11.28 20:58:00 ] (combat) 100 from Hostile Pilot[RDLN](Sabre) - Hits");
+        await replay.Trust.StepAsync(default);
+        Assert.Equal("111", Assert.Single(replay.Trust.Autopsies.All()).Id);
+        Assert.Equal("ESI killmail check incomplete", replay.Trust.LossSource);
+
+        replay.Time.SetUtcNow(Start.AddSeconds(55));
+        await replay.Trust.StepAsync(default);
+        replay.Time.Advance(TimeSpan.FromSeconds(45));
+        handler.QueueJsonResponse(refs)
+            .QueueJsonResponse(new { killmail_id = 222, killmail_time = Start, solar_system_id = ReplayEngine.Tama });
+        await replay.Trust.StepAsync(default);
+        var paths = handler.Requests.Select(r => r.RequestUri!.AbsolutePath).ToList();
+        Assert.Single(paths, path => path.Contains("/killmails/111/"));
+        Assert.Equal(2, paths.Count(path => path.Contains("/killmails/222/")));
+        Assert.Equal("Your ESI killmails", replay.Trust.LossSource);
     }
 
     [Fact]

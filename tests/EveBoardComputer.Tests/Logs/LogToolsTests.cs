@@ -55,6 +55,45 @@ public sealed class LogToolsTests : IDisposable
     }
 
     [Fact]
+    public void GameLinesSkipsOldUnreadableHeadersAndLogsRemovedAfterEnumeration()
+    {
+        const string stale = "stale.txt";
+        const string first = "a-first.txt";
+        const string removed = "b-removed.txt";
+        const string last = "c-last.txt";
+        string FullPath(string name) => Path.Combine(_root, "Gamelogs", name);
+        var started = Now(30);
+        foreach (var name in new[] { stale, first, removed, last })
+            WriteSession(name, "Pilot", started, $"[ {Now()} ] (info) {name}");
+        File.SetLastWriteTimeUtc(FullPath(stale), DateTime.UtcNow.AddDays(-1));
+
+        using var locked = File.Open(FullPath(stale), FileMode.Open, FileAccess.Read, FileShare.None);
+        using var lines = _logs.GameLines(file: null, hours: 1, character: "Pilot").GetEnumerator();
+        Assert.True(lines.MoveNext());
+        Assert.Equal(first, lines.Current.File);
+        File.Delete(FullPath(removed));
+        Assert.True(lines.MoveNext());
+        Assert.Equal(last, lines.Current.File);
+        Assert.False(lines.MoveNext());
+    }
+
+    [Theory]
+    [InlineData(LogKind.Game, "20261128_230322.txt", null)]
+    [InlineData(LogKind.Chat, "Local_20261128_230322.txt", null)]
+    [InlineData(LogKind.Game, "20261128_230322_90000001.txt", 90000001L)]
+    [InlineData(LogKind.Chat, "Local_20261128_230322_90000001.txt", 90000001L)]
+    public void DescribeReadsCharacterIdOnlyAfterDateAndTime(LogKind kind, string name, long? expected)
+    {
+        var folder = kind == LogKind.Game ? "Gamelogs" : "Chatlogs";
+        File.WriteAllText(Path.Combine(_root, folder, name), "Listener: Test Pilot");
+
+        var log = _logs.Describe(_logs.Resolve(kind, name), kind);
+
+        Assert.Equal(expected, log.CharacterId);
+        Assert.Equal("Test Pilot", log.Listener);
+    }
+
+    [Fact]
     public async Task GamelogSummary_ParsesBountiesCombatAndMining()
     {
         WriteGamelog("20261128_193506_90000001.txt", "Test Pilot",
@@ -132,6 +171,30 @@ public sealed class LogToolsTests : IDisposable
         Assert.Contains("5,000 ISK added", result);
         Assert.DoesNotContain("Sarum", result);
         Assert.DoesNotContain("<b>", result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GamelogLineCursorKeepsOriginalWindowAfterAppend(bool namedFile)
+    {
+        const string file = "active.txt";
+        var time = Now(1);
+        WriteGamelog(file, "Pilot", $"[ {Now(2)} ] (info) Oldest", $"[ {time} ] (info) Newest");
+        Task<string> Read(string? cursor = null) => LogTools.ReadGamelog(_logs, LogTools.GamelogView.Lines,
+            file: namedFile ? file : null, last: 2, limit: 1, cursor: cursor);
+
+        using var first = JsonDocument.Parse(await Read());
+        Assert.Equal("Newest", first.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
+        File.AppendAllText(Path.Combine(_root, "Gamelogs", file), $"[ {time} ] (info) Appended\n");
+        WriteGamelog("later.txt", "Pilot", $"[ {Now()} ] (info) New file");
+
+        using var second = JsonDocument.Parse(await Read(first.RootElement.GetProperty("next_cursor").GetString()));
+        Assert.Equal("Oldest", second.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
+        Assert.Equal(2, second.RootElement.GetProperty("matching_lines").GetInt32());
+        Assert.False(second.RootElement.TryGetProperty("next_cursor", out _));
+        using var fresh = JsonDocument.Parse(await Read());
+        Assert.Equal(namedFile ? "Appended" : "New file", fresh.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
     }
 
     [Fact]

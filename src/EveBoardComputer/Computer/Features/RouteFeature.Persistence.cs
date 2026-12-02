@@ -6,9 +6,12 @@ namespace EveBoardComputer.Computer;
 
 public sealed partial class RouteFeature
 {
+    internal sealed class StopSaveException(Exception cause) : InvalidOperationException("Stop not saved. Retry.", cause);
+
     private sealed partial class PilotRoute
     {
         private bool _restorePending = true;
+        private RouteNotice? _restoredWarning;
 
         private sealed record SavedRoute(Guid Id, long PilotId, string? Destination, RouteWatch.State Watch,
             List<RouteService.Destination>? Waypoints, bool Stopped, RouteNotice? AvoidedCamp);
@@ -35,7 +38,7 @@ public sealed partial class RouteFeature
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _owner._logger?.LogWarning(ex, "Could not save route watch for {Pilot}", id);
-                if (requireSuccess) throw new InvalidOperationException("Stop not saved. Retry.", ex);
+                if (requireSuccess) throw new StopSaveException(ex);
             }
         }
 
@@ -98,8 +101,7 @@ public sealed partial class RouteFeature
                         _ended = change == RouteWatch.Change.Left ? "off_route" : "arrived";
                 }
                 SaveRoute(pilot.CharacterId);
-                if (_autoStopped && _avoidedCamp is { } warning)
-                    Announce(warning, RerouteWarning);
+                if (_autoStopped) _restoredWarning = _avoidedCamp;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {

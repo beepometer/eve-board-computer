@@ -151,7 +151,7 @@ public sealed class ContractWatchFeature : IBoardFeature
                 || (maxPrice is { } max && deal.Appraisal.Price <= max));
 
     internal static ContractMatch Describe(ContractFinder.Deal deal, long? characterId, DateTime checkedAt)
-        => new(deal.ContractId, characterId, MatchName(deal), deal.Location, Math.Round(deal.Security, 1), deal.Jumps,
+        => new(deal.ContractId, characterId, MatchName(deal), deal.Location, Sde.Galaxy.RoundSecurity(deal.Security), deal.Jumps,
             deal.Appraisal.Price, deal.Contract.Type == "auction", FullyPriced(deal) ? deal.Appraisal.Value : null,
             FullyPriced(deal) ? deal.Appraisal.DiscountPct : null, deal.Contract.DateExpired, checkedAt, deal.Appraisal.Included, deal.SystemId);
 
@@ -176,7 +176,7 @@ public sealed class ContractWatchFeature : IBoardFeature
             var where = sde.Systems.GetValueOrDefault(d.SystemId)?.Name ?? d.Location;
             var jumps = d.Jumps is { } j ? $", {j} jump{(j == 1 ? "" : "s")}" : "";
             if (alerts.Raise(1, "market",
-                $"Contract: {what} · {ContractAppraiser.Isk(match.Price)} ISK · {d.Location}",
+                $"Contract: {what} · {Format.Isk(match.Price)} ISK · {d.Location}",
                 $"Contract find. {what} in {where}{jumps}.",
                 key: $"contract:{d.ContractId}", cooldown: TimeSpan.FromDays(30),
                 facts: new AlertFacts("contract.find", null, d.SystemId, what,

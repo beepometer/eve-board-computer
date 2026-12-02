@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Services;
@@ -59,11 +60,69 @@ public sealed class EconomyToolsTests
         using var result = JsonDocument.Parse(oreValues ? await EconomyTools.Reprocess(data.Service, market, me, "Veldspar", view: EconomyTools.ReprocessView.OreRank)
             : await EconomyTools.Reprocess(data.Service, market, me, "Veldspar", yield: 1));
         var row = Assert.Single(result.RootElement.GetProperty(oreValues ? "ores" : "items").EnumerateArray());
-        Assert.Equal("missing_buy_prices", row.GetProperty("status").GetString());
+        Assert.Equal(oreValues ? "missing_buy_prices" : "empty", row.GetProperty("status").GetString());
         Assert.True(row.TryGetProperty(oreValues ? "isk_per_m3_raw" : "sell_as_is", out _));
         Assert.False(row.TryGetProperty(oreValues ? "isk_per_m3_reprocessed" : "reprocessed_value", out _));
         Assert.False(row.TryGetProperty(oreValues ? "best" : "better", out _));
         Assert.False(result.RootElement.TryGetProperty("total_best", out _));
+    }
+
+    [Theory]
+    [InlineData(999, 1, null)]
+    [InlineData(998, 1, "insufficient_depth")]
+    [InlineData(999, 2, "partial")]
+    public async Task ReprocessLotRequiresCompleteDepthAndPricesAcrossBids(int secondBidVolume, int requiredPages, string? status)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.PortionSizes[587] = 1000;
+        sde.TypeMaterials[587] = [new(34, 1000)];
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        object Bid(double price, int volume, int minimum = 1) => new
+        {
+            price, order_id = (long)price, location_id = 60003760, volume_remain = volume, min_volume = minimum, is_buy_order = true
+        };
+        handler.QueueJsonResponse(new[] { Bid(3, 100), Bid(2, 1000) });
+        handler.QueueJsonResponse(new[] { Bid(200, 2000, 2000), Bid(100, 1), Bid(1, secondBidVolume) }, pages: requiredPages);
+        if (requiredPages > 1) handler.Queue404();
+
+        using var result = JsonDocument.Parse(await EconomyTools.Reprocess(data.Service, market, null!, "Rifter x1050", yield: 1));
+        var row = result.RootElement.GetProperty("items")[0];
+        Assert.Equal(2200, row.GetProperty("sell_as_is").GetDouble());
+        Assert.Equal(150, row.GetProperty("leftover_proceeds").GetDouble());
+        if (status is null)
+        {
+            Assert.Equal(1249, row.GetProperty("reprocessed_value").GetDouble());
+            Assert.Equal("sell", row.GetProperty("better").GetString());
+            Assert.Equal(2200, result.RootElement.GetProperty("total_best").GetDouble());
+        }
+        else
+        {
+            Assert.Equal(status, row.GetProperty("status").GetString());
+            Assert.False(row.TryGetProperty("reprocessed_value", out _));
+            Assert.False(row.TryGetProperty("better", out _));
+            Assert.False(result.RootElement.TryGetProperty("total_best", out _));
+        }
+    }
+
+    [Fact]
+    public async Task ReprocessLotDoesNotCountSharedBidDepthTwice()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.TypeMaterials[587] = [new(34, 10)];
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        object Bid(int price, int volume) => new { price, location_id = 60003760, volume_remain = volume, is_buy_order = true };
+        handler.QueueJsonResponse(new[] { Bid(1, 100) }).QueueJsonResponse(new[] { Bid(2, 100) });
+
+        using var result = JsonDocument.Parse(await EconomyTools.Reprocess(data.Service, market, null!, "Rifter x10,Tritanium x100", yield: 1));
+        var root = result.RootElement;
+        Assert.Equal("REPROCESS", root.GetProperty("items")[0].GetProperty("better").GetString());
+        Assert.Equal(210, root.GetProperty("total_sell_as_is").GetDouble());
+        Assert.False(root.TryGetProperty("total_best", out _));
+        Assert.Equal("insufficient_depth", root.GetProperty("total_best_status").GetString());
     }
 
     [Theory]
@@ -137,7 +196,7 @@ public sealed class EconomyToolsTests
         var scout = new MockHttpMessageHandler().QueueJsonResponse(new[] { 1, 2, 4 }.Select(id => new
         {
             id = $"hole-{id}", out_system_name = "Thera", in_system_id = id, in_system_name = $"System {id}",
-            in_system_class = "hs", in_signature = $"SIG-00{id}", max_ship_size = "medium", remaining_hours = 7
+            in_system_class = "hs", in_signature = $"SYS-00{id}", out_signature = $"HUB-00{id}", max_ship_size = "medium", remaining_hours = 7
         }).ToArray());
         using var result = JsonDocument.Parse(await EconomyTools.WormholeShortcut(
             data.Service, null!, new Factory(scout), "System 4", "System 1", highSecOnly: true));
@@ -155,8 +214,59 @@ public sealed class EconomyToolsTests
         var shortcut = Assert.Single(shortcuts);
         Assert.Equal(2, shortcut.GetProperty("total_jumps").GetInt32());
         Assert.Equal(1, shortcut.GetProperty("saves").GetInt32());
-        Assert.StartsWith("System 1", shortcut.GetProperty("enter").GetString());
-        Assert.StartsWith("System 4", shortcut.GetProperty("exit").GetString());
+        Assert.Contains("System 1 (hs) sig SYS-001", shortcut.GetProperty("enter").GetString());
+        Assert.StartsWith("Thera sig HUB-004 to System 4", shortcut.GetProperty("exit").GetString());
+        Assert.Equal("SYS-004", shortcut.GetProperty("arrival_signature").GetString());
+    }
+
+    [Theory]
+    [InlineData(null, null, 1)]
+    [InlineData("max-age=300", -10, 1)]
+    [InlineData("max-age=0", 300, 2)]
+    [InlineData("no-store", 300, 2)]
+    [InlineData(null, 300, 1)]
+    [InlineData(null, -10, 2)]
+    public async Task WormholeShortcutPagesHonorFeedCachePolicy(string? policy, int? expiresInSeconds, int downloads)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        for (var id = 1; id <= 6; id++)
+        {
+            sde.Systems[id] = new($"System {id}", 0.9, 1, 1);
+            if (id > 1) sde.Gates[id] = id < 6 ? [id - 1, id + 1] : [id - 1];
+        }
+        sde.Gates[1] = [2];
+        sde.Index();
+        var signatures = new[] { 1, 2, 5, 6 }.Select(id => new
+        {
+            id = $"hole-{id}", out_system_name = "Thera", in_system_id = id, in_system_name = $"System {id}"
+        }).ToArray();
+        var scout = new MockHttpMessageHandler();
+        for (var i = 0; i < downloads; i++)
+            scout.QueueResponse(HttpStatusCode.OK, signatures, cacheControl: policy,
+                expiresIn: expiresInSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scout.BeforeResponse = (_, ct) =>
+        {
+            started.TrySetResult();
+            return release.Task.WaitAsync(ct);
+        };
+        var factory = new Factory(scout);
+        Task<string> Read(string? cursor = null) => EconomyTools.WormholeShortcut(data.Service, null!, factory,
+            "System 6", "System 1", detail: "/shortcuts", limit: 1, cursor: cursor);
+
+        var firstRead = Read();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var concurrentRead = Read();
+        release.SetResult();
+        var firstResult = await firstRead;
+        Assert.Equal(firstResult, await concurrentRead);
+        using var first = JsonDocument.Parse(firstResult);
+        using var second = JsonDocument.Parse(await Read(first.RootElement.GetProperty("next_cursor").GetString()));
+        Assert.Equal(2, first.RootElement.GetProperty("data")[0].GetProperty("total_jumps").GetInt32());
+        Assert.Equal(3, second.RootElement.GetProperty("data")[0].GetProperty("total_jumps").GetInt32());
+        Assert.Equal(downloads, scout.Requests.Count);
     }
 
     private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory

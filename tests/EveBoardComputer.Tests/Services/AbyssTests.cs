@@ -289,6 +289,112 @@ public sealed class AbyssTests
     }
 
     [SdeFact]
+    public void AbyssLockSlotsRespectPilotTargetingSkills()
+    {
+        var (sde, dogma) = Data.Value;
+        var parsed = FitParser.Parse("[Retribution, fixture]", sde, dogma);
+        var engine = new FitEngine(dogma, sde, parsed.ShipTypeId);
+        engine.Wire();
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var weather = AbyssWeather.Resolve("firestorm", 1, 30, sde, dogma, zip);
+
+        Assert.Equal(5, engine.Get(engine.Ship, 192));
+        Assert.Equal(2, AbyssFit.Read(engine, parsed, weather, null).LockSlots);
+
+        engine.AddSkill(3429, 5);
+        engine.Wire();
+        Assert.Equal(5, AbyssFit.Read(engine, parsed, weather, null).LockSlots);
+    }
+
+    [SdeFact]
+    public void AncillaryShieldBoosterUsesCapacitorAfterChargesRunOut()
+    {
+        var (sde, dogma) = Data.Value;
+        var parsed = FitParser.Parse("[Rifter, fixture]\nSmall Ancillary Shield Booster, Navy Cap Booster 50", sde, dogma);
+        var (engine, _) = AllFive(parsed, sde, dogma);
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var weather = AbyssWeather.Resolve("firestorm", 1, 30, sde, dogma, zip);
+        var fit = AbyssFit.Read(engine, parsed, weather, null);
+        var booster = Assert.Single(fit.Modules);
+        var charge = booster.Charge!.Value;
+        var (bareEngine, _) = AllFive(parsed with { Modules = [parsed.Modules[0] with { ChargeTypeId = null }] }, sde, dogma);
+        var unchargedNeed = bareEngine.Get(Assert.Single(bareEngine.Modules), 6);
+        Assert.True(unchargedNeed > 0);
+        Assert.Equal(unchargedNeed, booster.UnchargedCap);
+        Assert.Equal(0, booster.Cap);
+
+        var dry = RunRepairUnderFire(fit with { Cap = 0, Cargo = new Dictionary<long, long> { [charge] = 1 } }, layer: 0);
+        Assert.Equal(booster.LoadedRepair * (booster.Loaded!.Value + 1), dry.DeliveredRepair, 5);
+        Assert.NotNull(dry.FirstMissedRep);
+
+        var funded = RunRepairUnderFire(fit with { Cap = unchargedNeed, Cargo = new Dictionary<long, long> { [charge] = 1 } }, layer: 0);
+        Assert.Equal(dry.DeliveredRepair + booster.Repair, funded.DeliveredRepair, 5);
+        Assert.Equal(0, funded.EndCap, 5);
+    }
+
+    [SdeTheory]
+    [InlineData(2, 1)]
+    [InlineData(4, 1)]
+    [InlineData(6, 2)]
+    public void PartialAncillaryArmorMagazineCombinesLoadedAndCargoPaste(int cargo, int chargedCycles)
+    {
+        var (sde, dogma) = Data.Value;
+        var parsed = FitParser.Parse("[Arbitrator, fixture]\nMedium Ancillary Armor Repairer, Nanite Repair Paste", sde, dogma);
+        parsed = parsed with { Modules = [parsed.Modules[0] with { LoadedQuantity = 2 }] };
+        var (engine, _) = AllFive(parsed, sde, dogma);
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var weather = AbyssWeather.Resolve("firestorm", 1, 30, sde, dogma, zip);
+        var fit = AbyssFit.Read(engine, parsed, weather, null);
+        var repairer = Assert.Single(fit.Modules);
+        Assert.Equal(4, repairer.ChargesPerCycle);
+        Assert.Equal(2, repairer.Loaded);
+
+        var room = RunRepairUnderFire(fit with
+        {
+            Cap = repairer.Cap * chargedCycles,
+            Cargo = new Dictionary<long, long> { [repairer.Charge!.Value] = cargo }
+        }, layer: 1);
+        Assert.Equal(repairer.LoadedRepair * chargedCycles, room.DeliveredRepair, 5);
+    }
+
+    private static AbyssSimulation.RoomResult RunRepairUnderFire(AbyssFit fit, int layer)
+    {
+        double[][] res = [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]];
+        double[] hp = layer == 0 ? [100_000, 100, 100] : [0, 100_000, 100];
+        var gun = new WeaponApplication(false, 10_000, 0, 1, 1, 0, 0, 0, 0);
+        var npc = new AbyssNpc(1, "Fixture target", [0, 0, 30], res, 0, 50, 0, 0, 1000, 10_000, 10_000,
+            [new([100, 0, 0, 0], 1, gun)], [], []);
+        var member = new AbyssMember(1, 1);
+        var room = new AbyssEncounter(new("fixture", 1, "fixture", 1, [member]), [(npc, member)]);
+        var policy = new AbyssSimulation.Policy(1000, 1000, 0, 2, false, Maneuver: false);
+        return Assert.Single(AbyssSimulation.Run(fit with
+        {
+            Hp = hp, Resonance = res, PassiveResonance = res, ShieldRecharge = 0, CapRecharge = 0
+        }, [room], policy).Rooms);
+    }
+
+    [SdeFact]
+    public void HudCapacitorCalibrationSurvivesSupplyChangesButRequiresSameCapacity()
+    {
+        var (sde, dogma) = Data.Value;
+        var parsed = FitParser.Parse("[Rifter, fixture]\nSmall Ancillary Shield Booster, Navy Cap Booster 50", sde, dogma);
+        var (engine, context) = AllFive(parsed, sde, dogma);
+        var charge = parsed.Modules[0].ChargeTypeId!.Value;
+        var seed = AbyssLoadout.Capture(context, engine, "frigate", new Dictionary<long, int> { [charge] = 10 });
+        var changedSupply = context with { Fit = parsed with { Modules = [parsed.Modules[0] with { LoadedQuantity = 2 }] } };
+        var restocked = AbyssLoadout.Capture(changedSupply, engine, "frigate", new Dictionary<long, int> { [charge] = 5 });
+        var batteryFit = FitParser.Parse("[Rifter, fixture]\nSmall Cap Battery II", sde, dogma);
+        var (batteryEngine, batteryContext) = AllFive(batteryFit, sde, dogma);
+        var battery = AbyssLoadout.Capture(batteryContext, batteryEngine, "frigate");
+
+        var profile = new AbyssHudProfile(1, Guid.NewGuid(), 380, 250, .5, .5, 85, 6, seed.CapacitorKey, false);
+        var region = profile.Region(380, 250)!.Value;
+        Assert.NotEqual(seed.Key, restocked.Key);
+        Assert.Equal(6, profile.ForRegion(region, restocked.CapacitorKey).Classic!.CapacitorSpokes);
+        Assert.Null(profile.ForRegion(region, battery.CapacitorKey).Classic!.CapacitorSpokes);
+    }
+
+    [SdeFact]
     public void PinnedSleeperRoomMatchesProbeAndSharedCatalog()
     {
         var (sde, dogma) = Data.Value;
@@ -407,6 +513,45 @@ public sealed class AbyssTests
         Assert.True(Assert.Single(state.Modules, m => m.Inject > 0).Clip >= 1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CurrentShipRequiresAssetEvidenceForAnEmptyFit(bool hullPresent)
+    {
+        using var data = new FakeSde();
+        using var http = new HttpClient();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        using var client = esi;
+        var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
+        var tokens = new TokenStore(options);
+        var now = DateTimeOffset.UtcNow;
+        var pilot = new StoredCharacter(1, "Pilot", "refresh", [.. SsoOptions.DefaultScopes, "esi-assets.read_assets.v1"], now);
+        tokens.Upsert(pilot);
+        var sso = new EveSsoService(options, tokens, http, NullLogger<EveSsoService>.Instance);
+        sso.SeedAccessToken(pilot.CharacterId, "test", TimeSpan.FromMinutes(20));
+        var me = new CharacterDataService(esi, sso, new UniverseService(esi), new SearchService(esi), new MarketService(esi));
+
+        handler.QueueResponse(HttpStatusCode.OK, new { ship_type_id = 34317, ship_item_id = 100, ship_name = "Confessor" },
+            expiresIn: TimeSpan.FromMinutes(10), lastModified: now);
+        handler.QueueResponse(HttpStatusCode.OK, new CharAsset[]
+        {
+            new() { ItemId = hullPresent ? 100 : 99, TypeId = 34317, LocationId = 60003760, LocationFlag = "Hangar", Quantity = 1 }
+        }, expiresIn: TimeSpan.FromMinutes(10), pages: 1, lastModified: now.AddMinutes(-5));
+        var sde = await data.Service.GetAsync();
+
+        if (!hullPresent)
+        {
+            var error = await Assert.ThrowsAsync<ToolUserException>(() => FitParser.CurrentShipAsync(me, pilot, sde, default));
+            Assert.Contains("missing from the asset snapshot", error.Message);
+            return;
+        }
+
+        var fit = await FitParser.CurrentShipAsync(me, pilot, sde, default);
+        Assert.True(fit.ShipInAssetSnapshot);
+        Assert.Empty(fit.Modules);
+        Assert.Empty(fit.Drones);
+    }
+
     private static (FitEngine Engine, FitAnalysisService.PreparedFit Context) AllFive(
         FitParser.ParsedFit parsed, SdeLite sde, DogmaData dogma, long? mode = null)
     {
@@ -417,7 +562,7 @@ public sealed class AbyssTests
         if (mode is { } id) engine.SetMode(id);
         engine.Wire();
         var context = new FitAnalysisService.PreparedFit(sde, dogma, parsed, "all5", "", new Dictionary<string, long>(),
-            null, (_, _) => engine, [], []);
+            null, (_, _, _) => engine, [], []);
         return (engine, context);
     }
 

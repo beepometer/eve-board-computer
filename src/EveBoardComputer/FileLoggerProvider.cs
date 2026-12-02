@@ -22,7 +22,8 @@ public sealed class FileLoggerProvider(string path) : ILoggerProvider
                     File.Move(path, path + ".1", overwrite: true);
                 File.AppendAllText(path, line + Environment.NewLine);
             }
-            catch (IOException) { /* logging must never crash the app */ }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { /* logging must never crash the app */ }
         }
     }
 

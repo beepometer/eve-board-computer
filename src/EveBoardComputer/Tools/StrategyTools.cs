@@ -157,7 +157,7 @@ public static class StrategyTools
                 level = x.Agent.Level,
                 corporation = sde.CorpNames.GetValueOrDefault(x.Agent.CorporationId),
                 system = sde.Systems.TryGetValue(x.System, out var s) ? s.Name : x.System.ToString(),
-                security = s is null ? (double?)null : Math.Round(s.Security, 1, MidpointRounding.AwayFromZero),
+                security = s is null ? (double?)null : Galaxy.RoundSecurity(s.Security),
                 jumps = x.Jumps,
                 station_id = x.Agent.LocationId,
                 best_standing = Math.Round(x.Best, 2),
@@ -250,7 +250,7 @@ public static class StrategyTools
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or ZkillBusyException or OperationCanceledException) { }
             }
             var now = DateTime.UtcNow;
-            var camps = RouteGateCamps(sde, coverage, now, KillfeedFeature.RouteField(hazard.Store, now));
+            var camps = RouteGateCamps(sde, coverage, KillfeedFeature.RouteField(hazard.Store, now));
 
             var groupIds = coverage.Values.SelectMany(r => r.Page?.Kills ?? []).SelectMany(k => k.Attackers)
                 .Select(a => a.AllianceId ?? a.CorporationId ?? 0).Where(id => id > 0);
@@ -273,7 +273,7 @@ public static class StrategyTools
                     jump = leg.Jumps,
                     system_id = id,
                     system = s?.Name ?? id.ToString(),
-                    security = s is null ? (double?)null : Math.Round(s.Security, 1, MidpointRounding.AwayFromZero),
+                    security = s is null ? (double?)null : Galaxy.RoundSecurity(s.Security),
                     band = s is null ? null : SecurityBand(s.Security),
                     risk,
                     usually = prior?.Usually(now),
@@ -281,6 +281,7 @@ public static class StrategyTools
                     ship_kills_last_hour = hasHourly ? hour?.ShipKills ?? 0 : (long?)null,
                     pod_kills_last_hour = hasHourly ? hour?.PodKills ?? 0 : (long?)null,
                     window_coverage = row.Coverage,
+                    observed_at = row.Page?.CoverageThrough,
                     totals_are_lower_bounds = row.TotalsAreLowerBounds,
                     pvp_kills_window = row.KillCount,
                     kills_on_stargates = row.Page is null ? (int?)null : gates.Sum(gate => gate.Kills),
@@ -318,7 +319,7 @@ public static class StrategyTools
                 checked_route = checkedRouteRef is null ? selection : null,
                 checked_route_ref = checkedRouteRef,
                 window_hours = window,
-                observed_at = now,
+                observed_at = systems.Min(s => s.observed_at),
                 kill_feed = hourly is null ? "unavailable" : "available",
                 worst = systems.Where(s => s.risk is "likely gate camp" or "high").OrderBy(s => s.risk == "high")
                     .Take(5).Select(s => $"{s.system} ({s.risk})").ToArray(),
@@ -340,7 +341,7 @@ public static class StrategyTools
         {
             system_id = id,
             name = system?.Name,
-            security = system is null ? (double?)null : Math.Round(system.SecurityStatus, 1, MidpointRounding.AwayFromZero),
+            security = system is null ? (double?)null : Galaxy.RoundSecurity(system.SecurityStatus),
             band = system is null ? null : SecurityBand(system.SecurityStatus)
         }).ToArray();
         return page.Rows(hops, new
@@ -396,7 +397,7 @@ public static class StrategyTools
             {
                 try
                 {
-                    var page = await zkill.RecentSystemKillsAsync(map, id, window * 3600, ct);
+                    var page = await zkill.RecentSystemKillWindowAsync(map, id, TimeSpan.FromHours(window), ct);
                     results[id] = new(page.IsPartial ? "partial" : "complete", page);
                 }
                 catch (ZkillBusyException)
@@ -428,19 +429,31 @@ public static class StrategyTools
     }
 
     internal static Dictionary<(long System, long Gate), ThreatField.Camp> RouteGateCamps(SdeLite sde,
-        IReadOnlyDictionary<long, RouteKills> coverage, DateTime now, ThreatField? field = null)
+        IReadOnlyDictionary<long, RouteKills> coverage, ThreatField? field = null)
     {
-        var freshSince = now.AddMinutes(-GateReport.KillWindowMinutes);
-        var recent = coverage.SelectMany(entry => entry.Value.PlayerKills
-            .Where(kill => kill.KillmailTime >= freshSince && kill.KillmailTime <= now)
-            .Select(kill =>
-            {
-                var gate = kill.Zkb?.LocationId is { } location && sde.GateDestinations.ContainsKey(location)
-                    ? location : (long?)null;
-                return GateReport.Sighting(sde, kill.KillmailId, kill.KillmailTime, entry.Key, gate, kill.Victim,
-                    GateReport.Attackers(sde, kill.Attackers), kill.Zkb, entry.Value.Page?.Observed);
-            })).ToList();
-        return (field ?? new ThreatField()).Camps(recent, now).ToDictionary(camp => (camp.SystemId, camp.GateId));
+        var pages = coverage.Where(entry => entry.Value.Page is not null)
+            .GroupBy(entry => entry.Value.Page!.CoverageThrough).ToArray();
+        var recent = pages.SelectMany(group =>
+        {
+            var freshSince = group.Key.AddMinutes(-GateReport.KillWindowMinutes);
+            return group.SelectMany(entry => entry.Value.PlayerKills
+                .Where(kill => kill.KillmailTime >= freshSince && kill.KillmailTime <= group.Key)
+                .Select(kill =>
+                {
+                    var gate = kill.Zkb?.LocationId is { } location && sde.GateDestinations.ContainsKey(location)
+                        ? location : (long?)null;
+                    return GateReport.Sighting(sde, kill.KillmailId, kill.KillmailTime, entry.Key, gate, kill.Victim,
+                        GateReport.Attackers(sde, kill.Attackers), kill.Zkb, group.Key);
+                }));
+        }).ToList();
+        field ??= new ThreatField();
+        return pages.SelectMany(group =>
+        {
+            var freshSince = group.Key.AddMinutes(-GateReport.KillWindowMinutes);
+            var systems = group.Select(entry => entry.Key).ToHashSet();
+            return field.Camps(recent.Where(kill => kill.Time >= freshSince && kill.Time <= group.Key), group.Key)
+                .Where(camp => systems.Contains(camp.SystemId));
+        }).ToDictionary(camp => (camp.SystemId, camp.GateId));
     }
 
     internal static RouteGate[] RouteGates(SdeLite sde, RouteWatch.Leg leg, IReadOnlyList<ZkillKill> kills,

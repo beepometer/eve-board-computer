@@ -110,8 +110,11 @@ public sealed partial class FightState
     private DateTime? _anchorTime;
     private double _anchorShield, _anchorArmor, _anchorHull;
     private string _anchorSource = "Assumed full at start";
-    private long _damageSinceAnchor, _remoteRepsSinceAnchor;
-    private long _fightDamage, _fightRemoteReps;
+    private long _fightDamage, _anchorDamage;
+    private int _anchorRepair;
+    private enum HpLayer { Shield, Armor, Hull }
+    // Cumulative damage at each repair preserves event order even when the fit arrives late.
+    private readonly List<(long Damage, HpLayer Layer, long Amount)> _remoteRepairs = [];
 
     private Verdict _verdict = Verdict.Idle;
     private bool _hullCalled, _capCalled;
@@ -132,8 +135,8 @@ public sealed partial class FightState
             if (_ship is null || changed)
             {
                 _anchorTime = null;
-                _damageSinceAnchor = _fightDamage;
-                _remoteRepsSinceAnchor = _fightRemoteReps;
+                _anchorDamage = 0;
+                _anchorRepair = 0;
                 _shieldHits.Clear();
                 ShieldBack();
             }
@@ -213,7 +216,6 @@ public sealed partial class FightState
                 RecordIncoming(time, who, player, weapon, quality, amount, miss: false);
                 _in.Add((time, amount, who));
                 if (amount > 0) RecordCapEvent(new(time, Hit: true));
-                _damageSinceAnchor += amount;
                 _fightDamage += amount;
                 Saw(who, ship, player, amount, time, miss: false);
             }
@@ -249,8 +251,13 @@ public sealed partial class FightState
         else if (!RecordCapTransfer(time, text) && RemoteRep().Match(text) is { Success: true } rr)
         {
             var amount = long.Parse(rr.Groups[1].Value, CultureInfo.InvariantCulture);
-            _remoteRepsSinceAnchor += amount;
-            _fightRemoteReps += amount;
+            var layer = rr.Groups[2].Value.ToLowerInvariant() switch
+            {
+                "shield" => HpLayer.Shield,
+                "armor" => HpLayer.Armor,
+                _ => HpLayer.Hull
+            };
+            _remoteRepairs.Add((_fightDamage, layer, amount));
         }
 
         Trim(time);
@@ -279,7 +286,8 @@ public sealed partial class FightState
     {
         _anchorTime = time;
         _anchorSource = source;
-        _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
+        _anchorDamage = _fightDamage;
+        _anchorRepair = _remoteRepairs.Count;
     }
 
     private void StartFight(DateTime time, PilotFix? site = null, DateTime? abyssEntry = null)
@@ -294,8 +302,9 @@ public sealed partial class FightState
         ResetEstimators();
         _anchorTime = null;
         if (Ship is { } s) AssumeFullAtStart(s, time);
-        _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
-        _fightDamage = _fightRemoteReps = 0;
+        _fightDamage = _anchorDamage = 0;
+        _anchorRepair = 0;
+        _remoteRepairs.Clear();
     }
 
     internal void ResetCombat()
@@ -343,11 +352,11 @@ public sealed partial class FightState
         TrimEstimators(time);
     }
 
-    /// <summary>Who you are shooting: the last name your hits landed on.</summary>
+    /// <summary>Who you are shooting: the target of your latest shot.</summary>
     public string? CurrentTarget
     {
-        [MethodImpl(MethodImplOptions.Synchronized)] // read by the web page while the log loop adds hits
-        get => _out.Count == 0 ? null : _out[^1].Who;
+        [MethodImpl(MethodImplOptions.Synchronized)] // read by the web page while the log loop adds shots
+        get => _shotLog.Count == 0 ? null : _shotLog[^1].Target;
     }
 
     // ---- estimates ----
@@ -373,19 +382,44 @@ public sealed partial class FightState
         (double, double, double) Drain(double armorRep, double shieldBoost)
         {
             double sh = _anchorShield, ar = _anchorArmor, hu = _anchorHull;
-            double dmg = _damageSinceAnchor - _remoteRepsSinceAnchor;
-            // Repairs land on their own layer up to its maximum; damage peels layers in order
-            var take = Math.Min(sh + shieldBoost, Math.Max(0, dmg));
-            sh = Math.Clamp(sh + shieldBoost - take, 0, s.Shield); dmg -= take;
-            take = Math.Min(ar + armorRep, Math.Max(0, dmg));
-            ar = Math.Clamp(ar + armorRep - take, 0, s.Armor); dmg -= take;
-            hu = Math.Clamp(hu - Math.Max(0, dmg), 0, s.Hull);
-            return (sh, ar, hu);
+            var damage = _anchorDamage;
+            for (var i = _anchorRepair; i < _remoteRepairs.Count; i++)
+            {
+                var repair = _remoteRepairs[i];
+                ApplyDamage(repair.Damage - damage);
+                damage = repair.Damage;
+                switch (repair.Layer)
+                {
+                    case HpLayer.Shield: sh = Math.Min(s.Shield, sh + repair.Amount); break;
+                    case HpLayer.Armor: ar = Math.Min(s.Armor, ar + repair.Amount); break;
+                    case HpLayer.Hull: hu = Math.Min(s.Hull, hu + repair.Amount); break;
+                }
+            }
+            ApplyDamage(_fightDamage - damage);
+            return (Math.Clamp(sh + shieldBoost, 0, s.Shield),
+                Math.Clamp(ar + armorRep, 0, s.Armor), Math.Clamp(hu, 0, s.Hull));
+
+            void ApplyDamage(double amount)
+            {
+                amount = DrainLayer(amount, ref sh, ref shieldBoost);
+                amount = DrainLayer(amount, ref ar, ref armorRep);
+                hu = Math.Max(0, hu - amount);
+            }
         }
         var low = Drain(0, 0);
         var mid = Drain(armorRep / 2, shieldRep / 2);
         var high = Drain(armorRep, shieldRep);
         return new HpEstimate(low.Item1, low.Item2, low.Item3, mid.Item1, mid.Item2, mid.Item3, high.Item1, high.Item2, high.Item3, _anchorSource);
+    }
+
+    // The local repair allowance can absorb damage to its own layer and restore remaining HP.
+    private static double DrainLayer(double damage, ref double hp, ref double repair)
+    {
+        var fromHp = Math.Min(hp, damage);
+        hp -= fromHp;
+        var fromRepair = Math.Min(repair, damage - fromHp);
+        repair -= fromRepair;
+        return damage - fromHp - fromRepair;
     }
 
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
@@ -552,7 +586,7 @@ public sealed partial class FightState
     private static partial Regex YouMiss();
 
     // "120 remote armor repaired by Pilot[TICK](Guardian) - Large Remote Armor Repairer II"
-    [GeneratedRegex(@"^(\d+)\s+remote (?:armor|shield|hull|structure) (?:repaired|boosted) by\s+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(\d+)\s+remote (armor|shield|hull|structure) (?:repaired|boosted) by\s+", RegexOptions.IgnoreCase)]
     private static partial Regex RemoteRep();
 
     // "Name[TICK](Ship)" or "Name [TICK] (Ship)"

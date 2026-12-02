@@ -140,6 +140,39 @@ public sealed class LookupTests
         Assert.Contains(json.RootElement.GetProperty("warnings").EnumerateArray(), w => w.GetString()!.Contains("wiki unavailable"));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("2023-03-15")]
+    public async Task UnparseablePatchPageKeepsItsWarningWithoutForcingACrawl(string stamp)
+    {
+        using var data = new FakeSde();
+        using var feed = new Feed { Stamp = stamp, Article = "<main>No release headings here</main>" };
+        var clock = new FakeTimeProvider();
+        var paths = new DataPathOptions(data.Folder);
+        PatchNotesArchive Archive() => new(feed, paths, clock, NullLogger<PatchNotesArchive>.Instance);
+
+        var first = await Archive().ReadAsync(default);
+        Assert.Empty(first.Articles);
+        Assert.NotNull(first.Warning);
+        Assert.Equal(3, feed.Requests.Count);
+
+        var reopened = Archive();
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(first.Warning, (await reopened.ReadAsync(default)).Warning);
+        Assert.Equal(3, feed.Requests.Count);
+
+        clock.Advance(TimeSpan.FromDays(1));
+        Assert.Equal(first.Warning, (await reopened.ReadAsync(default)).Warning);
+        Assert.Equal(stamp.Length == 0 ? 2 : 1, feed.Requests.Count(url => url == Url));
+
+        clock.Advance(TimeSpan.FromDays(1));
+        feed.Stamp = "2023-03-16";
+        feed.Article = Fixture;
+        var recovered = await reopened.ReadAsync(default);
+        Assert.Single(recovered.Articles);
+        Assert.Null(recovered.Warning);
+    }
+
     [Fact]
     public async Task LookupPagesMultibyteExcerptsUnderBudgetWithScopedCursor()
     {

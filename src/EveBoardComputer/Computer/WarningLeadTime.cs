@@ -88,20 +88,24 @@ internal sealed class WarningLeadTime(string folder, object? fileGate = null)
         var matched = 0;
         try
         {
-            if (!File.Exists(Path)) return new(0, 0);
             using var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var reader = new StreamReader(stream);
             while (reader.ReadLine() is { } line)
             {
-                using var row = JsonDocument.Parse(line);
-                if (row.RootElement.ValueKind != JsonValueKind.Object
-                    || !row.RootElement.TryGetProperty(nameof(Match.BeforeJump), out var early)) continue;
-                if (early.ValueKind is JsonValueKind.True or JsonValueKind.False) matched++;
-                if (early.ValueKind == JsonValueKind.True) before++;
+                try
+                {
+                    using var row = JsonDocument.Parse(line);
+                    if (row.RootElement.ValueKind != JsonValueKind.Object
+                        || !row.RootElement.TryGetProperty(nameof(Match.BeforeJump), out var early)) continue;
+                    if (early.ValueKind is JsonValueKind.True or JsonValueKind.False) matched++;
+                    if (early.ValueKind == JsonValueKind.True) before++;
+                }
+                catch (JsonException) { /* Skip a damaged row. */ }
             }
             return new(before, matched);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return new(0, 0); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new(0, 0, Available: false);
         }

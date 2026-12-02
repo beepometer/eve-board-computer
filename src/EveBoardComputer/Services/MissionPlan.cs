@@ -121,23 +121,26 @@ public static partial class MissionPlan
         NpcCatalogStore? npcs = null)
     {
         var catalog = await Task.Run(() => (npcs ?? NpcCatalogStore.Shared).Catalog, ct) ?? throw new InvalidOperationException("The NPC catalog needs CCP's static data (first start downloads it).");
-        // The mission's overall damage mix, to fit your tank numbers against it
-        var factions = NpcCatalog.FactionsIn(plan.Title);
-        var all = plan.Waves.SelectMany(w => w.Rows).Select(r => (r, info: Resolve(r.Name, catalog, factions).FirstOrDefault())).Where(x => x.info is not null).ToList();
-        var mix = Enumerable.Range(0, 4).Select(i => all.Sum(x => x.info!.Damage[i] * (x.r.Expected ?? 0))).ToArray();
-        var total = mix.Sum();
-        var weights = total > 0 ? mix.Select(m => Math.Round(m / total, 3)).ToArray() : [0.25, 0.25, 0.25, 0.25];
-        var stats = (await new FitAnalysisService(dogma, sdeService, me).CurrentShipAsync(who.CharacterId.ToString(), weights, ct)).Stats;
-        var ehp = stats.Tank.Ehp;
-        var reps = stats.Tank.ActiveRepEhpPerSecond;
-        var myDps = stats.Damage.Dps;
+        var prepare = await new FitAnalysisService(dogma, sdeService, me).PrepareAsync(
+            new FitAnalysisRequest("current", "mine", Character: who.CharacterId.ToString()), requireLogin: true, ct);
+        var fit = await prepare("current");
+        var stats = FitStats.Compute(fit.BuildChosen(fit.Fit), null);
         var myMix = stats.Damage.ByTypeDps.Shares() ?? [0.25, 0.25, 0.25, 0.25];
-        return AssessWaves(plan, catalog, weights, ehp, reps, myDps, myMix);
+        return AssessWaves(plan, catalog, Tank, stats.Damage.Dps, myMix);
+
+        (double Ehp, double Reps) Tank(double[] weights)
+        {
+            ct.ThrowIfCancellationRequested();
+            var tank = FitStats.Compute(fit.BuildChosen(fit.Fit, weights), weights).Tank;
+            return (tank.Ehp, tank.ActiveRepEhpPerSecond);
+        }
     }
 
-    internal static object AssessWaves(Plan plan, NpcCatalog catalog, double[] weights, double ehp, double reps, double myDps, double[] myMix)
+    internal static object AssessWaves(Plan plan, NpcCatalog catalog, Func<double[], (double Ehp, double Reps)> tank,
+        double myDps, double[] myMix)
     {
         var factions = NpcCatalog.FactionsIn(plan.Title);
+        var missionDamage = new double[4];
         var waves = plan.Waves.Select(w =>
         {
             var rows = w.Rows.Select(row =>
@@ -148,7 +151,11 @@ public static partial class MissionPlan
             }).ToList();
             var partial = rows.Any(x => x.Row.Expected is null || x.Row.CountQualifier is not null || (x.StatsMissing && x.Row.Expected > 0));
             // Paper damage, averaging variants and count ranges.
-            var incoming = NpcInfo.PaperDps(rows.SelectMany(x => x.Infos.Select(i => (i, (x.Row.Expected ?? 0) / x.Infos.Count))));
+            var damage = Enumerable.Range(0, 4).Select(i => rows.Sum(x =>
+                x.Infos.Count == 0 ? 0 : x.Infos.Average(npc => npc.Damage[i]) * (x.Row.Expected ?? 0))).ToArray();
+            for (var i = 0; i < damage.Length; i++) missionDamage[i] += damage[i];
+            var incoming = damage.Sum();
+            var (ehp, reps) = partial ? (0d, 0d) : tank(Weights(damage));
             var clearS = myDps > 0 ? rows.Sum(x => (x.Infos.Count == 0 ? 0 : x.Infos.Average(i => i.Ehp(myMix))) * (x.Row.Expected ?? 0)) / myDps
                 : double.PositiveInfinity;
             var tankS = incoming - reps > 1 ? ehp / (incoming - reps) : double.PositiveInfinity;
@@ -179,16 +186,26 @@ public static partial class MissionPlan
 
         var planPartial = waves.Any(w => w.partial);
         var worst = waves.OrderByDescending(w => w.Danger).First();
+        var weights = Weights(missionDamage);
+        var (ehp, reps) = planPartial ? (0d, 0d) : tank(weights);
         return new
         {
             mission = plan.Title, source = plan.Url, blitz = plan.Blitz, ewar = plan.Ewar, partial = planPartial,
             your_fit = new { ehp_vs_this_mission = planPartial ? (double?)null : Math.Round(ehp), repairs_ehp_per_s = planPartial ? (double?)null : Math.Round(reps), dps = Math.Round(myDps) },
-            enemy_damage_mix = planPartial ? null : new { em = weights[0], thermal = weights[1], kinetic = weights[2], explosive = weights[3] },
+            enemy_damage_mix = planPartial ? null : new { em = Math.Round(weights[0], 3), thermal = Math.Round(weights[1], 3), kinetic = Math.Round(weights[2], 3), explosive = Math.Round(weights[3], 3) },
             waves = waves.Select(w => new { w.pocket, w.wave, w.partial, w.npcs, w.incoming_dps_paper, w.clear_s, w.tank_lasts_s, w.verdict, w.ewar, w.kill_order, w.trigger }),
-            most_likely_trouble = planPartial ? null : worst.verdict!.StartsWith("dangerous") || worst.verdict!.StartsWith("tight")
-                ? $"{worst.wave} ({worst.pocket}): {worst.verdict}."
-                : $"No wave looks dangerous on paper; the tightest is {worst.wave} (tank about {worst.tank_lasts_s} s against {worst.clear_s} s to clear it).",
+            most_likely_trouble = planPartial ? null
+                : waves.All(w => w.verdict == "your repairs hold") ? "Your repairs hold in every wave."
+                : worst.verdict == "comfortable" && worst.tank_lasts_s is { } tankSeconds && worst.clear_s is { } clearSeconds
+                    ? $"No wave looks dangerous on paper. The tightest is {worst.wave} (tank about {tankSeconds} s against {clearSeconds} s to clear it)."
+                    : $"{worst.wave} ({worst.pocket}): {worst.verdict}.",
             note = "Estimates assume all ships fire and hit fully. Spawn ranges use their midpoint. Source: EVE University (CC BY-SA)."
         };
+
+        static double[] Weights(double[] damage)
+        {
+            var total = damage.Sum();
+            return total > 0 ? damage.Select(d => d / total).ToArray() : [0.25, 0.25, 0.25, 0.25];
+        }
     }
 }

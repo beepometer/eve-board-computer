@@ -1,3 +1,4 @@
+using System.Text;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Tests.Computer.Replay;
 
@@ -6,6 +7,30 @@ namespace EveBoardComputer.Tests.Computer;
 public sealed class ChatIntelTests
 {
     private static readonly DateTime Now = new(2026, 11, 29, 19, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void RescanReadsChatThatGrewAfterItsEmptyHeaderWasSeen()
+    {
+        var now = DateTime.UtcNow;
+        using var replay = new ReplayEngine(now, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var log = Path.Combine(replay.ChatLogs, "Tama_Intel.txt");
+        File.Create(log).Dispose();
+        replay.Chat.ReadOnce();
+        Assert.Empty(replay.Alerts.All);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(21));
+        File.WriteAllLines(log,
+        [
+            "Channel Name: Tama Intel",
+            $"[ {now:yyyy.MM.dd HH:mm:ss} ] Scout > Tama +5 on gate"
+        ], Encoding.Unicode);
+        replay.Chat.ReadOnce();
+
+        Assert.Equal("intel.report", Assert.Single(replay.Alerts.All).RuleId);
+        replay.Chat.ReadOnce();
+        Assert.Single(replay.Chat.LastLines());
+    }
 
     [Fact]
     public void SwitchingPilotsAfterValidationKeepsIntelWithTheLogOwner()
@@ -113,6 +138,27 @@ public sealed class ChatIntelTests
         Assert.Equal(Now, row.Observed);
         replay.Time.Advance(TimeSpan.FromMinutes(1));
         Assert.Empty(route.View(replay.Pilot.Now)!.Reports);
+    }
+
+    [Theory]
+    [InlineData("Nourvukaiken gate in Tama no hostiles")]
+    [InlineData("Nourvukaiken gate in Tama no reds or neuts")]
+    [InlineData("Tama no hostiles")]
+    public void NegatedHostileReportsStayOutOfGateEvidence(string message)
+    {
+        using var replay = new ReplayEngine(Now, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var warnings = new List<ChatIntelFeature.GateIntel>();
+        replay.Chat.GateWarning += (gate, _) => warnings.Add(gate);
+        replay.Chat.HandleIntel("Tama Intel", $"[ 2026.11.29 19:00:00 ] Scout > {message}");
+
+        Assert.Equal("intel.raw", Assert.Single(replay.Alerts.All).RuleId);
+        Assert.Empty(replay.Chat.Gates(null, Now));
+        Assert.Empty(warnings);
+
+        replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:00 ] Scout > Nourvukaiken gate in Tama no neuts but +3 reds");
+        Assert.True(Assert.Single(replay.Chat.Gates(null, Now)).Hostile);
+        Assert.Single(warnings);
     }
 
     [Theory]

@@ -6,7 +6,7 @@ namespace EveBoardComputer.Tests.Tools;
 
 public sealed class InfrastructureToolsTests : IDisposable
 {
-    private readonly FakeSde _sde = new();
+    private readonly FakeSde _sde = new(tamaSecurity: 0.0346);
     private readonly InfrastructureService _svc;
     private readonly MarketService _market;
     private readonly UniverseService _universe;
@@ -43,7 +43,9 @@ public sealed class InfrastructureToolsTests : IDisposable
         var cursor = doc.RootElement.GetProperty("next_cursor").GetString();
         _handler.QueueJsonResponse(new { route = new[] { 30000142L, 30002813L } });
         using var next = JsonDocument.Parse(await Path("30000142", "30002813", "secure", "30000144", cursor: cursor));
-        Assert.Equal("Tama", Assert.Single(next.RootElement.GetProperty("data").EnumerateArray()).GetProperty("name").GetString());
+        var hop = Assert.Single(next.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal("Tama", hop.GetProperty("name").GetString());
+        Assert.Equal(0.1, hop.GetProperty("security").GetDouble());
         Assert.False(next.RootElement.TryGetProperty("next_cursor", out _));
         Assert.Contains("cursor", await Path("30000142", "30002813", "secure", "30000145", cursor: cursor));
         Assert.Equal(2, _handler.Requests.Count);

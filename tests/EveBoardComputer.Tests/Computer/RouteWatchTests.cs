@@ -348,7 +348,7 @@ public sealed class RouteWatchTests
         map.StationSystem[dropoff.StationId] = Delta;
         const long limaGate = 50_000_051;
         map.GateDestinations[limaGate] = Alpha;
-        var at = DateTime.UtcNow.AddMinutes(-5);
+        var at = DateTime.UtcNow.AddMinutes(-6);
         var requests = new System.Collections.Concurrent.ConcurrentBag<long>();
         using var http = new HttpClient(new SystemKills((id, _) =>
         {
@@ -598,7 +598,7 @@ public sealed class RouteWatchTests
     }
 
     [Fact]
-    public async Task CachedEmptyRouteKeepsItsOriginalCutoffUntilItRefreshes()
+    public async Task RoutePreviewKeepsTheDelayedCutoffUntilTheSnapshotRefreshes()
     {
         var (esi, _) = TestEsiClientFactory.Create();
         using var client = esi;
@@ -611,8 +611,8 @@ public sealed class RouteWatchTests
         using var http = new HttpClient(new SystemKills((id, _) =>
         {
             Interlocked.Increment(ref calls);
-            return Task.FromResult<ZkillKill[]>(id == Charlie && responseAt > T0
-                ? [new() { KillmailId = 1, KillmailTime = T0.AddMinutes(2), Zkb = new() { LocationId = CharlieToBravo } }]
+            return Task.FromResult<ZkillKill[]>(id == Charlie
+                ? [new() { KillmailId = 1, KillmailTime = T0.AddMinutes(-3), Zkb = new() { LocationId = CharlieToBravo } }]
                 : []);
         }, date: () => responseAt));
         var zkill = new ZkillClient(http, clock);
@@ -620,13 +620,13 @@ public sealed class RouteWatchTests
         clock.Advance(TimeSpan.FromSeconds(1));
         var original = await first.WaitAsync(TimeSpan.FromSeconds(8));
         Assert.True(original.Shortest.Complete);
-        Assert.Equal(T0, original.Shortest.OldestCheck);
+        Assert.Equal(T0.AddMinutes(-5), original.Shortest.OldestCheck);
         Assert.Empty(original.Shortest.Reports);
 
         clock.Advance(TimeSpan.FromMinutes(4));
         var cached = await Check();
         Assert.Equal(2, calls);
-        Assert.All(cached.Shortest.Stops, stop => Assert.Equal(T0, stop.Observed));
+        Assert.All(cached.Shortest.Stops, stop => Assert.Equal(T0.AddMinutes(-5), stop.Observed));
         Assert.Empty(cached.Shortest.Reports);
 
         clock.Advance(TimeSpan.FromMinutes(2));
@@ -634,7 +634,7 @@ public sealed class RouteWatchTests
         var fresh = Check();
         clock.Advance(TimeSpan.FromSeconds(1));
         var updated = await fresh.WaitAsync(TimeSpan.FromSeconds(8));
-        Assert.Equal(responseAt, updated.Shortest.OldestCheck);
+        Assert.Equal(responseAt.AddMinutes(-5), updated.Shortest.OldestCheck);
         Assert.Single(updated.Shortest.Reports);
         Assert.Equal(4, calls);
 
@@ -740,6 +740,7 @@ public sealed class RouteWatchTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Assert.Equal("constellationID/", request.RequestUri!.Segments[3]);
+            Assert.EndsWith("/pastSeconds/7200/", request.RequestUri.AbsolutePath);
             var system = long.Parse(request.RequestUri.Segments[4].Trim('/'));
             var kills = await lookup(system, ct);
             foreach (var kill in kills) kill.SolarSystemId = system;

@@ -114,24 +114,30 @@ public class AbyssHudTests
         Assert.Equal(expected, sample.CapacitorPct?.Value);
     }
 
-    [Fact]
-    public async Task VisibleOverviewRowsRequireHeadersUnitsAndExactNpcNames()
+    [Theory]
+    [InlineData("538 m", "", 538, null)]
+    [InlineData("2,450 m", "1,210 m/s", 2450, 1210.0)]
+    [InlineData("2,450 m", "12,10 m/s", 2450, null)]
+    public async Task VisibleOverviewRowsRequireHeadersUnitsAndExactNpcNames(string distance, string velocity,
+        double distanceM, double? velocityMps)
     {
-        var roi = new HudRect(0, 0, 265, 95);
+        var roi = new HudRect(0, 0, 350, 95);
         var profile = new HudProfile(Overview: new(roi, [new(OverviewField.Distance, "Distance", 0, 70),
-            new(OverviewField.Name, "Type", 70, 100), new(OverviewField.Angular, "Angular", 170, 95)]));
-        HudWord[] words = [Word("Distance", 0, 0), Word("Type", 75, 0), Word("Angular", 175, 0),
+            new(OverviewField.Name, "Type", 70, 100), new(OverviewField.Angular, "Angular", 170, 95),
+            new(OverviewField.Velocity, "Velocity", 265, 85)]));
+        HudWord[] words = [Word("Distance", 0, 0), Word("Type", 75, 0), Word("Angular", 175, 0), Word("Velocity", 265, 0),
             Word("12 km", 4, 20), Word("Test NPC", 75, 20), Word("0.02 rad/s", 170, 20),
-            Word("538 m", 4, 40), Word("Test NPC", 75, 40),
-            Word("1 km", 4, 60), Word("Unknown", 75, 60), Word("1 AU", 4, 80), Word("Test NPC", 75, 80)];
+            Word(distance, 4, 40), Word("Test NPC", 75, 40), Word(velocity, 265, 40),
+            Word("1 km", 4, 60), Word("Unknown", 75, 60), Word("2,45 m", 4, 80), Word("Test NPC", 75, 80)];
         var names = new Dictionary<string, long> { ["Test NPC"] = 42 };
-        var image = Fixture("hangar-1");
+        var image = Gauge();
         var result = await new HudReader(new Words(roi, words), names).ReadAsync(image, At, profile);
         var rows = result.OverviewRows!.Value;
         Assert.Equal(2, rows.Count);
         Assert.Equal(12000, rows[0].DistanceM.Value);
         Assert.Equal(.02, rows[0].AngularRadPerSec!.Value);
-        Assert.Equal(538, rows[1].DistanceM.Value);
+        Assert.Equal(distanceM, rows[1].DistanceM.Value);
+        Assert.Equal(velocityMps, rows[1].VelocityMps?.Value);
         Assert.Null(rows[1].AngularRadPerSec);
         Assert.Null((await new HudReader(new Words(roi, words[1..]), names).ReadAsync(image, At, profile)).OverviewRows);
     }

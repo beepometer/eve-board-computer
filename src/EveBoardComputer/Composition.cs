@@ -229,7 +229,8 @@ public static class Composition
         {
             services.AddSingleton(sp => new AbyssHudSampler(sp.GetRequiredService<ComputerOptions>(),
                 sp.GetRequiredService<AbyssHistory>(), sp.GetRequiredService<GameLogFeature>().HudState,
-                sp.GetRequiredService<TimeProvider>(), () => new Tray.WindowsAbyssHudSource(sp.GetRequiredService<TimeProvider>()),
+                sp.GetRequiredService<TimeProvider>(), () => new Tray.WindowsAbyssHudSource(sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<ILogger<Tray.WindowsAbyssHudSource>>()),
                 () => Services.Abyss.Hud.WindowsHudOcr.TryCreate()));
             services.AddBoardFeature<AbyssHudSampler>();
         }

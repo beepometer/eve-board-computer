@@ -5,6 +5,7 @@ namespace EveBoardComputer.Computer;
 /// <summary>How far one log file has been read (and, for chat logs, its channel and listener).</summary>
 internal sealed class LogTail
 {
+    internal long DescribedLength { get; set; }
     public long Offset;
     public string? Channel;
     public string? Listener;

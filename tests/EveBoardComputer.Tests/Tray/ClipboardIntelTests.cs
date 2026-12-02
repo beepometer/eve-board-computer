@@ -13,6 +13,27 @@ public sealed class ClipboardIntelTests
     public void AutomaticAnalysis_RequiresTheFollowedPilotWindowTitle(string title, string? pilot, bool matches)
         => Assert.Equal(matches, ClipboardIntel.IsPilotWindow(title, pilot));
 
+    [Theory]
+    [InlineData(41u, 42u, false, false)]
+    [InlineData(41u, 41u, true, true)]
+    [InlineData(41u, 41u, false, true)]
+    public void AutomaticAnalysis_RequiresTheValidatedSequenceAcrossRead(uint validated, uint current, bool replacedDuringRead, bool readExpected)
+    {
+        const string names = "Test Pilot\nSome Pilot";
+        bool read = false;
+        var (text, error) = ClipboardIntel.ReadClipboard(validated, () => current, () =>
+        {
+            read = true;
+            if (replacedDuringRead) current++;
+            return names;
+        });
+
+        Assert.Equal(readExpected, read);
+        bool stable = !replacedDuringRead && validated == current;
+        Assert.Equal(stable ? names : null, text);
+        Assert.Equal(stable ? null : "Clipboard changed", error);
+    }
+
     [Fact]
     public void LocalMemberList_IsRecognised()
         => Assert.Equal(ClipboardIntel.Kind.Local, ClipboardIntel.Classify("Test Pilot\r\nSome Pilot\r\nA'kira Ten-Sho\r\nX.Y. Zed"));

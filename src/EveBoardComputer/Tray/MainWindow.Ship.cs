@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -133,7 +134,7 @@ internal sealed partial class MainWindow
             var security = demo ? (_demoDockedShip ? 0.9 : 0.4) : fix.Sde?.Systems.GetValueOrDefault(fix.SystemId)?.Security;
             location.Text = system is null ? "—" : string.Join(" · ", new[]
             {
-                system, security is { } sec ? sec.ToString("0.0") : null, online ? null : "Last known"
+                system, security is { } sec ? Galaxy.DisplaySecurity(sec) : null, online ? null : "Last known"
             }.OfType<string>());
 
             var shipName = demo ? (_demoDockedShip || _demoUndockCharge ? "Confessor" : "Vexor") : matches ? observedShip : null;

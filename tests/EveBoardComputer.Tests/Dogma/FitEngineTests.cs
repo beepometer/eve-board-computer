@@ -105,6 +105,20 @@ public class FitEngineTests
     }
 
     [SdeFact]
+    public void ChargedShieldBoosterReportsBurstAndReloadAdjustedSustainedRates()
+    {
+        var empty = FitStats.Compute(Engine("[Rifter, unloaded]\nSmall Ancillary Shield Booster", allFive: false)).Tank;
+        var loaded = FitStats.Compute(Engine("[Rifter, loaded]\nSmall Ancillary Shield Booster, Navy Cap Booster 50", allFive: false)).Tank;
+
+        Assert.Null(empty.ShieldBurstBoostHpPerSecond);
+        Assert.Equal(26.0, empty.ShieldBoostHpPerSecond);
+        Assert.Equal(26.0, loaded.ShieldBurstBoostHpPerSecond);
+        Assert.Equal(Math.Round(52.0 * 4 / (2 * 4 + 60), 1), loaded.ShieldBoostHpPerSecond);
+        Assert.Equal(empty.ActiveRepEhpPerSecond, loaded.BurstRepEhpPerSecond);
+        Assert.True(loaded.BurstRepEhpPerSecond > loaded.ActiveRepEhpPerSecond);
+    }
+
+    [SdeFact]
     public void SkillBonuses_MatchPublishedValues()
     {
         var none = Engine("[Rifter, x]", allFive: false);
