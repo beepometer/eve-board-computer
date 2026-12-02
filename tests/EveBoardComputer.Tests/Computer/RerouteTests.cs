@@ -999,8 +999,10 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.DoesNotContain("Re-engage", stop.Text);
     }
 
-    [Fact]
-    public async Task CampBrakeReplaysTheQueueOnceAndReplacesTheReminderUntilClear()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CampBrakeReplaysTheQueueOnceAndWaitsForLiveFeedsToClear(bool outage)
     {
         using var test = new Flight();
         var board = test.Engine.Get<BoardComputer>();
@@ -1047,7 +1049,19 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Empty(test.Stops());
         Assert.Equal(brake.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
 
-        test.Engine.Time.Advance(TimeSpan.FromMinutes(5));
+        if (outage)
+        {
+            await test.PauseFeed(TimeSpan.FromMinutes(5));
+            Assert.True(test.Engine.Killfeed.FeedsDown());
+            test.Route.Step();
+            await test.Check();
+            Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+            test.Engine.Feed.BackingOff = false;
+            test.Engine.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+        else test.Engine.Time.Advance(TimeSpan.FromMinutes(5));
+        await test.Engine.Killfeed.StepAsync(default);
+        Assert.False(test.Engine.Killfeed.FeedsDown());
         test.RefreshPosition();
         test.Route.Step();
         await test.Check();

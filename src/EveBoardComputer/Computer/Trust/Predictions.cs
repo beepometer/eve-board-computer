@@ -69,11 +69,12 @@ public abstract record Evidence(DateTime Time)
     /// <summary>A kill (killfeed or the pilot's ESI killmails), at its killmail time.</summary>
     /// <param name="AttackerIds">The player attackers, for matching the sighting to a gang.</param>
     /// <param name="JumpsFromPilot">Jumps from the pilot when it was seen (null: far or unknown).</param>
+    /// <param name="DistancePilotId">The followed character whose position was used for the distance.</param>
     /// <param name="Attackers">"3 attackers (Thrasher, Atron)", for the loss autopsy.</param>
     public sealed record Kill(DateTime Time, long SystemId, long? GateId, bool Npc, bool PilotVictim, bool PilotAttacker, bool Pod,
         string? VictimShip, IReadOnlyCollection<long> AttackerIds, int? JumpsFromPilot, long KillmailId = 0, string? Attackers = null,
         long? CharacterId = null, long? VictimId = null, FightEncounter? Encounter = null,
-        IReadOnlyCollection<string>? AbyssNpcs = null) : Evidence(Time);
+        IReadOnlyCollection<string>? AbyssNpcs = null, long? DistancePilotId = null) : Evidence(Time);
 
     /// <summary>The pilot entered a system (a jump in the game log).</summary>
     public sealed record Arrived(DateTime Time, long FromSystemId, long SystemId, long? CharacterId = null) : Evidence(Time);
@@ -269,6 +270,7 @@ public static class PredictionRules
         switch (e)
         {
             case Evidence.Kill k when !k.Npc && k.Time > p.At && k.Time <= p.Due && k.JumpsFromPilot is <= 1
+                                      && k.DistancePilotId == p.CharacterId
                                       && p.GangPilots is { } pilots && k.AttackerIds.Any(pilots.Contains):
                 return Settle(p, e, PredictionOutcome.Right, $"the gang killed {(k.JumpsFromPilot == 0 ? "in your system" : "one jump from you")} at {T(k.Time)}", true);
             case Evidence.Clock c when c.Time >= p.Due + IntelDeliveryGrace:

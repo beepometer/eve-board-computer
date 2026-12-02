@@ -231,6 +231,39 @@ public sealed class WatchersFeatureTests
     }
 
     [Fact]
+    public async Task IndustryKeepsReadyCountWhenAnotherJobFinishesBetweenPolls()
+    {
+        var clock = new FakeTimeProvider(Start);
+        using var esi = Client(clock, request =>
+        {
+            Assert.EndsWith("/industry/jobs", request.RequestUri!.AbsolutePath.TrimEnd('/'));
+            return Json(new[]
+            {
+                new { job_id = 1, status = "ready", end_date = Start.AddHours(-2), blueprint_type_id = 587 },
+                new { job_id = 2, status = "ready", end_date = Start.AddHours(-1), blueprint_type_id = 587 },
+                new { job_id = 3, status = "active", end_date = Start.AddMinutes(2), blueprint_type_id = 587 }
+            });
+        });
+        using var replay = new ReplayEngine(Start, new ComputerConfig(), esi);
+        var pilot = Login(replay, 1, ["esi-industry.read_character_jobs.v1"]);
+        var watchers = replay.Get<WatchersFeature>();
+        await watchers.CheckDeadlinesAsync(pilot, default);
+
+        var before = GetIndustry();
+        Assert.Equal(2, Assert.Single(before.Items, i => i.Kind == "jobs_ready").Count);
+        Assert.Equal("Rifter", Assert.Single(before.Items, i => i.Kind == "job_due").Subject);
+
+        replay.Time.Advance(TimeSpan.FromMinutes(2));
+        var after = GetIndustry();
+        Assert.Equal(before.LastSuccess, after.LastSuccess);
+        Assert.Equal(2, Assert.Single(after.Items, i => i.Kind == "jobs_ready").Count);
+        Assert.Equal("Rifter", Assert.Single(after.Items, i => i.Kind == "job_ready").Subject);
+        Assert.DoesNotContain(after.Items, i => i.Kind == "job_due");
+
+        WatchersFeature.DeadlineCheck GetIndustry() => Assert.Single(Assert.Single(watchers.Deadlines()).Checks, c => c.Source == "Industry");
+    }
+
+    [Fact]
     public async Task PositionsAndHistoryUseEachPilotsOwnTokenAndCadence()
     {
         var clock = new FakeTimeProvider(Start);

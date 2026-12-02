@@ -65,8 +65,6 @@ public sealed partial class WatchersFeature : IBoardFeature
             state = "stale";
         var items = state == "stale" && source != "PI" ? []
             : check.Items.Select(item => AtTime(item, now)).OfType<Deadline>().ToList();
-        if (source == "Industry" && items.Any(x => x.Kind == "job_ready"))
-            items.RemoveAll(x => x.Kind == "jobs_ready");
         if (source == "PI")
         {
             var idle = items.Where(item => item.Kind == "extractor_idle").GroupBy(item => item.PlanetId)

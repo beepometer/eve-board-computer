@@ -2,12 +2,44 @@ using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.Computer;
 
 public sealed class BriefingFeatureTests
 {
+    [Theory]
+    [InlineData(-1, "Your skill queue is empty.")]
+    [InlineData(0, "Your skill queue is empty.")]
+    [InlineData(1, "Skill queue ends in 1 hour.")]
+    [InlineData(120, "Skill queue ends in 2 hours.")]
+    [InlineData(null, null)]
+    public async Task BriefingUsesTheCurrentTimeForCachedTraining(int? minutesLeft, string? expected)
+    {
+        var start = new DateTime(2026, 11, 28, 20, 58, 0, DateTimeKind.Utc);
+        var clock = new FakeTimeProvider(start);
+        var (esi, handler) = TestEsiClientFactory.Create(clock);
+        using var client = esi;
+        using var replay = new ReplayEngine(start, new ComputerConfig(), esi);
+        var pilot = new StoredCharacter(1, "Demo Pilot", "refresh", ["esi-skills.read_skillqueue.v1"], start);
+        replay.Get<TokenStore>().Upsert(pilot);
+        replay.Get<EveSsoService>().SeedAccessToken(pilot.CharacterId, "test-pilot", TimeSpan.FromHours(1));
+        var finish = minutesLeft is { } minutes ? start.AddMinutes(5 + minutes) : (DateTime?)null;
+        handler.QueueJsonResponse(new[] { new { finish_date = finish } }, expiresIn: TimeSpan.FromMinutes(30));
+        var briefing = new BriefingFeature(replay.Get<EveSsoService>(), replay.Get<CharacterDataService>(), replay.Get<HistoryStore>(),
+            replay.Get<AlertBus>(), replay.Pilot, NullLogger<BriefingFeature>.Instance, time: replay.Time);
+        await briefing.BriefingLinesAsync(pilot.CharacterId, default);
+
+        replay.Time.Advance(TimeSpan.FromMinutes(5));
+        clock.Advance(TimeSpan.FromMinutes(5));
+        var training = (await briefing.BriefingLinesAsync(pilot.CharacterId, default))
+            .Where(line => line.Contains("skill queue", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(expected is null ? [] : new[] { expected }, training);
+        Assert.Single(handler.Requests);
+    }
+
     [Fact]
     public async Task OpportunitiesAreCachedSeparatelyForEachPilotAndForGuestBriefings()
     {

@@ -192,7 +192,7 @@ public sealed partial class RouteFeature
         private void CheckCampBrakeClear(PilotFix fix, RouteWatch.State route, DateTime now, bool camped)
         {
             if (camped || _campBrake is not { Succeeded: true, Cleared: false } brake
-                || !brake.OnApproach(fix, route) || !fix.HasCurrentPosition(now)) return;
+                || !brake.OnApproach(fix, route) || !fix.HasCurrentPosition(now) || _owner._killfeed.FeedsDown()) return;
 
             brake.Cleared = true;
             RaiseCampBrake(brake, cleared: true, now.AddSeconds(30));
@@ -204,7 +204,7 @@ public sealed partial class RouteFeature
                 return _owner._settings.Current.Killfeed && _campBrake is { Succeeded: true } brake
                     && brake.IncidentId == delivery.Incident && brake.OnApproach(Fix, Watch.Current) && Fix.HasCurrentPosition(Now)
                     && (delivery.Stage == 1 ? !brake.Cleared && _routeWarning is { Braked: true }
-                        : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1);
+                        : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1 && !_owner._killfeed.FeedsDown());
         }
 
         private void RaiseCampBrake(CampBrakeWrite brake, bool cleared, DateTime expires)
