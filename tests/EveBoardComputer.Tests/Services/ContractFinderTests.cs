@@ -16,6 +16,50 @@ public sealed class ContractFinderTests : IDisposable
     public void Dispose() => _folder.Delete(recursive: true);
 
     [Theory]
+    [InlineData(false, false, new[] { 1 })]
+    [InlineData(false, true, new[] { 1, 2 })]
+    [InlineData(true, false, new[] { 1, 3 })]
+    public async Task FindAsync_FetchesContentsOnlyForEligiblePickups(bool loggedIn, bool includeLowsec, int[] expected)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        const long jita = 30000142, tama = 30002813, tamaStation = 60000001;
+        sde.StationSystem[tamaStation] = tama;
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var http = new HttpClient(new MockHttpMessageHandler());
+        var store = new TokenStore(options);
+        var auth = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        if (loggedIn)
+        {
+            var pilot = new StoredCharacter(1, "Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow);
+            store.Upsert(pilot);
+            auth.SeedAccessToken(pilot.CharacterId, "pilot", TimeSpan.FromMinutes(20));
+            handler.QueueJsonResponse(new { solar_system_id = jita });
+        }
+
+        var now = DateTime.UtcNow;
+        PublicContract Listing(int id, long pickup) => new()
+        {
+            ContractId = id, Type = "item_exchange", StartLocationId = pickup, DateIssued = now, DateExpired = now.AddDays(1)
+        };
+        handler.QueueJsonResponse(new[] { Listing(1, 60003760), Listing(2, tamaStation), Listing(3, 1000000000001) });
+        foreach (var _ in expected) handler.QueueJsonResponse(Array.Empty<ContractItem>());
+        var universe = new UniverseService(esi, data.Tables, data.Service);
+        var me = new CharacterDataService(esi, auth, universe, new SearchService(esi), new MarketService(esi));
+        var service = new ContractService(esi, NullLogger<ContractService>.Instance, data.Folder);
+
+        var result = await ContractFinder.FindAsync(service, sde, universe, me, new FuzzworkClient(new Factory(http)),
+            new(null, 0, "jita", 0, 0, null, includeLowsec, "jita", 5, TimeSpan.FromSeconds(30)), null, default);
+
+        var requests = handler.Requests.Select(r => r.RequestUri!.AbsolutePath)
+            .Where(p => p.StartsWith("/contracts/public/items/")).Order();
+        Assert.Equal(expected.Select(id => $"/contracts/public/items/{id}"), requests);
+        Assert.Equal(expected.Length, result.Listed);
+        Assert.Equal(expected.Length, result.Known);
+    }
+
+    [Theory]
     [InlineData(null, 88000228L, 88000229L, 0.45)]
     [InlineData("Demo commodity", 88000230L, 88000231L, 0.46)]
     public async Task ContractDeals_SeparatesUnpricedHandInsFromRankedDeals(string? want, long goodsId, long handInId, double security)

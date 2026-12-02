@@ -277,10 +277,15 @@ public static class EconomyTools
             var teLevel = Math.Clamp(te_level ?? ownTe ?? 0, 0, 20);
 
             var mats = bp.Materials.Select(m => (m.TypeId, Qty: Math.Max(runs, (long)Math.Ceiling(m.Quantity * runs * (1 - meLevel / 100.0))))).ToList();
-            var quotes = await MarketQuotes.QuoteAsync(market, h, mats.Select(m => m.TypeId).Append(product.Id), ct);
-            var adjusted = (await CharacterDataService.TryReadAsync(() => market.GetPricesAsync(ct), ct) ?? [])
+            var quotesTask = MarketQuotes.QuoteAsync(market, h, mats.Select(m => m.TypeId).Append(product.Id), ct);
+            var pricesTask = CharacterDataService.TryReadAsync(() => market.GetPricesAsync(ct), ct);
+            var indicesTask = CharacterDataService.TryReadAsync(() => infra.GetIndustrySystemsAsync(ct), ct);
+            await Task.WhenAll(quotesTask, pricesTask, indicesTask);
+
+            var quotes = await quotesTask;
+            var adjusted = (await pricesTask ?? [])
                 .Where(p => p.AdjustedPrice is >= 0).GroupBy(p => p.TypeId).ToDictionary(g => g.Key, g => g.Last().AdjustedPrice!.Value);
-            var index = (await CharacterDataService.TryReadAsync(() => infra.GetIndustrySystemsAsync(ct), ct) ?? [])
+            var index = (await indicesTask ?? [])
                 .FirstOrDefault(s => s.SolarSystemId == systemId)?.CostIndices
                 .FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue;
             if (index < 0) index = null;

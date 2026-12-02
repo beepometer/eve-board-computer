@@ -44,12 +44,14 @@ public static class ContractFinder
             .Where(r => r != 0).Distinct().ToList();
         if (regions.Count == 0) throw new ArgumentException("Nothing to search: log in (for contracts near you) or give hubs.");
 
-        // Structures cannot be placed before their contents are fetched: keep those of the regions searched
+        // Keep unknown pickups only when a pilot can look up structures.
         bool Keep(PublicContract c)
         {
             if (who is not null && c.IssuerId == who.CharacterId) return false;
             if (o.MaxPrice is { } max && (c.Type == "auction" ? c.Buyout ?? c.Price : c.Price) > max) return false;
-            return sde.StationSystem.TryGetValue(c.StartLocationId, out var sys) ? InArea(sys) : true;
+            return sde.StationSystem.TryGetValue(c.StartLocationId, out var sys)
+                ? InArea(sys) && (o.IncludeLowsec || Galaxy.IsHighSec(sde, sys))
+                : who is not null;
         }
         // Near the pilot first, then the hubs, then structures (placed only after fetching)
         int Priority(PublicContract c) => !sde.StationSystem.TryGetValue(c.StartLocationId, out var sys) ? 2 : near.ContainsKey(sys) ? 0 : 1;

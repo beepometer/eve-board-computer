@@ -24,7 +24,7 @@ public static class ContractTools
         FuzzworkClient fuzzwork,
         [Description("Optional: comma-separated ships or items to look for, e.g. 'Confessor, Imperial Navy Heat Sink'")] string? want = null,
         [Description("Contracts within this many jumps of you (default 10)")] int jumps = 10,
-        [Description("Trade hubs to include as well: comma list of jita, amarr, dodixie, rens, hek, or 'none' (default 'jita,amarr')")] string hubs = "jita,amarr",
+        [Description("Search within 3 jumps of each hub: comma list of jita, amarr, dodixie, rens, hek, or 'none' (default 'jita,amarr')")] string hubs = "jita,amarr",
         [Description("Minimum discount against the parts, % (default 15; ignored with 'want')")] double minDiscount = 15,
         [Description("Minimum saving in ISK (default 5,000,000; ignored with 'want')")] double minProfit = 5_000_000,
         [Description("Optional: highest price you would pay")] double? maxPrice = null,

@@ -2,6 +2,7 @@ using System.Text.Json;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Services;
@@ -9,7 +10,7 @@ namespace EveBoardComputer.Services;
 /// <summary>
 /// Service for resolving EVE names ↔ IDs.
 /// </summary>
-public sealed class SearchService(EsiClient client, ILogger<SearchService>? logger = null)
+public sealed class SearchService(EsiClient client, ILogger<SearchService>? logger = null) : IDisposable
 {
     internal const int MaxIdsPerRequest = 1000;
     // CCP reserves this range for spawned items, including player structures.
@@ -18,6 +19,9 @@ public sealed class SearchService(EsiClient client, ILogger<SearchService>? logg
     // At most 20 follow-up calls isolate one invalid ID in a full 1,000-ID batch.
     // Bound the total work if many IDs are invalid or the route is returning 404s.
     private const int MaxSplitRequests = 24;
+    private readonly MemoryCache _names = new(new MemoryCacheOptions { SizeLimit = 10_000 });
+
+    public void Dispose() => _names.Dispose();
 
     /// <summary>Resolve names (exact, any category) to IDs via ESI; falls back to the SDE for systems/types.</summary>
     internal async Task<Dictionary<string, (long Id, string Category)>> ResolveExactAsync(
@@ -115,6 +119,26 @@ public sealed class SearchService(EsiClient client, ILogger<SearchService>? logg
         if (logger is not null && result.Unavailable is { } problems)
             logger.LogWarning("ESI name lookup incomplete: {Problems}", string.Join(" | ", problems));
         return result.Entries.ToDictionary(pair => pair.Key, pair => pair.Value.Name);
+    }
+
+    internal async Task<Dictionary<long, string>> TryGetCachedNamesAsync(IEnumerable<long> ids, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var names = new Dictionary<long, string>();
+        var missing = new List<long>();
+        foreach (var id in ids.Where(id => id > 0).Distinct())
+        {
+            if (_names.Get<string>(id) is { } name) names.Add(id, name);
+            else missing.Add(id);
+        }
+        if (missing.Count == 0) return names;
+
+        foreach (var (id, name) in await TryGetNamesAsync(missing, ct))
+        {
+            _names.Set(id, name, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10) });
+            names[id] = name;
+        }
+        return names;
     }
 
     internal async Task<NameLookup> LookupPublicNamesAsync(IEnumerable<long> ids, CancellationToken ct)

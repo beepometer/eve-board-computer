@@ -86,7 +86,7 @@ public static class InfrastructureTools
                             && (allianceId is null || s.Claim?.Alliance?.AllianceId == allianceId))
                 .OrderBy(s => s.SolarSystemId).ToArray();
 
-            var names = await search.TryGetNamesAsync(rows.SelectMany(r => new long?[]
+            var names = await search.TryGetCachedNamesAsync(rows.SelectMany(r => new long?[]
             {
                 r.SolarSystemId, r.Claim?.Alliance?.AllianceId, r.Claim?.Faction?.FactionId
             }.OfType<long>()), ct);
