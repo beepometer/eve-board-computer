@@ -18,7 +18,7 @@ public sealed class AbyssReportTests
     {
         var entry = At(15, 58, 55).AddMilliseconds(670);
         var loss = At(16, 18, 53);
-        using var replay = new ReplayEngine(entry, new() { SystemReports = false });
+        using var replay = new ReplayEngine(entry, new() { SystemReports = false }, abyssEnabled: true);
         var map = Configure(replay);
         var history = replay.Get<AbyssHistory>();
         replay.Pilot.MoveTo(Pocket, 5, entry);
@@ -87,7 +87,7 @@ public sealed class AbyssReportTests
         // after the last line so the clock retains an observed lower bound.
         var entry = At(17, 8, 56);
         var exit = At(17, 21, 53);
-        using var replay = new ReplayEngine(entry, new() { SystemReports = false });
+        using var replay = new ReplayEngine(entry, new() { SystemReports = false }, abyssEnabled: true);
         var map = Configure(replay);
         replay.Pilot.MoveTo(Pocket, 5, entry);
         replay.GameLogFile("abyss-report-confessor.txt", $"20261201_170000_{Pilot}.txt");
@@ -166,7 +166,7 @@ public sealed class AbyssReportTests
     public void ActiveRunRestoresTheRoomAndDeadlineThenReconcilesALateExit()
     {
         var entry = At(12, 0, 0);
-        using var replay = new ReplayEngine(entry, new());
+        using var replay = new ReplayEngine(entry, new(), abyssEnabled: true);
         var map = Configure(replay);
         var history = replay.Get<AbyssHistory>();
         var transfer = entry.AddSeconds(25);

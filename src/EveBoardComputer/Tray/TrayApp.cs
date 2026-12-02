@@ -290,8 +290,11 @@ public static class TrayApp
             Capture("fights-partial");
             window.ShowLossDemo();
             Capture("fights-killmail");
-            window.ShowLastAbyssRun();
-            Capture("fights-abyss-run");
+            if (window.AbyssEnabled)
+            {
+                window.ShowLastAbyssRun();
+                Capture("fights-abyss-run");
+            }
             window.ShowTimers();
             ClickRow("inbox-contract-1-710001");
             Capture("timers-contract");

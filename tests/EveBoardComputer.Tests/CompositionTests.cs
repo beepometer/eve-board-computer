@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services.Abyss;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -51,8 +52,10 @@ public sealed class CompositionTests
         Assert.Equal(BackgroundServiceExceptionBehavior.Ignore, sp.GetRequiredService<IOptions<HostOptions>>().Value.BackgroundServiceExceptionBehavior);
     }
 
-    [Fact]
-    public void EngineMode_ResolvesTheEngineAndEveryFeatureOnce()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EngineMode_ResolvesTheEngineAndEveryFeatureOnce(bool abyssEnabled)
     {
         var folder = Path.Combine(Path.GetTempPath(), "evebc-composition-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -60,19 +63,27 @@ public sealed class CompositionTests
         {
             var b = Builder();
             b.Configuration["Computer:DataPath"] = folder;
+            if (abyssEnabled) b.Configuration["Abyss:Enabled"] = "true";
             b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+            Assert.Equal(abyssEnabled, Has<AbyssHistory>(b.Services));
+            Assert.Equal(abyssEnabled, Has<AbyssPredictions>(b.Services));
+            Assert.Equal(abyssEnabled, Has<AbyssTelemetry>(b.Services));
+#if WINDOWS
+            Assert.Equal(abyssEnabled, Has<AbyssHudSampler>(b.Services));
+#endif
             using (var sp = b.Services.BuildServiceProvider())
             {
                 // Constructing starts nothing: the features only run once the engine is active
                 var computer = sp.GetRequiredService<BoardComputer>();
                 var features = sp.GetServices<IBoardFeature>().ToList();
-                Assert.Equal([
+                string[] expected = [
                     "speech", "position", "killfeed", "hazard", "route", "chat", "gamelog",
 #if WINDOWS
                     "abyss HUD",
 #endif
                     "watchers", "contracts", "briefing", "modules", "trust", "assistant", "assistant watches"
-                ], features.Select(f => f.Name));
+                ];
+                Assert.Equal(expected.Where(name => abyssEnabled || name != "abyss HUD"), features.Select(f => f.Name));
                 Assert.Same(sp.GetRequiredService<GameLogFeature>(), features.OfType<GameLogFeature>().Single());
                 Assert.Same(sp.GetRequiredService<PilotTracker>(), sp.GetRequiredService<IPilotContext>());
                 Assert.Same(computer.Settings, sp.GetRequiredService<SettingsStore>());

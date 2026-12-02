@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Settings and assistants
+- Abyss check is alpha and off by default (`Abyss:Enabled`).
 - Settings → Alerts → Intel channels supports channel name matches, system aliases, report expiry, last matching lines, and a paste test.
 - Away push lists deadlines first and previews the exact test message before sending.
 - Settings → Alerts offers optional Windows speech for urgent alerts, with volume and a sample.

@@ -57,6 +57,7 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true });
         b.Configuration["EVEBC_MCP_CATALOGUE"] = "native";
+        b.Configuration["Abyss:Enabled"] = "true";
         b.Services.AddDataServices(new DataPathOptions(Path.GetTempPath()));
         b.AddEveCore().AddMcpSurface().AddRemoteBoardComputer();
         using var sp = b.Services.BuildServiceProvider();

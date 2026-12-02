@@ -125,11 +125,14 @@ public static class Composition
         services.AddSingleton<HistoryStore>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<PatchNotesArchive>();
-        services.AddSingleton<AbyssHistory>();
-        services.AddSingleton<AbyssPredictions>();
-        services.AddSingleton(sp => new AbyssTelemetry(
-            sp.GetRequiredService<IHttpClientFactory>().CreateClient(ThirdPartyHttp.Name), computerOptions,
-            sp.GetRequiredService<ILogger<AbyssTelemetry>>()));
+        if (config.AbyssEnabled())
+        {
+            services.AddSingleton<AbyssHistory>();
+            services.AddSingleton<AbyssPredictions>();
+            services.AddSingleton(sp => new AbyssTelemetry(
+                sp.GetRequiredService<IHttpClientFactory>().CreateClient(ThirdPartyHttp.Name), computerOptions,
+                sp.GetRequiredService<ILogger<AbyssTelemetry>>()));
+        }
         services.AddSingleton<AssistantActivity>();
         services.AddSingleton<WriteReceipts>();
         services.AddSingleton<HaulQuoteIds>();
@@ -150,6 +153,8 @@ public static class Composition
 
     internal static string ResolveComputerFolder(string? path, DataPathOptions paths, string contentRoot)
         => string.IsNullOrWhiteSpace(path) ? paths.Root : Path.GetFullPath(path, contentRoot);
+
+    internal static bool AbyssEnabled(this IConfiguration config) => config.GetValue<bool>("Abyss:Enabled");
 
     // On Mac the same files must resolve from both the MCP client and the detached engine.
     private static string? ResolveSharedPath(string? path, string contentRoot)
@@ -220,7 +225,7 @@ public static class Composition
         services.AddBoardFeature<ChatIntelFeature>();
         services.AddBoardFeature<GameLogFeature>();
 #if WINDOWS
-        if (host == "tray")
+        if (host == "tray" && builder.Configuration.AbyssEnabled())
         {
             services.AddSingleton(sp => new AbyssHudSampler(sp.GetRequiredService<ComputerOptions>(),
                 sp.GetRequiredService<AbyssHistory>(), sp.GetRequiredService<GameLogFeature>().HudState,
@@ -276,18 +281,20 @@ public static class Composition
     /// <summary>The MCP server over stdio with a fixed tool profile, prompts and resources.</summary>
     public static IHostApplicationBuilder AddMcpSurface(this IHostApplicationBuilder builder)
     {
-        bool compact = builder.Configuration["EVEBC_MCP_CATALOGUE"]?.Trim().ToLowerInvariant() switch
+        var config = builder.Configuration;
+        bool compact = config["EVEBC_MCP_CATALOGUE"]?.Trim().ToLowerInvariant() switch
         {
             null or "" or "compact" => true,
             "native" => false,
             _ => throw new InvalidOperationException("EVEBC_MCP_CATALOGUE must be compact or native.")
         };
-        builder.Services.AddSingleton<ToolCatalogue>();
+        var abyssEnabled = config.AbyssEnabled();
+        builder.Services.AddSingleton(sp => new ToolCatalogue(sp, config, abyssEnabled));
         builder.Services.AddOptions<ModelContextProtocol.Server.McpServerOptions>()
             .Configure<ToolCatalogue>((options, catalogue) => options.ToolCollection = new CatalogueTools(catalogue).PublicTools(compact));
 
         builder.Services
-            .AddMcpServer(options => options.ServerInstructions = McpInstructions)
+            .AddMcpServer(options => options.ServerInstructions = McpInstructions(abyssEnabled))
             .WithStdioServerTransport()
             .WithMessageFilters(f => f.AddIncomingFilter(McpAssistant.TrackUse))
             .WithRequestFilters(f => f.AddCallToolFilter(ToolErrorFilter.MarkErrors)) // failed tool runs → isError
@@ -297,10 +304,11 @@ public static class Composition
     }
 
     // Answers from memory miss renamed items, patch changes and exceptions; the tools hold the current data.
-    internal const string McpInstructions =
+    internal static string McpInstructions(bool abyssEnabled) =>
         "Check mechanics, numbers, names and patch-dependent facts with eve_lookup before stating them. " +
         "Prefer the newest relevant source, cite it, and say when a claim is unchecked. " +
-        "For fit, Abyss and market numbers use eve_fit_stats, eve_fit_check, eve_abyss_check or eve_get_market_summary via eve_tool_index.";
+        "For fit and market numbers use eve_fit_stats, eve_fit_check or eve_get_market_summary via eve_tool_index." +
+        (abyssEnabled ? " For Abyss numbers use the alpha tool eve_abyss_check via eve_tool_index." : "");
 
     /// <summary>
     /// The MCP process never takes the engine role: it asks the tray over the engine channel

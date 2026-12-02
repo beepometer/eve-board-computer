@@ -31,10 +31,12 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
         "eve_fleet_write", "eve_open_window", "eve_redlist", "eve_save_fitting", "eve_send_mail", "eve_set_contact"
     ];
 
+    private static readonly string[] AbyssTools = ["eve_abyss_check", "eve_abyss_last_run", "eve_abyss_room_detail"];
+
     [Theory]
     [InlineData(null, 25)]
     [InlineData("compact", 25)]
-    [InlineData("native", 88)]
+    [InlineData("native", 85)]
     public async Task ProfileListsOnlyItsPublicToolsWithFlightFirst(string? profile, int expected)
     {
         var b = Builder(profile);
@@ -52,7 +54,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
 
             if (profile == "native")
             {
-                Assert.Equal(ToolSafetyAttribute.ToolMethods.Keys.Order(), tools.Select(tool => tool.Name).Order());
+                Assert.Equal(ToolSafetyAttribute.ToolMethods.Keys.Except(AbyssTools).Order(), tools.Select(tool => tool.Name).Order());
                 return;
             }
 
@@ -78,6 +80,34 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
         });
     }
 
+    [Theory]
+    [InlineData("native", false)]
+    [InlineData("native", true)]
+    [InlineData("compact", false)]
+    [InlineData("compact", true)]
+    public Task AbyssFlagControlsDiscoveryAndInstructions(string profile, bool enabled)
+        => WithClient(Builder(profile, enabled), async (client, ct) =>
+        {
+            if (enabled)
+                Assert.Contains("eve_abyss_check", client.ServerInstructions);
+            else
+                Assert.DoesNotContain("abyss", client.ServerInstructions, StringComparison.OrdinalIgnoreCase);
+
+            if (profile == "native")
+            {
+                var abyss = (await client.ListToolsAsync(cancellationToken: ct)).Where(tool => AbyssTools.Contains(tool.Name)).ToArray();
+                Assert.Equal(enabled ? AbyssTools : [], abyss.Select(tool => tool.Name).Order());
+                Assert.All(abyss, tool => Assert.StartsWith("Alpha: ", tool.ProtocolTool.Description));
+            }
+            else
+            {
+                var page = await CallIndex(client, ct, ("category", "abyss"));
+                var abyss = page.GetProperty("tools").EnumerateArray().ToArray();
+                Assert.Equal(enabled ? AbyssTools : [], abyss.Select(tool => tool.GetProperty("name").GetString()).Order());
+                Assert.All(abyss, tool => Assert.StartsWith("Alpha: ", tool.GetProperty("description").GetString()));
+            }
+        });
+
     [Fact]
     public Task CompactLookupReturnsAbyssRulesWithoutHttpOrPilot()
         => WithClient(Builder("compact"), async (client, ct) =>
@@ -92,7 +122,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     [Fact]
     public async Task IndexPagesAllTiersAndResolvesEachToolToItsCallableEntry()
     {
-        await WithClient(Builder(), async (client, ct) =>
+        await WithClient(Builder(abyssEnabled: true), async (client, ct) =>
         {
             await client.ListToolsAsync(cancellationToken: ct);
             var overview = Payload(await client.CallToolAsync(CatalogueTools.IndexName, cancellationToken: ct));
@@ -129,6 +159,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
                 string name = entry.GetProperty("name").GetString()!;
                 var exact = await Index(("name", name));
                 Assert.Equal(name, exact.GetProperty("name").GetString());
+                if (AbyssTools.Contains(name)) Assert.StartsWith("Alpha: ", exact.GetProperty("description").GetString());
                 var invocation = exact.GetProperty("invocation");
                 var schema = exact.GetProperty("input_schema");
                 string call = invocation.GetProperty("tool").GetString()!;
@@ -175,7 +206,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     [Fact]
     public async Task IndexPrefersAllWordsAcrossFieldsAndFallsBackToRankedPartialMatches()
     {
-        await WithClient(Builder(), async (client, ct) =>
+        await WithClient(Builder(abyssEnabled: true), async (client, ct) =>
         {
             var partial = await CallIndex(client, ct, ("query", "Mission\tagents"));
             Assert.Contains("eve_find_agents", Names(partial));
@@ -311,10 +342,11 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
         });
     }
 
-    private static HostApplicationBuilder Builder(string? profile = null)
+    private static HostApplicationBuilder Builder(string? profile = null, bool abyssEnabled = false)
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], DisableDefaults = true });
         if (profile is not null) b.Configuration["EVEBC_MCP_CATALOGUE"] = profile;
+        if (abyssEnabled) b.Configuration["Abyss:Enabled"] = "true";
         return b;
     }
 

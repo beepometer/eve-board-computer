@@ -14,17 +14,16 @@ namespace EveBoardComputer.Tray;
 /// <summary>Calibrate against saved client-area frames. Never opens or operates an EVE window.</summary>
 internal static class AbyssHudCalibration
 {
-    internal const string Command = "--calibrate-abyss-hud";
+    internal static void AttachParentConsole() => AttachConsole(uint.MaxValue); // Standalone WinExe invocations.
 
     internal static async Task<int> RunAsync(string folder, string[] args)
     {
-        AttachConsole(uint.MaxValue); // Parent console for standalone WinExe invocations.
         try
         {
             if (args.Length < 6 || !long.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out var pilot) ||
                 pilot <= 0 || Path.GetFileName(args[2]) != args[2] ||
                 !Pixel(args[3], out var x) || !Pixel(args[4], out var y) || !Pixel(args[5], out var radius))
-                throw new ArgumentException($"Usage: {Command} <pilotId> <framesFolder> <seedFile> <x> <y> <radius> [--capacitor <spokes> <fitRunStartUtcTicks>] [--speed-ocr] [--samples]");
+                throw new ArgumentException("Usage: --calibrate-abyss-hud <pilotId> <framesFolder> <seedFile> <x> <y> <radius> [--capacitor <spokes> <fitRunStartUtcTicks>] [--speed-ocr] [--samples]");
 
             int? spokes = null;
             string? fitKey = null;
