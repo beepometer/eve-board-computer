@@ -3,16 +3,18 @@ using System.Runtime.InteropServices;
 using System.Text;
 using EveBoardComputer.Services.Abyss;
 using EveBoardComputer.Services.Abyss.Hud;
+using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Tray;
 
 /// <summary>Copies only visible physical client pixels. All window operations are queries.</summary>
-internal sealed class WindowsAbyssHudSource(TimeProvider time) : IAbyssHudSource
+internal sealed class WindowsAbyssHudSource(TimeProvider time, ILogger<WindowsAbyssHudSource> log) : IAbyssHudSource
 {
     private nint _window;
     private uint _processId;
     private string? _title;
     private Dib? _buffer;
+    private (nint Window, uint ProcessId) _occluder;
 
     public bool Bind(string pilotName)
     {
@@ -112,15 +114,18 @@ internal sealed class WindowsAbyssHudSource(TimeProvider time) : IAbyssHudSource
             string.Equals(title, buffer.ToString(), StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsGame(uint pid)
+    private static bool IsGame(uint pid) => string.Equals(ProcessName(pid), "exefile", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ProcessName(uint pid)
     {
+        if (pid == 0) return null;
         try
         {
             using var process = Process.GetProcessById((int)pid);
-            return string.Equals(process.ProcessName, "exefile", StringComparison.OrdinalIgnoreCase);
+            return process.ProcessName;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-        { return false; }
+        { return null; }
     }
 
     private static bool IsDefaultInputDesktop()
@@ -153,17 +158,32 @@ internal sealed class WindowsAbyssHudSource(TimeProvider time) : IAbyssHudSource
         return monitor != 0 && GetMonitorInfoW(monitor, ref info) && info.Monitor.Contains(screen);
     }
 
-    private static bool Covered(nint window, Rect screen)
+    internal bool Covered(nint window, Rect screen)
     {
         int visited = 0;
         for (var above = GetWindow(window, 3); above != 0; above = GetWindow(above, 3)) // GW_HWNDPREV
         {
-            if (++visited > 1024) return true;
+            if (++visited > 1024) return ReportOcclusion(above, "window scan limit");
             if (!IsWindowVisible(above) || IsIconic(above) || IsCloaked(above)) continue;
-            if (!GetWindowRect(above, out var bounds)) return true;
-            if (bounds.Intersects(screen) && !IsFullyTransparent(above)) return true;
+            if (!GetWindowRect(above, out var bounds)) return ReportOcclusion(above, "window bounds unavailable");
+            if (bounds.Intersects(screen) && !IsFullyTransparent(above)) return ReportOcclusion(above, "overlapping bounds");
         }
+        _occluder = default;
         return false;
+    }
+
+    private bool ReportOcclusion(nint window, string reason)
+    {
+        var pid = GetWindowThreadProcessId(window, out var processId) == 0 ? 0 : processId;
+        if (_occluder != (window, pid))
+        {
+            _occluder = (window, pid);
+            var name = new StringBuilder(256);
+            var windowClass = GetClassNameW(window, name, name.Capacity) > 0 ? name.ToString() : "unknown";
+            log.LogWarning("Abyss HUD capture blocked by window class {WindowClass}, process {ProcessName} (PID {ProcessId}): {Reason}",
+                windowClass, ProcessName(pid) ?? "unknown", pid, reason);
+        }
+        return true;
     }
 
     internal static bool IsFullyTransparent(nint window)
@@ -176,6 +196,7 @@ internal sealed class WindowsAbyssHudSource(TimeProvider time) : IAbyssHudSource
     public void Reset()
     {
         (_window, _processId, _title) = (0, 0, null);
+        _occluder = default;
         _buffer?.Dispose();
         _buffer = null;
     }
@@ -218,7 +239,7 @@ internal sealed class WindowsAbyssHudSource(TimeProvider time) : IAbyssHudSource
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private readonly record struct Rect(int Left, int Top, int Right, int Bottom)
+    internal readonly record struct Rect(int Left, int Top, int Right, int Bottom)
     {
         internal int Width => Right - Left;
         internal int Height => Bottom - Top;
@@ -251,6 +272,8 @@ internal sealed class WindowsAbyssHudSource(TimeProvider time) : IAbyssHudSource
     [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(nint hwnd, StringBuilder className, int maxCount);
     [DllImport("user32.dll", ExactSpelling = true)] private static extern int GetWindowTextLengthW(nint hwnd);
     [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern int GetWindowTextW(nint hwnd, StringBuilder text, int maxCount);

@@ -20,14 +20,20 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
     private const int WmClipboardUpdate = 0x031D;
     private readonly IServiceProvider _services;
     private readonly BoardComputer _computer;
+    private readonly Func<uint> _currentSequence;
+    private readonly Func<string> _readClipboard;
     private (uint Sequence, ScanMemory.Scope? Scope, DateTime At)? _identifiedCopy;
     private (uint Sequence, ScanMemory.Scope Scope)? _analyzed;
     private readonly CancellationTokenSource _stop = new();
 
-    public ClipboardIntel(IServiceProvider services)
+    public ClipboardIntel(IServiceProvider services) : this(services, GetClipboardSequenceNumber, Clipboard.GetText) { }
+
+    internal ClipboardIntel(IServiceProvider services, Func<uint> currentSequence, Func<string> readClipboard)
     {
         _services = services;
         _computer = services.GetRequiredService<BoardComputer>();
+        _currentSequence = currentSequence;
+        _readClipboard = readClipboard;
         CreateHandle(new CreateParams { Parent = new IntPtr(-3) }); // message-only window
         AddClipboardFormatListener(Handle);
     }
@@ -41,15 +47,20 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
 
     private void OnClipboard()
     {
-        var sequence = GetClipboardSequenceNumber();
+        var sequence = _currentSequence();
         var window = GetForegroundWindow();
-        var fix = _computer.FollowedPilot;
         var ownerWindow = GetClipboardOwner();
         var owner = WindowProcessId(ownerWindow);
         if (sequence == 0 || owner == 0 || !IsEveProcess(owner)) return;
         var foregroundOwnsCopy = WindowProcessId(window) == owner;
         var title = WindowTitle(foregroundOwnsCopy ? window : ownerWindow);
+        OnClipboard(sequence, title, foregroundOwnsCopy);
+    }
+
+    internal void OnClipboard(uint sequence, string title, bool foregroundOwnsCopy)
+    {
         if (!title.StartsWith("EVE - ", StringComparison.OrdinalIgnoreCase)) return;
+        var fix = _computer.FollowedPilot;
         var scope = IsPilotWindow(title, fix.Who?.Name) && fix.Online ? ScanMemory.Scope.For(fix) : null;
         // Record known provenance in manual mode without reading the clipboard contents.
         var copiedAt = _computer.UtcNow;
@@ -66,7 +77,7 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
         if (!_computer.Summary.Active || !fix.Online || fix.SystemName is not { } system || ScanMemory.Scope.For(fix) is not { } scope)
             return "Pilot or system unavailable";
 
-        var sequence = automaticCopy?.Sequence ?? GetClipboardSequenceNumber();
+        var sequence = automaticCopy?.Sequence ?? _currentSequence();
         var copiedAt = _computer.UtcNow;
         if (automaticCopy is { } validated)
         {
@@ -80,7 +91,7 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
         }
         if (sequence != 0 && _analyzed == (sequence, scope)) return null;
 
-        var (text, error) = ReadClipboard(sequence, GetClipboardSequenceNumber, Clipboard.GetText);
+        var (text, error) = ReadClipboard(sequence, _currentSequence, _readClipboard);
         if (text is null) return error;
         var kind = text.Length is > 0 and <= 200_000 ? Classify(text) : Kind.None;
         if (kind == Kind.None) return "Copy Local, d-scan or probe results";

@@ -819,7 +819,7 @@ internal sealed partial class MainWindow
         var stale = new Books(now.AddMinutes(-24), now.AddMinutes(-19));
         var from = TradeHubs.All[0];
         var to = TradeHubs.All[1];
-        var pilot = _opportunityMode == OpportunityMode.Haul ? TradingDemoRoster().LastOrDefault() : TradingPilot();
+        var pilot = _opportunityMode == OpportunityMode.Haul ? TradingDemoRoster().FirstOrDefault() : TradingPilot();
         if (_opportunityMode == OpportunityMode.Haul) _tradingPilotId = pilot?.CharacterId;
         var input = OpportunityInputs(_opportunityMode, pilot?.CharacterId);
         input.Items = _opportunityMode == OpportunityMode.Hubs ? "Nanite Repair Paste, Hobgoblin II" : "";

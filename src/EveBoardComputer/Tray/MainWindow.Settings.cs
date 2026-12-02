@@ -131,7 +131,8 @@ internal sealed partial class MainWindow
 
     internal async Task RemoveCharacterAsync(StoredCharacter pilot)
     {
-        if (await Task.Run(() => _sso.Logout(pilot.CharacterId)) && !CleanupRemovedCharacter(pilot))
+        await Task.Run(() => _sso.Logout(pilot.CharacterId));
+        if (!CleanupRemovedCharacter(pilot))
             _roster.PendingSettingsCleanup[pilot.CharacterId] = pilot;
         await _roster.RefreshAsync(force: true);
         if (IsDisposed) return;
