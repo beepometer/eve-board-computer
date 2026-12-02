@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 
 namespace EveBoardComputer.Tests;
@@ -35,6 +36,17 @@ public sealed class DistributionTests
         using var manifest = JsonDocument.Parse(File.ReadAllText(Fixture("mcpb-manifest.json")));
         Assert.Equal("GPL-3.0-or-later", manifest.RootElement.GetProperty("license").GetString());
     }
+
+    [Fact]
+    public void BinaryLicenseLivesUnderPackaging()
+    {
+        var root = RepositoryRoot();
+        Assert.False(File.Exists(Path.Combine(root, "COPYING")), "GitHub detects a root COPYING as a source license.");
+        Assert.True(File.Exists(Path.Combine(root, "packaging", "COPYING")), "The release packages need the GPL text.");
+    }
+
+    private static string RepositoryRoot([CallerFilePath] string source = "")
+        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", ".."));
 
     private static string[] Job(string[] workflow, string name)
         => workflow.SkipWhile(line => line != $"  {name}:").Skip(1)
