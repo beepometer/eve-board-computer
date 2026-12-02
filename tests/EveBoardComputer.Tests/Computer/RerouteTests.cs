@@ -391,7 +391,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             var before = await File.ReadAllTextAsync(file.FullName);
             var blocked = Directory.CreateDirectory(file.FullName + ".tmp");
 
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => test.Stop(routeId));
+            var error = await Assert.ThrowsAsync<RouteFeature.StopSaveException>(() => test.Stop(routeId));
             Assert.Contains("Stop not saved", error.Message);
             Assert.Equal(before, await File.ReadAllTextAsync(file.FullName));
             Assert.True(test.Route.View(test.Engine.Pilot.Now)!.AutoRerouteStopped);

@@ -32,7 +32,7 @@ internal sealed partial class MainWindow
         _demoRoute = null;
     }
 
-    private void OpenHaulRoute(HaulTrip trip)
+    internal void OpenHaulRoute(HaulTrip trip)
     {
         ClearHaulRoute();
         _haulTrip = trip;

@@ -173,6 +173,7 @@ internal sealed partial class MainWindow
         var rendering = false;
         Control? strip = null;
         Button search = null!;
+        OpportunityInput displayedInput = null!;
         OpportunityResult? result = null;
         BindAction(planReview, ReviewPlan);
         BindAction(planRefresh, RefreshPlanQuote);
@@ -229,7 +230,7 @@ internal sealed partial class MainWindow
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             strip = layout;
             var who = pilot();
-            var input = OpportunityInputs(mode, who?.CharacterId);
+            var input = displayedInput = OpportunityInputs(mode, who?.CharacterId);
             var names = mode switch
             {
                 OpportunityMode.Hubs => "Items",
@@ -384,7 +385,7 @@ internal sealed partial class MainWindow
             if (busy || _computer.IsDemo || pane.IsDisposed) return;
             var mode = _opportunityMode;
             var who = pilot();
-            var source = OpportunityInputs(mode, who?.CharacterId);
+            var source = displayedInput;
             var focus = _opportunityContract;
             var from = TradeHubs.All[source.Origin];
             var to = TradeHubs.All[source.Destination];

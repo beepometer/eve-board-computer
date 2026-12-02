@@ -2,7 +2,10 @@ using System.Runtime.InteropServices;
 using System.Speech.Recognition;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Esi;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace EveBoardComputer.Tray;
@@ -92,6 +95,11 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         {
             _engine ??= CreateEngine();
         }
+        catch (MicrophoneUnavailableException ex)
+        {
+            _computer.Announce(1, "status", ex.Message);
+            return;
+        }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or PlatformNotSupportedException)
         {
             _computer.Announce(1, "status", "Install English speech recognition in Windows Settings → Time & language → Speech.");
@@ -106,22 +114,41 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     {
         var culture = SpeechRecognitionEngine.InstalledRecognizers().FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName == "en")
                       ?? throw new InvalidOperationException("No English recognizer.");
-        var engine = new SpeechRecognitionEngine(culture);
-        var phrases = new GrammarBuilder { Culture = culture.Culture };
-        phrases.Append(new GrammarBuilder("computer"), 0, 1); // "computer, status" or just "status"
-        phrases.Append(new Choices([.. Phrases.Keys]));
-        engine.LoadGrammar(new Grammar(phrases));
-        engine.SetInputToDefaultAudioDevice();
-        engine.InitialSilenceTimeout = TimeSpan.FromSeconds(4);
-        engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(500);
-        engine.RecognizeCompleted += (_, e) =>
+        return ConfigureRecognizer(new SpeechRecognitionEngine(culture), engine =>
         {
-            _listening = false;
-            if (e.Result is { Confidence: >= 0.55f } r)
-                Run(Command(r.Text));
-        };
-        return engine;
+            var phrases = new GrammarBuilder { Culture = culture.Culture };
+            phrases.Append(new GrammarBuilder("computer"), 0, 1); // "computer, status" or just "status"
+            phrases.Append(new Choices([.. Phrases.Keys]));
+            engine.LoadGrammar(new Grammar(phrases));
+            engine.InitialSilenceTimeout = TimeSpan.FromSeconds(4);
+            engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(500);
+            engine.RecognizeCompleted += (_, e) =>
+            {
+                _listening = false;
+                if (e.Result is { Confidence: >= 0.55f } r)
+                    Run(Command(r.Text));
+            };
+        }, static engine => engine.SetInputToDefaultAudioDevice());
     }
+
+    internal static T ConfigureRecognizer<T>(T engine, Action<T> configure, Action<T> connectAudio) where T : IDisposable
+    {
+        try
+        {
+            configure(engine);
+            try { connectAudio(engine); }
+            catch (InvalidOperationException ex) { throw new MicrophoneUnavailableException(ex); }
+            return engine;
+        }
+        catch
+        {
+            engine.Dispose();
+            throw;
+        }
+    }
+
+    internal sealed class MicrophoneUnavailableException(InvalidOperationException cause)
+        : InvalidOperationException("No microphone available.", cause);
 
     /// <summary>Recognised text → command key (strips the optional "computer").</summary>
     internal static string? Command(string text)
@@ -197,10 +224,9 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
                 if (system is null) return "I don't know where you are.";
                 var sde = await _services.GetRequiredService<SdeService>().GetAsync();
                 if (!sde.SystemByName.TryGetValue(system, out var id)) return $"{system}: no data.";
-                var live = (await _services.GetRequiredService<Services.UniverseService>().GetSystemKillsAsync() ?? []).FirstOrDefault(k => k.SystemId == id);
-                var kills = live?.ShipKills ?? 0;
-                var judgement = DangerBaseline.Load()?.Compare(id, kills, now.Hour);
-                return $"{system}: {kills} ship {(kills == 1 ? "kill" : "kills")} in the last hour{(judgement is null ? ", normal for the hour" : $", {judgement}")}.";
+                var universe = _services.GetRequiredService<UniverseService>();
+                return await DangerReplyAsync(system, id, now.Hour, DangerBaseline.Load(),
+                    () => universe.GetSystemKillsPageAsync(CancellationToken.None));
             }
             case "work":
                 var brief = await _computer.BriefingAsync(null, CancellationToken.None);
@@ -210,6 +236,16 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             default:
                 return null;
         }
+    }
+
+    internal static async Task<string> DangerReplyAsync(string system, long id, int hour, DangerBaseline? baseline,
+        Func<Task<EsiPage<List<SystemKills>>>> read)
+    {
+        var activity = await UniverseService.ActivityAsync(read, k => k.SystemId, CancellationToken.None);
+        if (activity is null) return $"{system}: activity unavailable.";
+        var kills = activity.GetValueOrDefault(id)?.ShipKills ?? 0;
+        var judgement = baseline is null ? "" : $", {baseline.Compare(id, kills, hour) ?? "normal for the hour"}";
+        return $"{system}: {kills} ship {(kills == 1 ? "kill" : "kills")} in the last hour{judgement}.";
     }
 
     internal static (uint Modifiers, uint Key)? ParseHotkey(string? text)
@@ -226,8 +262,15 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
                 case "shift": mods |= 0x4; break;
                 case "win": mods |= 0x8; break;
                 default:
-                    if (Enum.TryParse<Keys>(part, true, out var k)) key = k;
-                    else return null;
+                    if (key is not null) return null;
+                    if (part.Length == 1 && char.IsAsciiDigit(part[0]))
+                        key = Keys.D0 + (part[0] - '0');
+                    else if (!char.IsAsciiLetter(part[0]) || part.Contains(',') || !Enum.TryParse<Keys>(part, true, out var k)
+                        || !Enum.IsDefined(k) || (uint)k is <= 0x06 or > 0xff
+                        || k is Keys.ShiftKey or Keys.ControlKey or Keys.Menu or Keys.LWin or Keys.RWin
+                            or Keys.LShiftKey or Keys.RShiftKey or Keys.LControlKey or Keys.RControlKey or Keys.LMenu or Keys.RMenu)
+                        return null;
+                    else key = k;
                     break;
             }
         }

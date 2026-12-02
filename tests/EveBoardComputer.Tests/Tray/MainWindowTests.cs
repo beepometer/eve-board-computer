@@ -680,6 +680,149 @@ public sealed class MainWindowTests
         Assert.False(trip.MatchesPilot(null));
     }
 
+    [Fact]
+    public Task HaulRouteActionsRequireFollowingTheQuotePilot() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            var quote = new TradingOpportunities.Haul("Tritanium", 34, 500, 5, 1_000, 1_500, 500,
+                new(now.AddMinutes(-1), now.AddMinutes(5)), 5, 5);
+            var trip = new MainWindow.HaulTrip(TradeHubs.All[0], TradeHubs.All[1], quote, 2, "Trading Alt");
+            window.OpenHaulRoute(trip);
+
+            Assert.False(FindButton("Watch only").Enabled);
+            Assert.False(FindButton("Set destination & watch").Enabled);
+            Assert.Contains(Descendants(view).OfType<Label>(), label => label.Visible && label.Text == "Follow Trading Alt");
+
+            window.OpenHaulRoute(trip with { PilotId = 1, PilotName = "Demo Pilot" });
+            Assert.True(FindButton("Watch only").Enabled);
+            Assert.True(FindButton("Set destination & watch").Enabled);
+            return Task.CompletedTask;
+
+            Button FindButton(string text) => Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == text);
+        });
+    });
+
+    [Fact]
+    public Task HaulQuoteUsesTheVisibleInputsAfterSwitchingPilots() => RunOnSta(async stop =>
+    {
+        var now = DateTime.UtcNow;
+        var (esi, http) = TestEsiClientFactory.Create();
+        using var replies = http;
+        for (var i = 0; i < 20; i++) http.Queue404();
+        var followed = new StoredCharacter(42, "Pilot", "refresh", [TradingOrderService.OrdersScope], now);
+        var alt = followed with { CharacterId = 43, Name = "Trading Alt", GrantId = Guid.NewGuid() };
+        using var replay = new ReplayEngine(now, new ComputerConfig { Character = followed.Name, TradingAlts = [alt.CharacterId] }, esi,
+            configure: b =>
+            {
+                b.AddWebUi();
+                b.Services.AddSingleton(new SsoOptions { ClientId = "haul-test", TokenFile = b.Configuration["EveSso:TokenFile"] });
+            });
+        foreach (var pilot in new[] { followed, alt })
+        {
+            replay.Get<TokenStore>().Upsert(pilot);
+            replay.Get<EveSsoService>().SeedAccessToken(pilot.CharacterId, "test", TimeSpan.FromMinutes(20));
+        }
+        await WithViewAsync(replay.Services, async (window, view) =>
+        {
+            window.ShowPage("Trading");
+            var picker = Assert.Single(Descendants(view).OfType<ComboBox>(), c => c.AccessibleName == "Trading character");
+            await WaitForEnabled(picker);
+            Click("Opportunities");
+            Click("Haul");
+            Input("Budget ISK").Text = "50";
+
+            picker.SelectedItem = Assert.Single(picker.Items.Cast<object>(), item => item.ToString() == alt.Name);
+            await WaitForEnabled(picker);
+            Assert.NotEqual("50", Input("Budget ISK").Text);
+
+            Input("Budget ISK").Text = "0";
+            await QuoteShows("Enter budget");
+            Input("Budget ISK").Text = "1000";
+            Input("Cargo m³").Text = "0";
+            await QuoteShows("Enter cargo");
+            Input("Cargo m³").Text = "100";
+            Input("Freight ISK").Text = "-1";
+            await QuoteShows("Enter freight");
+
+            TextBox Input(string name) => Assert.Single(Descendants(view).OfType<TextBox>(), t => t.Visible && t.AccessibleName == name);
+            Button FindButton(string text) => Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == text);
+            void Click(string text) => FindButton(text).PerformClick();
+
+            async Task QuoteShows(string expected)
+            {
+                var button = FindButton("Quote");
+                button.PerformClick();
+                await WaitForEnabled(button);
+                Assert.Contains(Descendants(view).OfType<Label>(), label => label.Visible && label.Text == expected);
+            }
+
+            async Task WaitForEnabled(Control control)
+            {
+                if (control.Enabled) return;
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Enabled(object? _, EventArgs args)
+                {
+                    if (control.Enabled) ready.TrySetResult();
+                }
+                control.EnabledChanged += Enabled;
+                try { await ready.Task.WaitAsync(stop); }
+                finally { control.EnabledChanged -= Enabled; }
+            }
+        });
+    });
+
+    [Fact]
+    public Task FailedLogoutKeepsCharacterSettingsUntilRemovalSucceeds() => RunOnSta(async stop =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var pilot = new StoredCharacter(42, "Pilot", "refresh", [], DateTimeOffset.UtcNow);
+        var store = replay.Get<TokenStore>();
+        store.Upsert(pilot);
+        var board = replay.Get<BoardComputer>();
+        board.Configure(c => { c.Character = pilot.Name; c.TradingAlts.Add(pilot.CharacterId); });
+        await WithViewAsync(replay.Services, async (window, _) =>
+        {
+            using (File.Open(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                await Assert.ThrowsAsync<IOException>(() => window.RemoveCharacterAsync(pilot));
+
+            Assert.Equal(pilot.CharacterId, Assert.Single(store.Load()).CharacterId);
+            Assert.Equal(pilot.Name, board.Config.Character);
+            Assert.Contains(pilot.CharacterId, board.Config.TradingAlts);
+
+            await window.RemoveCharacterAsync(pilot);
+            Assert.Empty(store.Load());
+            Assert.Empty(replay.Get<CharacterRoster>().Current!.Characters);
+            Assert.Null(board.Config.Character);
+            Assert.DoesNotContain(pilot.CharacterId, board.Config.TradingAlts);
+        });
+    });
+
+    [Fact]
+    public Task RerouteNotificationKeepsStopAvailableAfterSaveFailure() => RunOnSta(_ =>
+    {
+        using var view = new Panel();
+        var attempts = 0;
+        using var notification = new RerouteNotification(MainWindow.DemoReroute("auto"), cue =>
+        {
+            if (++attempts == 1) throw new RouteFeature.StopSaveException(new IOException());
+        });
+        view.Controls.AddRange(notification.Controls.Cast<Control>().ToArray());
+        var stop = Assert.Single(Descendants(view).OfType<Button>(), b => b.Text == "Stop");
+
+        stop.PerformClick();
+        Assert.True(stop.Visible);
+        Assert.Contains(Descendants(view).OfType<Label>(), label => label.Text == "Stop not saved. Retry.");
+        stop.PerformClick();
+        Assert.Equal(2, attempts);
+        return Task.CompletedTask;
+    });
+
     [Theory]
     [InlineData(true, 1, "1 job ready")]
     [InlineData(true, 3, "3 jobs ready")]
