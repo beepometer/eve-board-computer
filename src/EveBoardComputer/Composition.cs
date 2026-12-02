@@ -59,12 +59,16 @@ public static class Composition
         services.AddSingleton<GameplayService>();
         services.AddSingleton<InfrastructureService>();
         string ContractsFolder(IServiceProvider sp) => Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "contracts");
-        services.AddSingleton(sp => new EveRefContracts(ThirdPartyHttp.Create(sp.GetRequiredService<IHttpClientFactory>()),
-            ContractsFolder(sp), sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton(sp =>
+        {
+            var http = ThirdPartyHttp.Create(sp.GetRequiredService<IHttpClientFactory>());
+            http.Timeout = TimeSpan.FromMinutes(2);
+            return new EveRefContracts(http, ContractsFolder(sp), sp.GetRequiredService<TimeProvider>());
+        });
         services.AddSingleton(sp => new EsiContractCache(sp.GetRequiredService<EsiClient>(), ContractsFolder(sp),
             sp.GetRequiredService<ILogger<EsiContractCache>>(), TimeSpan.FromSeconds(1)));
         services.AddSingleton(sp => new ContractService(sp.GetRequiredService<SettingsStore>(),
-            sp.GetRequiredService<EveRefContracts>(), sp.GetRequiredService<EsiContractCache>(), sp.GetService<RemoteBoardComputer>()));
+            sp.GetRequiredService<EveRefContracts>(), sp.GetRequiredService<EsiContractCache>(), sp.GetRequiredService<TimeProvider>(), sp.GetService<RemoteBoardComputer>()));
 
         // Local EVE client logs (read-only). Override the folder with EveLogs__Path.
         var logOptions = config.GetSection("EveLogs").Get<EveLogOptions>() ?? new EveLogOptions();

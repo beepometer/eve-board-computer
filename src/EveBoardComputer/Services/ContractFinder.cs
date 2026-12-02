@@ -17,7 +17,7 @@ public static class ContractFinder
         PublicContract Contract);
 
     public sealed record Result(string From, List<string> Searched, int Listed, int Known, bool ListingsComplete, int CappedRegions, int RetryableContents,
-        List<Deal> Deals, List<Deal> NeedsItems, DateTimeOffset? SnapshotAt, int? SnapshotAgeMinutes)
+        List<Deal> Deals, List<Deal> NeedsItems, DateTimeOffset? SnapshotAt, int? SnapshotAgeMinutes, string? Note)
     {
         public bool Complete => ListingsComplete && Known == Listed;
     }
@@ -95,14 +95,14 @@ public static class ContractFinder
         var searched = area.Regions.Select(r => sde.RegionNames.GetValueOrDefault(r) ?? r.ToString()).ToList();
         var from = origin != 0 ? $"{sde.Systems.GetValueOrDefault(origin)?.Name}, within {o.Jumps} jumps" : "trade hubs only (not logged in)";
         if (hubKeys.Count > 0) from += $" + {string.Join(", ", hubKeys.Select(h => h.Key))}";
-        return new Result(from, searched, scan.Listed, scan.Known, scan.ListingsComplete, scan.CappedRegions, scan.RetryableContents, deals, needsItems, scan.SnapshotAt, scan.SnapshotAgeMinutes);
+        return new Result(from, searched, scan.Listed, scan.Known, scan.ListingsComplete, scan.CappedRegions, scan.RetryableContents, deals, needsItems, scan.SnapshotAt, scan.SnapshotAgeMinutes, scan.Note);
     }
 
     internal sealed record Opportunity(long Id, string Contents, string Pickup, double Price, double? Parts,
         double? Discount, double? Resale, DateTimeOffset Expires, string Flags, string Detail, TradingOpportunities.Books Books,
         bool Buyout = false, string PickupFlag = "");
 
-    internal static async Task<(List<Opportunity> Rows, string Coverage)> OpportunitiesAsync(ContractService contracts,
+    internal static async Task<(List<Opportunity> Rows, string Coverage, string? Note)> OpportunitiesAsync(ContractService contracts,
         SdeLite sde, CharacterDataService me, MarketService market, TradeHub hub, long region, string items, double? maxPrice,
         double? freight, double? tax, Auth.StoredCharacter? pilot, long? focus, CancellationToken ct)
     {
@@ -192,9 +192,10 @@ public static class ContractFinder
         }
         var coverage = !scan.Complete ? $"Partial scan · {scan.Known:N0}/{scan.Listed:N0}"
             : $"{scan.Known:N0}/{scan.Listed:N0} checked";
+        if (scan.Note is not null) coverage += $" · {scan.Note}";
         if (scan.SnapshotAgeMinutes is { } age) coverage += $" · Snapshot {age}m ago";
         if (shortlisted.Count < candidates.Count) coverage += $" · {shortlisted.Count:N0}/{candidates.Count:N0} priced";
-        return (rows.OrderByDescending(r => r.Discount).ToList(), coverage);
+        return (rows.OrderByDescending(r => r.Discount).ToList(), coverage, scan.Note);
 
         static double Price(PublicContract c) => c.Type == "auction" ? c.Buyout ?? c.Price : c.Price;
     }

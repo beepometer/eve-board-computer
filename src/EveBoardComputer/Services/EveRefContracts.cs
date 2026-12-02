@@ -8,18 +8,20 @@ using Microsoft.VisualBasic.FileIO;
 
 namespace EveBoardComputer.Services;
 
-/// <summary>One conditional download per publish interval, shared by the engine and MCP processes.</summary>
+/// <summary>One archive per published snapshot, shared by the engine and MCP processes.</summary>
 internal sealed class EveRefContracts(HttpClient http, string folder, TimeProvider clock)
 {
     private const string Url = "https://data.everef.net/public-contracts/public-contracts-latest.v2.tar.bz2";
-    internal static readonly TimeSpan Interval = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan UploadLag = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(2);
     internal sealed record Snapshot(DateTimeOffset At, Dictionary<long, ContractRegion> Regions)
     {
-        internal DateTimeOffset Expires => At + Interval;
+        internal DateTimeOffset NextPublish => At + Interval + UploadLag;
+        internal DateTimeOffset Expires => NextPublish + RetryInterval;
     }
 
-    private sealed record State(DateTimeOffset Next, Guid? Archive = null, string? ETag = null, DateTimeOffset? Modified = null,
-        bool Revalidate = false, TimeSpan? MaxAge = null);
+    private sealed record State(DateTimeOffset Next, Guid? Archive = null, long? SourceModifiedMillis = null, bool Revalidate = false);
     private readonly SemaphoreSlim _gate = new(1);
     private Snapshot? _loaded;
     private Guid? _generation;
@@ -42,46 +44,37 @@ internal sealed class EveRefContracts(HttpClient http, string folder, TimeProvid
                 return Load(cached, ct);
             }
 
-            // Record attempts before I/O so failed/cancelled downloads cannot trigger a request storm.
-            state = (state ?? new(now)) with { Next = now + Interval };
+            // A cancelled or interrupted refresh can be retried shortly, including by another process.
+            state = (state ?? new(now)) with { Next = now + RetryInterval };
             Save(state);
-            using var request = new HttpRequestMessage(HttpMethod.Get, Url);
             if (state.Archive is { } previous && File.Exists(Archive(previous)))
             {
-                if (state.ETag is not null) request.Headers.IfNoneMatch.ParseAdd(state.ETag);
-                request.Headers.IfModifiedSince = state.Modified;
+                using var head = await SendAsync(HttpMethod.Head);
+                var length = head.Content.Headers.ContentLength;
+                var modified = SourceModifiedMillis(head);
+                // The origin timestamp distinguishes replacements even when the compressed size is unchanged.
+                var unchanged = modified.HasValue && state.SourceModifiedMillis.HasValue
+                    ? modified == state.SourceModifiedMillis
+                    : length == new FileInfo(Archive(previous)).Length;
+                if (unchanged)
+                {
+                    var data = Load(previous, ct);
+                    var next = NextCheck(data);
+                    if (head.Headers.CacheControl?.NoStore == true) Forget(state with { Next = next });
+                    else Save(state with { Next = next, SourceModifiedMillis = modified ?? state.SourceModifiedMillis,
+                        Revalidate = head.Headers.CacheControl?.NoCache ?? state.Revalidate });
+                    return data;
+                }
             }
-            using var response = await http.SendAsync(request, ct);
-            var cache = response.Headers.CacheControl;
-            var maxAge = cache?.MaxAge ?? (response.StatusCode == HttpStatusCode.NotModified ? state.MaxAge : null);
-            var date = response.Headers.Date ?? now;
-            var age = response.Headers.Age.GetValueOrDefault();
-            if (now - date > age) age = now - date;
-            var lifetime = maxAge ?? response.Content.Headers.Expires - date;
-            var fresh = now + (lifetime - age);
-            var retry = response.Headers.RetryAfter?.Date ?? now + response.Headers.RetryAfter?.Delta;
-            if (fresh > state.Next) state = state with { Next = fresh.Value };
-            if (retry > state.Next) state = state with { Next = retry.Value };
-            if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotModified)
-            {
-                Save(state);
-                response.EnsureSuccessStatusCode();
-            }
-            if (response.StatusCode == HttpStatusCode.NotModified && state.Archive is { } current)
-            {
-                var data = Load(current, ct);
-                if (cache?.NoStore == true) Forget(state);
-                else Save(state with { Revalidate = cache?.NoCache ?? state.Revalidate, MaxAge = maxAge,
-                    ETag = response.Headers.ETag?.ToString() ?? state.ETag, Modified = response.Content.Headers.LastModified ?? state.Modified });
-                return data;
-            }
-            response.EnsureSuccessStatusCode();
+
+            using var response = await SendAsync(HttpMethod.Get);
             var bytes = await response.Content.ReadAsByteArrayAsync(ct);
             using var stream = new MemoryStream(bytes, writable: false);
             var snapshot = Parse(stream, ct);
-            if (cache?.NoStore == true)
+            var nextCheck = NextCheck(snapshot);
+            if (response.Headers.CacheControl?.NoStore == true)
             {
-                Forget(state);
+                Forget(state with { Next = nextCheck });
                 return snapshot;
             }
 
@@ -90,12 +83,34 @@ internal sealed class EveRefContracts(HttpClient http, string folder, TimeProvid
             try
             {
                 await File.WriteAllBytesAsync(archive, bytes, ct);
-                Save(new(state.Next, id, response.Headers.ETag?.ToString(), response.Content.Headers.LastModified, cache?.NoCache == true, maxAge));
+                Save(new(nextCheck, id, SourceModifiedMillis(response), response.Headers.CacheControl?.NoCache == true));
             }
             catch { File.Delete(archive); throw; }
             if (state.Archive is { } old) File.Delete(Archive(old));
             _generation = id;
             return _loaded = snapshot;
+
+            DateTimeOffset NextCheck(Snapshot data)
+            {
+                var earliest = clock.GetUtcNow() + RetryInterval;
+                return data.NextPublish > earliest ? data.NextPublish : earliest;
+            }
+
+            async Task<HttpResponseMessage> SendAsync(HttpMethod method)
+            {
+                using var request = new HttpRequestMessage(method, Url);
+                var reply = await http.SendAsync(request, ct);
+                if (reply.IsSuccessStatusCode) return reply;
+                using (reply)
+                {
+                    var received = clock.GetUtcNow();
+                    var delay = reply.StatusCode == HttpStatusCode.TooManyRequests || (int)reply.StatusCode >= 500 ? Interval : RetryInterval;
+                    var retry = reply.Headers.RetryAfter?.Date ?? received + reply.Headers.RetryAfter?.Delta;
+                    var next = received + delay;
+                    Save(state with { Next = retry > next ? retry.Value : next });
+                    throw new HttpRequestException($"EVE Ref returned HTTP {(int)reply.StatusCode}.", null, reply.StatusCode);
+                }
+            }
 
             void Save(State value)
             {
@@ -118,6 +133,10 @@ internal sealed class EveRefContracts(HttpClient http, string folder, TimeProvid
         }
         finally { _gate.Release(); }
     }
+
+    private static long? SourceModifiedMillis(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("x-bz-info-src_last_modified_millis", out var values)
+            && long.TryParse(values.FirstOrDefault(), CultureInfo.InvariantCulture, out var millis) ? millis : null;
 
     private Snapshot Load(Guid generation, CancellationToken ct)
     {
@@ -142,8 +161,9 @@ internal sealed class EveRefContracts(HttpClient http, string folder, TimeProvid
         }
     }
 
-    private static Snapshot Parse(Stream archive, CancellationToken ct)
+    private Snapshot Parse(Stream archive, CancellationToken ct)
     {
+        var now = clock.GetUtcNow().UtcDateTime;
         using var bz = new BZip2InputStream(archive) { IsStreamOwner = false };
         using var tar = new TarReader(bz);
         var listings = new Dictionary<long, List<PublicContract>>();
@@ -170,7 +190,7 @@ internal sealed class EveRefContracts(HttpClient http, string folder, TimeProvid
                             Buyout = row["buyout"] == "" ? null : row.Double("buyout"), Title = row["title"], Volume = row.Double("volume"),
                             DateIssued = row.Date("date_issued"), DateExpired = row.Date("date_expired")
                         };
-                        if (!ContractService.Eligible(c)) return;
+                        if (!ContractService.Eligible(c, now)) return;
                         var region = row.Long("region_id");
                         if (!listings.TryGetValue(region, out var list)) listings[region] = list = [];
                         list.Add(c);
@@ -197,7 +217,7 @@ internal sealed class EveRefContracts(HttpClient http, string folder, TimeProvid
         }
         if (!hasContracts || !hasItems || at is null) throw new InvalidDataException("Incomplete EVE Ref contract archive.");
         return new(at.Value, listings.ToDictionary(kv => kv.Key, kv => new ContractRegion(kv.Value,
-            items, true, false, at, at + Interval)));
+            items, true, false, at, null)));
     }
 
     private sealed class CsvRow(string[] header)

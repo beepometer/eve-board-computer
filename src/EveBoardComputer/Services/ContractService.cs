@@ -58,32 +58,38 @@ public sealed class ContractService
     private readonly EveRefContracts _eveRef;
     private readonly EsiContractCache _esi;
 
+    private readonly TimeProvider _clock;
     private readonly RemoteBoardComputer? _remote;
 
-    internal ContractService(SettingsStore settings, EveRefContracts eveRef, EsiContractCache esi, RemoteBoardComputer? remote = null)
-        => (_settings, _eveRef, _esi, _remote) = (settings, eveRef, esi, remote);
+    internal ContractService(SettingsStore settings, EveRefContracts eveRef, EsiContractCache esi, TimeProvider clock, RemoteBoardComputer? remote = null)
+        => (_settings, _eveRef, _esi, _clock, _remote) = (settings, eveRef, esi, clock, remote);
 
     public sealed record Scan(List<(PublicContract Contract, List<ContractItem> Items)> Contracts, int Listed, int Known, bool ListingsComplete,
-        int CappedRegions, int RetryableContents, DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil, DateTimeOffset? SnapshotAt)
+        int CappedRegions, int RetryableContents, DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil, DateTimeOffset? SnapshotAt,
+        int? SnapshotAgeMinutes, string? Note)
     {
         public bool Complete => ListingsComplete && Known == Listed;
-        public int? SnapshotAgeMinutes => SnapshotAt is { } at ? Math.Max(0, (int)(DateTimeOffset.UtcNow - at).TotalMinutes) : null;
     }
 
-    internal static bool Eligible(PublicContract c) => c.DateExpired > DateTime.UtcNow
+    internal static bool Eligible(PublicContract c) => Eligible(c, DateTime.UtcNow);
+    internal static bool Eligible(PublicContract c, DateTime now) => c.DateExpired > now
         && (c.Type == "item_exchange" || c.Type == "auction" && c.Buyout is > 0);
 
     internal async Task<Scan> ScanAsync(ContractArea area, Func<PublicContract, bool> keep, CancellationToken ct)
     {
         EveRefContracts.Snapshot? snapshot = null;
-        if (_settings.Current.ContractSource == ContractSource.EveRef)
+        var config = _settings.Current;
+        string? note = null;
+        if (config.ContractSource == ContractSource.EveRef)
             snapshot = await _eveRef.GetAsync(ct);
-        else if (_settings.Current.Enabled)
+        else if (config.Enabled)
         {
             _esi.Request(area);
             _remote?.WakeForContractPrefetch();
         }
+        else note = "Turn on the board computer to refresh ESI contracts.";
 
+        var now = _clock.GetUtcNow();
         var listings = new HashSet<long>();
         var contracts = new List<(PublicContract, List<ContractItem>)>();
         int known = 0, capped = 0, retryable = 0;
@@ -98,11 +104,11 @@ public sealed class ContractService
                 complete &= snapshot is not null; // A full snapshot can have empty regions.
                 continue;
             }
-            complete &= region.Complete && region.Expires > DateTimeOffset.UtcNow;
+            complete &= region.Complete && (snapshot is not null || region.Expires > now);
             if (region.Capped) capped++;
             if (observed is null || region.Observed < observed) observed = region.Observed;
             if (expires is null || region.Expires < expires) expires = region.Expires;
-            foreach (var c in region.Listings.Where(Eligible).Where(keep))
+            foreach (var c in region.Listings.Where(c => Eligible(c, now.UtcDateTime)).Where(keep))
             {
                 if (!listings.Add(c.ContractId)) continue;
                 if (region.Items.TryGetValue(c.ContractId, out var items))
@@ -113,8 +119,9 @@ public sealed class ContractService
                 else if (snapshot is null && !region.CappedContents.Contains(c.ContractId)) retryable++;
             }
         }
-        return new(contracts, listings.Count, known, complete && (expires is null || expires > DateTimeOffset.UtcNow),
-            capped, retryable, observed, expires, snapshot?.At);
+        return new(contracts, listings.Count, known, complete,
+            capped, retryable, observed, expires, snapshot?.At,
+            snapshot is null ? null : Math.Max(0, (int)(now - snapshot.At).TotalMinutes), note);
     }
 }
 
