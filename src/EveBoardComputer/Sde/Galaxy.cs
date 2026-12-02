@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace EveBoardComputer.Sde;
 
 /// <summary>Jump distances over the SDE stargate graph (no ESI calls).</summary>
@@ -7,6 +9,12 @@ public static class Galaxy
     /// <summary>EVE's high-sec test uses the true value: ≥ 0.45 displays as 0.5.</summary>
     public static bool IsHighSec(SdeLite sde, long systemId)
         => sde.Systems.TryGetValue(systemId, out var s) && s.Security >= 0.45;
+
+    internal static double RoundSecurity(double security)
+        => security is > 0 and < 0.05 ? 0.1 : Math.Round(security, 1, MidpointRounding.AwayFromZero);
+
+    internal static string DisplaySecurity(double security)
+        => (RoundSecurity(security) + 0d).ToString("0.0", CultureInfo.InvariantCulture);
 
     internal readonly record struct SecurityCounts(int Low, int Null)
     {

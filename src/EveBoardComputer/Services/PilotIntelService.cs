@@ -36,7 +36,8 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
         var ids = (await search.ResolveNamesToIdsAsync(names, ct))?.Characters ?? [];
         if (ids.Count == 0)
             throw new ArgumentException("None of those are character names.");
-        var aff = await chars.GetAffiliationsAsync(ids.Select(i => i.Id).ToList(), ct) ?? [];
+        var aff = await CharacterDataService.TryReadAsync(
+            () => chars.GetAffiliationsAsync(ids.Select(i => i.Id).ToList(), ct), ct) ?? [];
         var groupNames = await search.TryGetNamesAsync(aff.SelectMany(a => new long?[] { a.CorporationId, a.AllianceId }).OfType<long>(), ct);
 
         // Your contacts and corp/alliance (blue/red), if logged in
@@ -45,9 +46,9 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
         try
         {
             var who = me.ResolveCharacter(character);
-            foreach (var c in await me.GetAsync<List<ContactRow>>(who, "contacts", ct) ?? [])
+            foreach (var c in await CharacterDataService.TryReadAsync(() => me.GetAsync<List<ContactRow>>(who, "contacts", ct), ct) ?? [])
                 standings[c.ContactId] = c.Standing;
-            var mine = (await chars.GetAffiliationsAsync([who.CharacterId], ct))?.FirstOrDefault();
+            var mine = (await CharacterDataService.TryReadAsync(() => chars.GetAffiliationsAsync([who.CharacterId], ct), ct))?.FirstOrDefault();
             myCorp = mine?.CorporationId ?? 0;
             myAlliance = mine?.AllianceId ?? 0;
         }
@@ -79,31 +80,37 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
 
         // zKillboard detail for the pilots that are not friendly, most suspicious first
         var detailed = 0;
+        var eveKillRemaining = 15;
         foreach (var r in rows.Where(r => !r.Friendly && r.Standing <= 0).Take(40))
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
                 var stats = await zkill.CharacterStatsAsync(r.Id, ct);
                 r.Apply(stats, sde);
                 detailed++;
             }
-            catch (Exception ex) when (ex is HttpRequestException or ZkillBusyException) { /* zKill unavailable for this pilot */ }
-            if (detailed <= 15)
-                await EveKillIntelAsync(httpFactory, r, ct);
-            try
+            catch (Exception ex) when (CharacterDataService.IsReadFailure(ex, ct)) { }
+            if (eveKillRemaining > 0)
             {
-                // Public character sheet and corp history: age (cyno alts), sec status (flashy), corp hopping
-                var info = await esi.GetAsync<Models.CharacterPublicInfo>($"/characters/{r.Id}/", ct);
-                if (info is not null)
-                {
-                    r.AgeDays = (int)(DateTime.UtcNow - info.Birthday).TotalDays;
-                    r.SecStatus ??= info.SecurityStatus is { } ss ? Math.Round(ss, 1) : null;
-                }
-                var history = await esi.GetAsync<List<CorpHistoryRow>>($"/characters/{r.Id}/corporationhistory", ct) ?? [];
+                eveKillRemaining--;
+                await EveKillIntelAsync(httpFactory, r, ct);
+            }
+            // Public sheet and corp history can be available independently.
+            var info = await CharacterDataService.TryReadAsync(
+                () => esi.GetAsync<Models.CharacterPublicInfo>($"/characters/{r.Id}/", ct), ct);
+            if (info is not null)
+            {
+                r.AgeDays = (int)(DateTime.UtcNow - info.Birthday).TotalDays;
+                r.SecStatus ??= info.SecurityStatus is { } ss ? Math.Round(ss, 1) : null;
+            }
+            var history = await CharacterDataService.TryReadAsync(
+                () => esi.GetAsync<List<CorpHistoryRow>>($"/characters/{r.Id}/corporationhistory", ct), ct);
+            if (history is not null)
+            {
                 r.CorpsLast90d = history.Count(h => h.StartDate > DateTime.UtcNow.AddDays(-90));
                 r.CorpsTotal = history.Count;
             }
-            catch (Esi.EsiApiException) { /* public data unavailable */ }
         }
 
         var ordered = rows.OrderByDescending(r => r.ThreatScore).ThenBy(r => r.Name).ToList();
@@ -144,7 +151,7 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
             if (e.TryGetProperty("dominant_style", out var style) && style.GetString() is { } st && st != "Solo" && st.Length > 0)
                 r.Behaviour.Add($"mostly flies {st.ToLowerInvariant()}");
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException) { }
+        catch (Exception ex) when (CharacterDataService.IsReadFailure(ex, ct)) { }
     }
 
     private sealed class CorpHistoryRow

@@ -100,9 +100,11 @@ internal static partial class PatchNotesParser
 internal sealed class PatchNotesArchive(IHttpClientFactory factory, DataPathOptions paths, TimeProvider clock,
     ILogger<PatchNotesArchive> log)
 {
-    private sealed record Snapshot(DateTimeOffset Checked, PatchArticle[] Articles);
+    private sealed record ParseFailure(string Modified, DateTimeOffset Attempted);
+    private sealed record Snapshot(DateTimeOffset Checked, PatchArticle[] Articles, Dictionary<string, ParseFailure> Failures);
+    private const string CoverageWarning = "Some patch pages could not be indexed.";
     private readonly SemaphoreSlim _gate = new(1);
-    private readonly string _path = Path.Combine(paths.Root, "patch-notes-v1.json");
+    private readonly string _path = Path.Combine(paths.Root, "patch-notes-v2.json");
     private Snapshot? _cache;
     private DateTimeOffset _retry;
     private string? _warning;
@@ -118,16 +120,21 @@ internal sealed class PatchNotesArchive(IHttpClientFactory factory, DataPathOpti
                 {
                     await using var file = File.OpenRead(_path);
                     var saved = await JsonSerializer.DeserializeAsync<Snapshot>(file, cancellationToken: ct);
-                    if (saved?.Articles is { Length: > 0 }) _cache = saved;
+                    if (saved is not null)
+                    {
+                        _cache = saved;
+                        if (saved.Failures.Count > 0) _warning = CoverageWarning;
+                    }
                 }
                 catch (Exception ex) when (ex is IOException or JsonException)
                 { log.LogWarning(ex, "Could not read the patch history cache"); }
             }
-            _cache ??= new(DateTimeOffset.MinValue, []);
+            _cache ??= new(DateTimeOffset.MinValue, [], []);
             var now = clock.GetUtcNow();
             if (_cache.Checked.AddDays(1) <= now && _retry <= now)
             {
                 var articles = _cache.Articles.ToDictionary(a => a.Url);
+                var failures = new Dictionary<string, ParseFailure>(_cache.Failures);
                 var end = DateTimeOffset.MinValue;
                 _warning = null;
                 try
@@ -139,27 +146,42 @@ internal sealed class PatchNotesArchive(IHttpClientFactory factory, DataPathOpti
                         string.CompareOrdinal(e.Url[^8..^4], "2023") >= 0).OrderByDescending(e => e.Url).ToArray();
                     if (!maps.Any(e => e.Url.EndsWith("-2023.xml", StringComparison.Ordinal)))
                         throw new InvalidDataException("CCP's 2023 news sitemap is missing.");
+                    var seen = new HashSet<string>();
+                    var missingPage = false;
                     foreach (var map in maps)
                     {
                         var pages = PatchNotesParser.Links(await http.GetStringAsync(map.Url, ct))
                             .Where(e => Regex.IsMatch(e.Url, @"^https://www\.eveonline\.com/news/view/patch-notes-[a-z0-9-]+$"));
                         foreach (var page in pages)
                         {
+                            if (!seen.Add(page.Url)) continue;
                             if (page.Modified.Length > 0 && articles.TryGetValue(page.Url, out var old) && old.Modified == page.Modified) continue;
+                            if (failures.TryGetValue(page.Url, out var failed) && failed.Modified == page.Modified
+                                && (page.Modified.Length > 0 || failed.Attempted.AddDays(1) > now)) continue;
                             try
                             {
                                 var html = await http.GetStringAsync(page.Url, ct);
                                 articles[page.Url] = PatchNotesParser.Parse(page.Url, page.Modified, html);
+                                failures.Remove(page.Url);
                             }
-                            catch (Exception ex) when (ex is InvalidDataException or HttpRequestException { StatusCode: HttpStatusCode.NotFound })
+                            catch (InvalidDataException ex)
                             {
                                 log.LogWarning(ex, "Skipping unreadable CCP patch page {Url}", page.Url);
-                                _warning = "Some patch pages could not be indexed.";
+                                failures[page.Url] = new(page.Modified, now);
+                            }
+                            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+                            {
+                                log.LogWarning(ex, "CCP patch page missing {Url}", page.Url);
+                                missingPage = true;
                             }
                         }
                     }
-                    if (articles.Count == 0) throw new InvalidDataException("No CCP patch articles found.");
-                    if (_warning is null) end = now;
+                    foreach (var url in failures.Keys.Where(url => !seen.Contains(url)).ToArray())
+                        failures.Remove(url);
+                    if (articles.Count == 0 && failures.Count == 0 && !missingPage)
+                        throw new InvalidDataException("No CCP patch articles found.");
+                    if (missingPage || failures.Count > 0) _warning = CoverageWarning;
+                    if (!missingPage) end = now;
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or IOException
                     or OperationCanceledException or InvalidDataException or System.Xml.XmlException)
@@ -167,9 +189,9 @@ internal sealed class PatchNotesArchive(IHttpClientFactory factory, DataPathOpti
                     log.LogWarning(ex, "CCP patch history refresh failed");
                     _warning = "Patch history refresh failed. Results cover cached articles only.";
                 }
-                if (_warning is not null) _retry = now.AddMinutes(10);
-                _cache = new(end, articles.Values.ToArray());
-                if (articles.Count > 0)
+                _retry = end == DateTimeOffset.MinValue ? now.AddMinutes(10) : now;
+                _cache = new(end, articles.Values.ToArray(), failures);
+                if (articles.Count > 0 || failures.Count > 0)
                 {
                     try { await SaveAsync(_cache, ct); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

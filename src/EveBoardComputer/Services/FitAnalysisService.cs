@@ -46,10 +46,12 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
 {
     internal sealed record PreparedFit(SdeLite Sde, DogmaData Dogma, FitParser.ParsedFit Fit,
         string SkillSource, string SkillNote, IReadOnlyDictionary<string, long> Modes,
-        string? Mode, Func<FitParser.ParsedFit, long?, FitEngine> Build,
+        string? Mode, Func<FitParser.ParsedFit, long?, double[]?, FitEngine> BuildWithProfile,
         List<string> Unknown, List<FitItemResolution> Resolutions, string? Listener = null, long? CharacterId = null)
     {
-        public FitEngine BuildChosen(FitParser.ParsedFit fit) => Build(fit, Mode is null ? null : Modes[Mode]);
+        public FitEngine Build(FitParser.ParsedFit fit, long? mode) => BuildWithProfile(fit, mode, null);
+        public FitEngine BuildChosen(FitParser.ParsedFit fit, double[]? profile = null)
+            => BuildWithProfile(fit, Mode is null ? null : Modes[Mode], profile);
     }
 
     /// <exception cref="ArgumentException">An unreadable fit, environment, booster or mode (the pilot's mistake).</exception>
@@ -132,11 +134,11 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
             _ => levels?.Active.GetValueOrDefault(skill) ?? 0
         };
 
-        FitEngine Build(FitParser.ParsedFit parsed, long? modeType)
+        FitEngine Build(FitParser.ParsedFit parsed, long? modeType, double[]? incoming)
             => BuildEngine(sde, dogma, parsed, modeType, SkillLevel,
                 parsed.Implants.Count > 0 ? parsed.Implants.Distinct() : implants,
                 parsed.Boosters.Concat(boosterInputs.Select(b => b.Item).OfType<FitItemResolver.Match>().Select(b => b.Id)).Distinct(),
-                adaptationProfile, request.Overheat, environmentType, request.BoosterSideEffects);
+                incoming ?? adaptationProfile, request.Overheat, environmentType, request.BoosterSideEffects);
 
         return async eft =>
         {

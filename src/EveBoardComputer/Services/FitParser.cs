@@ -132,10 +132,12 @@ public static class FitParser
         var assetPage = await me.GetCompletePagesAsync<CharAsset>(who, "assets", a => a.ItemId, ct)
             ?? throw new InvalidDataException("Current ship inventory is incomplete.");
         var assets = assetPage.Data!;
+        var shipInAssets = assets.Any(a => a.ItemId == ship.ShipItemId && a.TypeId == ship.ShipTypeId);
+        if (!shipInAssets && !assets.Any(a => a.LocationId == ship.ShipItemId))
+            throw new ToolUserException("Current fit unavailable. The ship is missing from the asset snapshot.");
         // Serving a still-valid cached page does not date the fit. Both the ship identity and
         // the assets must carry a generation timestamp before absence of a charge can be confirmed.
         DateTimeOffset? chargeAt = null;
-        var shipInAssets = assets.Any(a => a.ItemId == ship.ShipItemId && a.TypeId == ship.ShipTypeId);
         if (assetPage.ModifiedAt is { } assetAt && shipPage.ModifiedAt is { } shipAt && CharacterDataService.IsFresh(shipPage) && shipInAssets)
             chargeAt = assetAt < shipAt ? assetAt : shipAt;
         return FromAssets(ship, assets, sde) with

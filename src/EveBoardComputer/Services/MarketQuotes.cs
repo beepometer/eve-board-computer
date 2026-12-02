@@ -18,22 +18,35 @@ internal static class MarketQuotes
         public bool Fresh(DateTimeOffset? now = null, bool requireBids = true)
             => At(now ?? DateTimeOffset.UtcNow, requireBids) == "complete";
 
-        public double? BestSell => Asks.FirstOrDefault()?.Price;
-        public double? BestBuy => Bids.FirstOrDefault()?.Price;
-        public string? EmptyStatus => Coverage == "complete" && Asks.Count == 0 && Bids.Count == 0 ? "no_orders" : null;
+        public double? BestSell => ActiveAsks(DateTimeOffset.UtcNow).FirstOrDefault()?.Price;
+        public double? BestBuy => ActiveBids(DateTimeOffset.UtcNow).FirstOrDefault()?.Price;
+        public string? EmptyStatus => Coverage == "complete" && BestSell is null && BestBuy is null ? "no_orders" : null;
 
-        public Fill BuyNow(long quantity, double budget = double.PositiveInfinity) => FillOrders(Asks, quantity, budget);
-        public Fill InstantSell(long quantity, decimal? floor = null)
-            => FillOrders(floor is { } minimum ? Bids.TakeWhile(o => (decimal)o.Price >= minimum) : Bids,
+        internal IEnumerable<MarketOrder> ActiveAsks(DateTimeOffset now) => Asks.Where(o => IsActive(o, now));
+        internal IEnumerable<MarketOrder> ActiveBids(DateTimeOffset now) => Bids.Where(o => IsActive(o, now));
+
+        public Fill BuyNow(long quantity, double budget = double.PositiveInfinity, DateTimeOffset? now = null)
+            => FillOrders(ActiveAsks(now ?? DateTimeOffset.UtcNow), quantity, budget);
+        public Fill InstantSell(long quantity, decimal? floor = null, DateTimeOffset? now = null)
+        {
+            var bids = ActiveBids(now ?? DateTimeOffset.UtcNow);
+            return FillOrders(floor is { } minimum ? bids.TakeWhile(o => (decimal)o.Price >= minimum) : bids,
                 quantity, double.PositiveInfinity);
+        }
 
         public string SellStatus(long requested, Fill fill, DateTimeOffset? now = null)
-            => SideStatus(Asks, requested, fill, At(now ?? DateTimeOffset.UtcNow, requireBids: false));
+        {
+            var at = now ?? DateTimeOffset.UtcNow;
+            return SideStatus(ActiveAsks(at), requested, fill, At(at, requireBids: false));
+        }
         public string BuyStatus(long requested, Fill fill, DateTimeOffset? now = null)
-            => SideStatus(Bids, requested, fill, At(now ?? DateTimeOffset.UtcNow));
+        {
+            var at = now ?? DateTimeOffset.UtcNow;
+            return SideStatus(ActiveBids(at), requested, fill, At(at));
+        }
 
-        private static string SideStatus(List<MarketOrder> orders, long requested, Fill fill, string coverage)
-            => coverage != "complete" ? coverage : orders.Count == 0 ? "empty"
+        private static string SideStatus(IEnumerable<MarketOrder> orders, long requested, Fill fill, string coverage)
+            => coverage != "complete" ? coverage : !orders.Any() ? "empty"
                 : fill.Quantity < requested ? "insufficient_depth" : "available";
 
         private static Fill FillOrders(IEnumerable<MarketOrder> orders, long quantity, double budget)
@@ -42,6 +55,7 @@ internal static class MarketQuotes
             long filled = 0;
             double total = 0;
             decimal? exact = 0;
+            DateTimeOffset? expires = null;
             foreach (var order in orders)
             {
                 var take = Math.Min(quantity - filled, order.VolumeRemain);
@@ -51,18 +65,25 @@ internal static class MarketQuotes
                     continue;
                 filled += take;
                 total += take * order.Price;
+                if (OrderExpiry(order) is { } end && (expires is null || end < expires)) expires = end;
                 try { exact += take * (decimal)order.Price; }
                 catch (OverflowException) { exact = null; }
                 if (filled == quantity) break;
             }
-            return new Fill(filled, total, exact);
+            return new Fill(filled, total, exact, expires);
         }
     }
 
-    internal readonly record struct Fill(long Quantity, double Total, decimal? ExactTotal)
+    internal readonly record struct Fill(long Quantity, double Total, decimal? ExactTotal, DateTimeOffset? ExpiresAt)
     {
         public double? QuotedTotal => Quantity == 0 ? null : Math.Round(Total);
     }
+
+    private static DateTimeOffset? OrderExpiry(MarketOrder order)
+        => order.Issued == default ? null : new(order.Issued.ToUniversalTime().AddDays(order.Duration));
+
+    private static bool IsActive(MarketOrder order, DateTimeOffset now)
+        => OrderExpiry(order) is not { } expires || expires > now;
 
     /// <summary>Orders at one station for many types, with coverage (bounded parallel reads).</summary>
     internal static async Task<Dictionary<long, Quote>> QuoteAsync(MarketService market, TradeHub hub, IEnumerable<long> typeIds, CancellationToken ct)
@@ -82,7 +103,8 @@ internal static class MarketQuotes
             {
                 var snapshot = await market.GetOrderBookAsync(hub.RegionId, id, 3, ct);
                 var global = MarketService.TradesGlobally(id);
-                var book = snapshot.Orders.Where(o => o.VolumeRemain > 0 && double.IsFinite(o.Price) && o.Price > 0).ToList();
+                var now = DateTimeOffset.UtcNow;
+                var book = snapshot.Orders.Where(o => o.VolumeRemain > 0 && double.IsFinite(o.Price) && o.Price > 0 && IsActive(o, now)).ToList();
                 var asks = book.Where(o => !o.IsBuyOrder && (global || o.LocationId == hub.StationId)).OrderBy(o => o.Price).ToList();
                 var bids = new List<MarketOrder>();
                 var unresolved = false;

@@ -407,6 +407,45 @@ public sealed class AbyssTests
         Assert.True(Assert.Single(state.Modules, m => m.Inject > 0).Clip >= 1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CurrentShipRequiresAssetEvidenceForAnEmptyFit(bool hullPresent)
+    {
+        using var data = new FakeSde();
+        using var http = new HttpClient();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        using var client = esi;
+        var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
+        var tokens = new TokenStore(options);
+        var now = DateTimeOffset.UtcNow;
+        var pilot = new StoredCharacter(1, "Pilot", "refresh", [.. SsoOptions.DefaultScopes, "esi-assets.read_assets.v1"], now);
+        tokens.Upsert(pilot);
+        var sso = new EveSsoService(options, tokens, http, NullLogger<EveSsoService>.Instance);
+        sso.SeedAccessToken(pilot.CharacterId, "test", TimeSpan.FromMinutes(20));
+        var me = new CharacterDataService(esi, sso, new UniverseService(esi), new SearchService(esi), new MarketService(esi));
+
+        handler.QueueResponse(HttpStatusCode.OK, new { ship_type_id = 34317, ship_item_id = 100, ship_name = "Confessor" },
+            expiresIn: TimeSpan.FromMinutes(10), lastModified: now);
+        handler.QueueResponse(HttpStatusCode.OK, new CharAsset[]
+        {
+            new() { ItemId = hullPresent ? 100 : 99, TypeId = 34317, LocationId = 60003760, LocationFlag = "Hangar", Quantity = 1 }
+        }, expiresIn: TimeSpan.FromMinutes(10), pages: 1, lastModified: now.AddMinutes(-5));
+        var sde = await data.Service.GetAsync();
+
+        if (!hullPresent)
+        {
+            var error = await Assert.ThrowsAsync<ToolUserException>(() => FitParser.CurrentShipAsync(me, pilot, sde, default));
+            Assert.Contains("missing from the asset snapshot", error.Message);
+            return;
+        }
+
+        var fit = await FitParser.CurrentShipAsync(me, pilot, sde, default);
+        Assert.True(fit.ShipInAssetSnapshot);
+        Assert.Empty(fit.Modules);
+        Assert.Empty(fit.Drones);
+    }
+
     private static (FitEngine Engine, FitAnalysisService.PreparedFit Context) AllFive(
         FitParser.ParsedFit parsed, SdeLite sde, DogmaData dogma, long? mode = null)
     {
@@ -417,7 +456,7 @@ public sealed class AbyssTests
         if (mode is { } id) engine.SetMode(id);
         engine.Wire();
         var context = new FitAnalysisService.PreparedFit(sde, dogma, parsed, "all5", "", new Dictionary<string, long>(),
-            null, (_, _) => engine, [], []);
+            null, (_, _, _) => engine, [], []);
         return (engine, context);
     }
 

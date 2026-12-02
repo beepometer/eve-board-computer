@@ -170,6 +170,25 @@ public sealed class AssistantBoardTests
     }
 
     [Fact]
+    public void BidExpiresBeforeTheBookAndStopsCoveringTheHaul()
+    {
+        var expires = Now.AddMinutes(2);
+        var origin = new MarketQuotes.Quote([new() { Price = 100, VolumeRemain = 10 }], [],
+            "complete", Now, Now.AddMinutes(4));
+        var destination = new MarketQuotes.Quote([], [
+            new() { Price = 120, VolumeRemain = 10, Issued = expires.AddDays(-1), Duration = 1 }
+        ], "complete", Now, Now.AddMinutes(4));
+        var draft = Plan();
+
+        Assert.Equal((null, (DateTimeOffset?)expires), AssistantBoard.Evaluate(draft, origin, destination, Now));
+        Assert.True(destination.Fresh(expires));
+        var fill = destination.InstantSell(10, now: expires);
+        Assert.Equal(0, fill.Quantity);
+        Assert.Equal("empty", destination.BuyStatus(10, fill, expires));
+        Assert.Equal("stale", AssistantBoard.Evaluate(draft, origin, destination, expires).Invalidation);
+    }
+
+    [Fact]
     public void AHighBidCannotOffsetAnotherUnitBelowTheFloor()
     {
         var draft = Plan() with { HaulRoute = Route with { Units = 2 }, FloorPrice = 100m, MaxSpend = 100m };
