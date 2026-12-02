@@ -170,7 +170,7 @@ public sealed class MarketAdvisorToolsTests
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
-    public async Task BuildCostWithholdsInstallationCostForMissingInputs(bool hasIndex, bool hasAdjustedPrice)
+    public async Task BuildCost_ReadsInputsInParallelAndWithholdsCostForMissingInputs(bool hasIndex, bool hasAdjustedPrice)
     {
         using var data = new FakeSde();
         var sde = await data.Service.GetAsync();
@@ -188,8 +188,17 @@ public sealed class MarketAdvisorToolsTests
         var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
 
+        var allRequestsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+        handler.BeforeResponse = (_, ct) =>
+        {
+            if (Interlocked.Increment(ref started) == 4) allRequestsStarted.SetResult();
+            return allRequestsStarted.Task.WaitAsync(ct);
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var result = JsonDocument.Parse(await EconomyTools.BuildCost(data.Service, market,
-            new InfrastructureService(esi), me, "Rifter", system: "Jita"));
+            new InfrastructureService(esi), me, "Rifter", system: "Jita", ct: timeout.Token));
+        Assert.True(allRequestsStarted.Task.IsCompletedSuccessfully);
         var root = result.RootElement;
         Assert.Equal(8, root.GetProperty("material_cost").GetDouble());
         Assert.Equal(hasIndex, root.TryGetProperty("cost_index", out _));

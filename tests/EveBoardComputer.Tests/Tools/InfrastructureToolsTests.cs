@@ -129,6 +129,34 @@ public sealed class InfrastructureToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task GetSovereignty_ReusesResolvedNamesAndRetriesMisses()
+    {
+        _handler.QueueJsonResponse(new
+        {
+            solar_systems = new[]
+            {
+                new { solar_system_id = 30000001, claim = new { alliance = new { alliance_id = 99000001 } } }
+            }
+        }, expiresIn: TimeSpan.FromMinutes(5));
+        _handler.QueueJsonResponse(new[] { new { id = 30000001, name = "Tanoo", category = "solar_system" } });
+        _handler.QueueJsonResponse(new[] { new { id = 99000001, name = "Demo Alliance", category = "alliance" } });
+
+        Task<string> Read() => InfrastructureTools.GetSovereignty(_svc, _search, "30000001");
+        var first = await Read();
+        var second = await Read();
+        var third = await Read();
+
+        Assert.Contains("\"system\":\"Tanoo\"", first);
+        Assert.Contains("\"system\":\"Tanoo\"", second);
+        Assert.Contains("\"alliance\":\"Demo Alliance\"", second);
+        Assert.Equal(second, third);
+        Assert.Equal(new[] { "/sovereignty/systems", "/universe/names/", "/universe/names/" },
+            _handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
+        Assert.Equal("[30000001,99000001]", _handler.RequestBodies[1]);
+        Assert.Equal("[99000001]", _handler.RequestBodies[2]);
+    }
+
+    [Fact]
     public async Task GetSovereignty_WithoutFilter_IsRejectedWithoutHttpCall()
     {
         var result = await InfrastructureTools.GetSovereignty(_svc, _search, null, null, CancellationToken.None);
@@ -234,5 +262,9 @@ public sealed class InfrastructureToolsTests : IDisposable
             request.RequestUri!.AbsolutePath));
     }
 
-    public void Dispose() => _sde.Dispose();
+    public void Dispose()
+    {
+        _search.Dispose();
+        _sde.Dispose();
+    }
 }
