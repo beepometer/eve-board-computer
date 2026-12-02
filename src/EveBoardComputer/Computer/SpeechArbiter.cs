@@ -45,6 +45,7 @@ public sealed class SpeechArbiter
 
     private readonly List<Item> _queue = [];
     private readonly object _lock = new();
+    private long _queueVersion;
     private DateTime _lastUrgent = DateTime.MinValue;
 
     /// <summary>Queue a line. Returns true when it should interrupt whatever is playing.</summary>
@@ -54,6 +55,7 @@ public sealed class SpeechArbiter
         lock (_lock)
         {
             _queue.Add(item);
+            _queueVersion++;
             return item.Priority >= 2 && playingPriority is >= 0 and < 2;
         }
     }
@@ -64,9 +66,21 @@ public sealed class SpeechArbiter
 
     internal List<Line> TakeForPlayback(DateTime now, bool inCombat)
     {
+        Item[] snapshot;
+        long version;
         lock (_lock)
         {
-            _queue.RemoveAll(i => i.Kind != "say" && Stale(i, now));
+            if (_queue.Count == 0) return [];
+            snapshot = [.. _queue];
+            version = _queueVersion;
+        }
+
+        // IsCurrent can enter the route feature. Intake and mute must remain free to change the queue.
+        var stale = snapshot.Where(i => i.Kind != "say" && Stale(i, now)).ToHashSet(ReferenceEqualityComparer.Instance);
+        lock (_lock)
+        {
+            if (version != _queueVersion) return []; // The next pass checks the new burst.
+            _queue.RemoveAll(stale.Contains);
             // Let a burst finish arriving, then speak it as a whole
             if (_queue.Count == 0 || now - _queue.Max(i => i.At) < Window())
                 return [];
@@ -104,7 +118,11 @@ public sealed class SpeechArbiter
 
     internal void Clear()
     {
-        lock (_lock) _queue.Clear();
+        lock (_lock)
+        {
+            _queue.Clear();
+            _queueVersion++;
+        }
     }
 
     /// <summary>

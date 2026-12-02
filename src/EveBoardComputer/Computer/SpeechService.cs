@@ -322,7 +322,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         async Task Run(Func<CancellationToken, Task> worker) => await worker(pair.Token);
     }
 
-    private async Task IntakeLoop(AudioSession session, CancellationToken stop)
+    internal async Task IntakeLoop(AudioSession session, CancellationToken stop)
     {
         while (await session.Queue.Reader.WaitToReadAsync(stop))
             while (!stop.IsCancellationRequested && session.Queue.Reader.TryRead(out var item))
