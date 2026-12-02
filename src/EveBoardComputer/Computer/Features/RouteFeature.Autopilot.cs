@@ -38,6 +38,7 @@ public sealed partial class RouteFeature
             internal long Next => Route.Systems[Route.Index + 1];
             internal string System => CampName(Warning, Position);
             internal string HoldText => $"Autopilot stopped: camp in {System}. Hold.";
+            internal DateTime StartedAt;
             internal bool Succeeded;
             internal bool Cleared;
             internal bool Resumed;
@@ -130,7 +131,7 @@ public sealed partial class RouteFeature
                     return;
                 }
                 _campBrake = brake;
-                _writingSince = Now;
+                _writingSince = brake.StartedAt = Now;
                 queue = _waypoints!;
             }
 
@@ -195,7 +196,7 @@ public sealed partial class RouteFeature
         private void CheckCampBrakeClear(PilotFix fix, RouteWatch.State route, DateTime now, RerouteAlerts alerts, bool camped)
         {
             if (camped || _campBrake is not { Succeeded: true, Cleared: false } brake
-                || !brake.OnApproach(fix, route) || !fix.HasCurrentPosition(now) || _owner._killfeed.FeedsDown()) return;
+                || !brake.OnApproach(fix, route) || !fix.HasCurrentPosition(now) || !HasBrakeCoverage(brake, now)) return;
 
             brake.Cleared = true;
             alerts.Add(PrepareCampBrake(brake, cleared: true, now.AddSeconds(30)));
@@ -207,8 +208,12 @@ public sealed partial class RouteFeature
                 return _owner._settings.Current.Killfeed && _campBrake is { Succeeded: true } brake
                     && brake.IncidentId == delivery.Incident && brake.OnApproach(Fix, Watch.Current) && Fix.HasCurrentPosition(Now)
                     && (delivery.Stage == 1 ? !brake.Cleared && _routeWarning is { Braked: true }
-                        : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1 && !_owner._killfeed.FeedsDown());
+                        : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1 && HasBrakeCoverage(brake, Now));
         }
+
+        private bool HasBrakeCoverage(CampBrakeWrite brake, DateTime now)
+            => !_owner._killfeed.FeedsDown()
+                && _owner._killfeed.Covers([brake.Position.SystemId, brake.Next], brake.StartedAt, now, requireLiveSource: false);
 
         private Action PrepareCampBrake(CampBrakeWrite brake, bool cleared, DateTime expires)
         {

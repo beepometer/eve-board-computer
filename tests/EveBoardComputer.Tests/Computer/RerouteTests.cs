@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.CompilerServices;
 using Xunit.Abstractions;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -1002,9 +1003,10 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task CampBrakeReplaysTheQueueOnceAndWaitsForLiveFeedsToClear(bool outage)
+    public async Task CampBrakeReplaysTheQueueOnceAndRequiresContinuousCoverage(bool outage)
     {
-        using var test = new Flight();
+        var stream = outage ? new OneContactStream() : null;
+        using var test = new Flight(stream: stream);
         var board = test.Engine.Get<BoardComputer>();
         board.UseDemoData();
         test.Engine.Get<SettingsStore>().Update(config => config.Voice = true);
@@ -1049,17 +1051,32 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Empty(test.Stops());
         Assert.Equal(brake.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
 
-        if (outage)
+        if (stream is not null)
         {
-            await test.PauseFeed(TimeSpan.FromMinutes(5));
+            await test.PauseFeed(TimeSpan.FromMinutes(6));
             Assert.True(test.Engine.Killfeed.FeedsDown());
             test.Route.Step();
             await test.Check();
+            Assert.Null(test.View()?.Warning);
             Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
-            test.Engine.Feed.BackingOff = false;
-            test.Engine.Time.Advance(TimeSpan.FromMinutes(1));
+            test.Engine.Get<SettingsStore>().Update(config => config.EveKillPoll = false);
+            var reconnect = test.Engine.Killfeed.StepEveKillLiveAsync(default);
+            try
+            {
+                await stream.Delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.False(test.Engine.Killfeed.FeedsDown());
+                await test.Check();
+                Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+            }
+            finally
+            {
+                stream.Release.TrySetResult();
+                await reconnect;
+            }
+            return;
         }
-        else test.Engine.Time.Advance(TimeSpan.FromMinutes(5));
+
+        test.Engine.Time.Advance(TimeSpan.FromMinutes(5));
         await test.Engine.Killfeed.StepAsync(default);
         Assert.False(test.Engine.Killfeed.FeedsDown());
         test.RefreshPosition();
@@ -1073,8 +1090,29 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.False(board.CanInterrupt(brake));
         Assert.Equal(clear.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
         Assert.Empty(test.Stops());
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(1));
+        Assert.False(test.Engine.Killfeed.FeedsDown());
+        Assert.False(board.CanInterrupt(clear));
+        await test.Engine.Killfeed.StepAsync(default);
+        Assert.True(board.CanInterrupt(clear));
         await test.Log("Autopilot engaged");
         Assert.False(board.CanInterrupt(clear));
+    }
+
+    private sealed class OneContactStream : IEveKillStream
+    {
+        internal readonly TaskCompletionSource Delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async IAsyncEnumerable<EveKillEntry> ReadAsync(long after, Action connected, [EnumeratorCancellation] CancellationToken ct)
+        {
+            connected();
+            yield return new(after + 1, new LiveKill { KillmailId = 201, Esi = new() { SolarSystemId = Spare, KillmailTime = Now } });
+            Delivered.TrySetResult();
+            await Release.Task.WaitAsync(ct);
+        }
+
+        public Task<long?> HeadAsync(CancellationToken ct) => Task.FromResult<long?>(null);
     }
 
     [Theory]
@@ -2073,7 +2111,8 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         internal MockHttpMessageHandler Handler { get; }
         internal RouteFeature Route { get; }
         internal Flight(bool? auto = null, string? folder = null, DateTime? start = null, long position = Start,
-            long pilotId = PilotId, SdeLite? map = null, bool shortest = false, SdeService? sde = null, bool realSpeech = false)
+            long pilotId = PilotId, SdeLite? map = null, bool shortest = false, SdeService? sde = null, bool realSpeech = false,
+            IEveKillStream? stream = null)
         {
             Handler = new MockHttpMessageHandler();
             var config = new ComputerConfig();
@@ -2086,6 +2125,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 b.Services.AddSingleton(new SsoOptions { ClientId = "test", TokenFile = b.Configuration["EveSso:TokenFile"] });
                 if (folder is not null) b.Services.AddSingleton(new ComputerOptions { DataPath = folder });
                 if (sde is not null) b.Services.AddSingleton(sde);
+                if (stream is not null) b.Services.AddSingleton(stream);
                 if (realSpeech) b.Services.AddSingleton<ISpeechOutput>(sp => sp.GetRequiredService<SpeechService>());
             });
             var pilot = new StoredCharacter(pilotId, "Test Pilot", "refresh", [.. SsoOptions.DefaultScopes, CharacterDataService.WaypointScope], DateTimeOffset.UtcNow);

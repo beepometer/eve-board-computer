@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Net;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
@@ -115,6 +116,68 @@ public sealed class PositionFeatureTests
         Assert.Equal(Now.AddMinutes(-7), payload.GetProperty("coverage_through").GetDateTime());
         Assert.Equal(partial, payload.GetProperty("totals_are_lower_bounds").GetBoolean());
         Assert.EndsWith("/pastSeconds/7200/", Assert.Single(handler.Requests).RequestUri!.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task SystemReportExcludesNpcAttackersFromPlayerAndGateCounts()
+    {
+        var (esi, esiHandler) = TestEsiClientFactory.Create();
+        using var client = esi;
+        esiHandler.QueueJsonResponse(new[] { new SystemKills { SystemId = ReplayEngine.Tama, ShipKills = 2, PodKills = 1 } });
+        var kills = new[]
+        {
+            new ZkillKill
+            {
+                KillmailId = 1, SolarSystemId = ReplayEngine.Tama, KillmailTime = Now.AddMinutes(-10),
+                Attackers = [new() { CorporationId = 1000125 }], Zkb = new() { LocationId = ReplayEngine.TamaNourvukaikenGate }
+            },
+            new ZkillKill
+            {
+                KillmailId = 2, SolarSystemId = ReplayEngine.Tama, KillmailTime = Now.AddMinutes(-10),
+                Attackers = [new() { CharacterId = 90000001 }], Zkb = new() { LocationId = ReplayEngine.TamaNourvukaikenGate }
+            }
+        };
+        using var http = new HttpClient(new MockHttpMessageHandler().QueueJsonResponse(kills));
+        using var replay = new ReplayEngine(Now, new ComputerConfig { SystemReports = true }, esi,
+            configure: b => b.Services.AddSingleton(sp => new ZkillClient(http, sp.GetRequiredService<TimeProvider>())));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 1);
+
+        await replay.Get<PositionFeature>().ReportSystem(default);
+
+        var alert = Assert.Single(replay.Alerts.All);
+        Assert.Contains("1 player kill", alert.Text);
+        Assert.Contains("2 ship / 1 pod kills", alert.Text);
+        Assert.Equal("Tama. low-sec, 0.3. 1 player kill in the last hour.", alert.Speech);
+        Assert.Equal(1, alert.Payload!.Value.GetProperty("player_kills").GetInt32());
+        Assert.Equal(1, alert.Payload.Value.GetProperty("gate_kills").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task SystemReportOmitsUnavailableEsiTotals(bool outage, bool zkillAvailable)
+    {
+        var (esi, esiHandler) = TestEsiClientFactory.Create();
+        using var client = esi;
+        if (outage) esiHandler.QueueResponse(System.Net.HttpStatusCode.ServiceUnavailable);
+        else esiHandler.QueueJsonResponse(JsonSerializer.SerializeToElement<object?>(null));
+        var handler = new MockHttpMessageHandler();
+        if (zkillAvailable) handler.QueueJsonResponse(Array.Empty<object>());
+        else handler.Queue404();
+        using var http = new HttpClient(handler);
+        using var replay = new ReplayEngine(Now, new ComputerConfig { SystemReports = true }, esi,
+            configure: b => b.Services.AddSingleton(sp => new ZkillClient(http, sp.GetRequiredService<TimeProvider>())));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 1);
+
+        await replay.Get<PositionFeature>().ReportSystem(default);
+
+        var alert = Assert.Single(replay.Alerts.All);
+        Assert.Equal(zkillAvailable ? "Entered Tama (low-sec 0.3). 0 player kills in the hour ending at 11:55 UTC (zKillboard)."
+            : "Entered Tama (low-sec 0.3).", alert.Text);
+        Assert.False(alert.Payload!.Value.TryGetProperty("esi_ship_kills", out _));
+        Assert.False(alert.Payload.Value.TryGetProperty("esi_pod_kills", out _));
+        Assert.Single(handler.Requests);
     }
 
     [Fact]

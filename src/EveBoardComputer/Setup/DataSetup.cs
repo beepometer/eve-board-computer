@@ -210,7 +210,9 @@ public sealed class DataSetup
         {
             if (WormholeData.ParseStatics(Path.Combine(folder, "system_static.csv")).Count == 0)
                 throw new InvalidDataException("Wormhole statics table is empty.");
-            WormholeData.Parse(folder);
+            var data = WormholeData.Parse(folder);
+            if (data.SystemsById.Count == 0 || data.Holes.Count == 0)
+                throw new InvalidDataException("Wormhole systems or types table is empty.");
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException
                                    or FormatException or ArgumentException)

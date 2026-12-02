@@ -109,6 +109,8 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
             if (a.Fresh(requireBids: false) && b.Fresh() && volume is { } size && tax is { } rate)
                 fill = HaulPlanning.VerifyHaul(a, b, saved?.Units ?? HaulPlanning.UnitCapacity(cargo, size), budget, rate,
                     double.NegativeInfinity, double.NegativeInfinity, saved?.Units);
+            if (fill?.ExpiresAt is { } expires && expires < books.FreshUntil)
+                books = books with { FreshUntil = expires };
             var route = fill is null ? null : new HaulBoardRoute(origin.Key, destination.Key, id, fill.Units);
             return new Haul(sde.TypeName(id), id, fill?.Units * volume, fill?.Units, fill?.Cost,
                 fill?.Proceeds * (1 - tax), fill?.Profit - freight,

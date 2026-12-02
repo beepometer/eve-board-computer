@@ -302,16 +302,26 @@ public sealed class ZkillClient : IKillHistory
             using var response = await GetRestAsync(url, 500, ct);
             response.EnsureSuccessStatusCode();
             var received = _time.GetUtcNow();
-            var observed = response.Headers.Age is { } age ? received - age : received;
-            if (response.Headers.Date is { } date && date < observed) observed = date;
+            var observed = RestObservedAt(response, received);
             var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)
                 ?? throw new JsonException("Missing zKillboard kill list.");
-            return (received, new(kills, IsPartial: kills.Count >= RestPageSize, Observed: observed.UtcDateTime));
+            return (received, new(kills, IsPartial: kills.Count >= RestPageSize, Observed: observed));
         }
         finally
         {
             _recentGate.Release();
         }
+    }
+
+    private static DateTime RestObservedAt(HttpResponseMessage response, DateTimeOffset received)
+    {
+        var observed = received - (response.Headers.Age ?? TimeSpan.Zero);
+        if (response.Headers.Date is { } date && date < observed) observed = date;
+        if (response.Content.Headers.LastModified is { } modified && modified < observed) observed = modified;
+        if (response.Content.Headers.Expires is { } expires && response.Headers.CacheControl?.MaxAge is { } ttl
+            && expires - ttl < observed)
+            observed = expires - ttl;
+        return observed.UtcDateTime;
     }
 
     // The public killmail query withholds the newest five minutes. Its time filter is
@@ -331,13 +341,7 @@ public sealed class ZkillClient : IKillHistory
             response.EnsureSuccessStatusCode();
 
             var now = _time.GetUtcNow();
-            var observed = now - (response.Headers.Age ?? TimeSpan.Zero);
-            if (response.Headers.Date is { } date && date < observed) observed = date;
-            if (response.Content.Headers.LastModified is { } modified && modified < observed) observed = modified;
-            if (response.Content.Headers.Expires is { } expires && response.Headers.CacheControl?.MaxAge is { } ttl
-                && expires - ttl < observed)
-                observed = expires - ttl;
-            if (observed.UtcDateTime - HistoryDelay < through) return null;
+            if (RestObservedAt(response, now) - HistoryDelay < through) return null;
 
             var rows = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(
                 await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)

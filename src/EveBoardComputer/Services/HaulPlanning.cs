@@ -98,7 +98,7 @@ internal static class HaulPlanning
     }
 
     internal sealed record HaulFill(long Units, double Cost, double Proceeds, double Profit, double Margin,
-        long BuyDepth, long SellDepth);
+        long BuyDepth, long SellDepth, DateTimeOffset? ExpiresAt);
 
     internal sealed record HaulEvaluation(HaulFill? Deal, HaulFill? BestFill, string? NoFillReason = null);
 
@@ -119,9 +119,11 @@ internal static class HaulPlanning
         var asks = origin.ActiveAsks(now);
         var bids = destination.ActiveBids(now);
         if (!asks.Any() || !bids.Any()) return new(null, null, "insufficient_depth");
-        var max = origin.BuyNow(capacity, budget, now).Quantity;
+        var maxBuy = origin.BuyNow(capacity, budget, now);
+        var max = maxBuy.Quantity;
         if (max == 0)
             return new(null, null, origin.BuyNow(capacity, now: now).Quantity > 0 ? "over_budget" : "insufficient_depth");
+        var maxSell = destination.InstantSell(max, now: now);
 
         if (exactUnits is { } requested)
         {
@@ -133,7 +135,7 @@ internal static class HaulPlanning
             var profit = exactSell.Total * (1 - tax) - exactBuy.Total;
             var margin = profit / exactBuy.Total * 100;
             var exact = new HaulFill(requested, exactBuy.Total, exactSell.Total, profit, margin, max,
-                destination.InstantSell(max, now: now).Quantity);
+                maxSell.Quantity, EarliestExpiry(exactBuy, exactSell));
             return new(margin >= minMargin && profit >= minProfit ? exact : null, exact);
         }
 
@@ -156,7 +158,6 @@ internal static class HaulPlanning
 
         HaulFill? bestDeal = null;
         HaulFill? bestFill = null;
-        var sellDepth = destination.InstantSell(max, now: now).Quantity;
         foreach (var quantity in quantities.Where(q => q > 0))
         {
             var buy = origin.BuyNow(quantity, budget, now);
@@ -169,12 +170,16 @@ internal static class HaulPlanning
             }
             var profit = sell.Total * (1 - tax) - buy.Total;
             var margin = profit / buy.Total * 100;
-            var fill = new HaulFill(buy.Quantity, buy.Total, sell.Total, profit, margin, max, Math.Max(buy.Quantity, sellDepth));
+            var fill = new HaulFill(buy.Quantity, buy.Total, sell.Total, profit, margin, max,
+                Math.Max(buy.Quantity, maxSell.Quantity), EarliestExpiry(buy, sell));
             if (bestFill is null || profit > bestFill.Profit)
                 bestFill = fill;
             if (margin >= minMargin && profit >= minProfit && (bestDeal is null || profit > bestDeal.Profit))
                 bestDeal = fill;
         }
         return new(bestDeal, bestFill, bestFill is null ? "insufficient_depth" : null);
+
+        DateTimeOffset? EarliestExpiry(MarketQuotes.Fill buy, MarketQuotes.Fill sell)
+            => new[] { buy.ExpiresAt, sell.ExpiresAt, maxBuy.ExpiresAt, maxSell.ExpiresAt }.Min();
     }
 }

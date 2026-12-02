@@ -83,6 +83,39 @@ public sealed class ZkillLiveTests
         Assert.Equal(4, handler.Calls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecentKillsAndBackfillUseTheSameCacheCutoff(bool lastModified)
+    {
+        var time = new FakeTimeProvider(Now);
+        var handler = new RecentHandler(_ =>
+        {
+            var response = Json("[]");
+            response.Headers.Date = Now;
+            response.Headers.Age = TimeSpan.Zero;
+            if (lastModified) response.Content.Headers.LastModified = Now.AddMinutes(-10);
+            else
+            {
+                response.Headers.CacheControl = new() { MaxAge = TimeSpan.FromMinutes(15) };
+                response.Content.Headers.Expires = Now.AddMinutes(5);
+            }
+            return Task.FromResult(response);
+        });
+        using var http = new HttpClient(handler);
+        var zkill = new ZkillClient(http, time);
+        var cutoff = Now.AddMinutes(-15);
+        var systems = new HashSet<long> { ReplayEngine.Tama };
+
+        var page = await zkill.RecentKillsAsync(ReplayEngine.Tama, 3600, default);
+        Assert.Empty(page.Kills);
+        Assert.Equal(cutoff, page.CoverageThrough);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Empty((await zkill.FetchAsync(20000180, systems, Now.AddHours(-1), cutoff, default))!);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Null(await zkill.FetchAsync(20000180, systems, Now.AddHours(-1), cutoff.AddSeconds(1), default));
+    }
+
     private static HttpResponseMessage RecentPage(DateTime at, long id)
     {
         var response = Json(JsonSerializer.Serialize(new[] { new ZkillKill { KillmailId = id } }));

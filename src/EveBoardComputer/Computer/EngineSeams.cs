@@ -63,7 +63,7 @@ public interface IKillHistory
 }
 
 /// <summary>One log file as a reader sees it (chat logs know their channel from the header).</summary>
-public sealed record LogSourceFile(string Name, string? Channel = null, string? Listener = null);
+public sealed record LogSourceFile(string Name, string? Channel = null, string? Listener = null, long? CharacterId = null);
 
 /// <summary>New complete lines of one file.</summary>
 public sealed record LogLines(LogSourceFile File, IReadOnlyList<string> Lines);
@@ -128,11 +128,7 @@ public sealed class ZkillKillFeed(ZkillClient zkill) : IKillFeed
 public sealed class FolderLogSources(EveLogService logs) : ILogSources
 {
     public ILogSource Open(LogKind kind) => kind == LogKind.Chat
-        ? new FolderLogSource(System.IO.Path.Combine(logs.Root, "Chatlogs"), Encoding.Unicode, f =>
-        {
-            var info = logs.Describe(f, LogKind.Chat);
-            return (info.Channel, info.Listener);
-        })
+        ? new FolderLogSource(System.IO.Path.Combine(logs.Root, "Chatlogs"), Encoding.Unicode, f => logs.Describe(f, LogKind.Chat))
         : new FolderLogSource(System.IO.Path.Combine(logs.Root, "Gamelogs"), Encoding.UTF8, null,
             gameListener: f => logs.Describe(f, LogKind.Game) is { SessionStarted: not null } header ? header.Listener : null);
 }
@@ -145,14 +141,14 @@ public sealed class FolderLogSource : ILogSource, IDisposable
 {
     private readonly LogFollower _follower;
     private readonly Encoding _encoding;
-    private readonly Func<FileInfo, (string? Channel, string? Listener)>? _describe;
+    private readonly Func<FileInfo, LogFileInfo>? _describe;
     private readonly Func<FileInfo, string?>? _gameListener;
     private readonly Dictionary<string, LogTail> _tails = new(DataPathOptions.PathComparer);
     private readonly List<LogFollower.Tracked> _added = [];
     private readonly List<string> _dropped = [];
     private readonly object _lock = new();
 
-    public FolderLogSource(string folder, Encoding encoding, Func<FileInfo, (string? Channel, string? Listener)>? describe,
+    public FolderLogSource(string folder, Encoding encoding, Func<FileInfo, LogFileInfo>? describe,
         Func<FileInfo, string?>? gameListener = null)
     {
         _follower = new LogFollower(folder);
@@ -173,11 +169,12 @@ public sealed class FolderLogSource : ILogSource, IDisposable
             {
                 if (_tails.ContainsKey(t.File.FullName)) continue;
                 var length = t.File.Length;
-                var info = _describe?.Invoke(t.File) ?? default;
+                var info = _describe?.Invoke(t.File);
                 // Start at the end: only new lines matter (a file created just now: from its start)
                 _tails[t.File.FullName] = new LogTail
                 {
-                    Offset = t.FromStart ? 0 : length, Channel = info.Channel, Listener = info.Listener, DescribedLength = length
+                    Offset = t.FromStart ? 0 : length, Channel = info?.Channel, Listener = info?.Listener,
+                    CharacterId = info?.CharacterId, DescribedLength = length
                 };
                 opened.Add(new LogOpened(t.File.Name, t.FromStart));
             }
@@ -193,7 +190,8 @@ public sealed class FolderLogSource : ILogSource, IDisposable
                     t.File.Refresh();
                     if (!t.File.Exists || t.File.Length == tail.DescribedLength) continue;
                     tail.DescribedLength = t.File.Length;
-                    (tail.Channel, tail.Listener) = _describe(t.File);
+                    var info = _describe(t.File);
+                    (tail.Channel, tail.Listener) = (info.Channel, info.Listener);
                     if (tail.Channel is null) continue;
                 }
                 try
@@ -204,7 +202,7 @@ public sealed class FolderLogSource : ILogSource, IDisposable
                         t.File.Refresh();
                         if (t.File.Exists && t.File.Length > tail.Offset) tail.Listener = _gameListener(t.File);
                     }
-                    var file = new LogSourceFile(t.File.Name, tail.Channel, tail.Listener);
+                    var file = new LogSourceFile(t.File.Name, tail.Channel, tail.Listener, tail.CharacterId);
                     if (wanted is not null && !wanted(file)) continue;
                     var read = LogTail.ReadNew(t.File, tail, _encoding, out var changed, skipRewritten: _describe is null).ToList();
                     if (!changed) available?.Add(file.Name);

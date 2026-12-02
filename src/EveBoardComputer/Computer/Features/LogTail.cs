@@ -9,6 +9,7 @@ internal sealed class LogTail
     public long Offset;
     public string? Channel;
     public string? Listener;
+    internal long? CharacterId { get; init; }
 
     /// <summary>New complete lines since the last read (UTF-16 chat logs or UTF-8 game logs).</summary>
     public static IEnumerable<string> ReadNew(FileInfo file, LogTail tail, Encoding encoding, out bool interrupted, bool skipRewritten)
