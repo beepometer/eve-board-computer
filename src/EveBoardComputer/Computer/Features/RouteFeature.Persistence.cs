@@ -9,6 +9,7 @@ public sealed partial class RouteFeature
     private sealed partial class PilotRoute
     {
         private bool _restorePending = true;
+        private RouteNotice? _restoredWarning;
 
         private sealed record SavedRoute(Guid Id, long PilotId, string? Destination, RouteWatch.State Watch,
             List<RouteService.Destination>? Waypoints, bool Stopped, RouteNotice? AvoidedCamp);
@@ -98,8 +99,7 @@ public sealed partial class RouteFeature
                         _ended = change == RouteWatch.Change.Left ? "off_route" : "arrived";
                 }
                 SaveRoute(pilot.CharacterId);
-                if (_autoStopped && _avoidedCamp is { } warning)
-                    Announce(warning, RerouteWarning);
+                if (_autoStopped) _restoredWarning = _avoidedCamp;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {

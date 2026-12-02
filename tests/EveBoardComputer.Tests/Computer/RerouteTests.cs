@@ -1774,6 +1774,94 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal(2, test.Stops().Length);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task StopPublicationAllowsConcurrentPlaybackValidationAndIntakeOrMute(bool reminder, bool mute)
+    {
+        using var test = new Flight();
+        var board = test.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        board.Settings.Update(config => { config.Voice = true; config.AutopilotReminderSeconds = 11; });
+        await test.Set(End, End);
+        if (reminder)
+        {
+            await test.Log("Autopilot disabled");
+            test.Engine.Time.Advance(TimeSpan.FromSeconds(11));
+        }
+
+        var timeout = TimeSpan.FromSeconds(5);
+        var speech = test.Engine.Get<SpeechService>();
+        var published = new TaskCompletionSource<SpeechArbiter.Item>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releasePublisher = new ManualResetEventSlim();
+        board.AlertRaised += alert =>
+        {
+            if (alert.RuleId != RouteFeature.AutopilotStopped) return;
+            published.SetResult(test.Engine.Speech.All.Last());
+            releasePublisher.Wait(timeout * 3);
+        };
+        var publish = Task.Run(() =>
+        {
+            if (reminder) test.Route.Step();
+            else test.Route.ObserveAutopilot(PilotId, false, false, Now);
+        });
+        try
+        {
+            var cue = await published.Task.WaitAsync(timeout);
+            await speech.RunAudioAsync((session, stop) => SpeechService.RunWorkersAsync(
+                ct => speech.IntakeLoop(session, ct), _ => CheckPlayback(session, cue), stop), CancellationToken.None);
+        }
+        finally
+        {
+            releasePublisher.Set();
+            await publish.WaitAsync(timeout);
+        }
+
+        async Task CheckPlayback(SpeechService.AudioSession session, SpeechArbiter.Item cue)
+        {
+            var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var validated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var releaseValidation = new ManualResetEventSlim();
+            session.Arbiter.Add(cue with { IsCurrent = () =>
+            {
+                checking.TrySetResult();
+                var current = cue.IsCurrent!();
+                validated.TrySetResult(current);
+                releaseValidation.Wait(timeout * 3);
+                return current;
+            } }, -1);
+            var due = cue.At.AddSeconds(1);
+            var take = Task.Run(() => session.Arbiter.Take(due, false));
+            try
+            {
+                await checking.Task.WaitAsync(timeout);
+                var interrupt = Task.Run(async () =>
+                {
+                    if (mute) speech.MuteFor(TimeSpan.FromMinutes(1));
+                    else
+                    {
+                        speech.Say("Test.");
+                        Assert.True(await session.Signal.WaitAsync(timeout)); // Intake has added the line.
+                    }
+                });
+                await Task.WhenAll(validated.Task, interrupt).WaitAsync(timeout);
+                Assert.True(await validated.Task);
+            }
+            finally
+            {
+                releaseValidation.Set();
+                releasePublisher.Set();
+                await take.WaitAsync(timeout);
+            }
+
+            var lines = (await take).Concat(session.Arbiter.Take(due, false));
+            if (mute) Assert.Empty(lines);
+            else Assert.Equal(["Test.", cue.Text], lines.Select(line => line.Text));
+        }
+    }
+
     [Fact]
     public async Task InTheDestinationSystemTheStopLastsUntilDockingAtTheStation()
     {

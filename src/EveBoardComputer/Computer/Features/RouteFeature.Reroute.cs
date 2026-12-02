@@ -420,6 +420,8 @@ public sealed partial class RouteFeature
         internal RerouteState StopReroute(PilotFix fix, Guid routeId, string actor, WriteSource source)
         {
             var pilot = fix.Who!;
+            RouteNotice? notice = null;
+            RerouteState state;
             lock (_routeGate)
             {
                 if (_managedRouteId != routeId || Watch.Current is null)
@@ -432,10 +434,12 @@ public sealed partial class RouteFeature
                     _stopSaved = true;
                     _routeChange = null;
                     _owner._receipts?.Record(actor, pilot.CharacterId, "route_watch", routeId.ToString(), _destination ?? "Route Watch", "Auto reroute stopped", source);
-                    Announce(new(pilot.CharacterId, pilot.Name, "Auto reroute stopped"), RerouteStopped);
+                    notice = new(pilot.CharacterId, pilot.Name, "Auto reroute stopped");
                 }
-                return RerouteViewLocked(fix) ?? new RerouteState(null, null);
+                state = RerouteViewLocked(fix) ?? new RerouteState(null, null);
             }
+            if (notice is not null) Announce(notice, RerouteStopped);
+            return state;
         }
 
         internal RerouteState? RerouteView(PilotFix fix)
@@ -477,34 +481,66 @@ public sealed partial class RouteFeature
             }
         }
 
+        // A listener may need the waypoint writer. Publish urgent cues during I/O and join delivery
+        // only after releasing the writer, preserving the order of this check's announcements.
+        private sealed class RerouteAlerts
+        {
+            private Action? _pending;
+            private Task _published = Task.CompletedTask;
+
+            internal void Add(Action announce) => _pending += announce;
+
+            internal void BeforeIo()
+            {
+                if (_pending is not { } batch) return;
+                _pending = null;
+                var previous = _published;
+                _published = Task.Run(async () =>
+                {
+                    await previous;
+                    batch();
+                });
+            }
+
+            internal async Task FinishAsync()
+            {
+                await _published;
+                _pending?.Invoke();
+            }
+        }
+
         internal async Task CheckRerouteAsync(CancellationToken ct)
         {
+            var alerts = new RerouteAlerts();
             if (!await _waypointWrites.WaitAsync(0, ct)) return;
             try
             {
                 DiversionWrite? write;
                 CampBrakeWrite? brake;
-                lock (_routeGate) (write, brake) = AssessRoute(Fix, allowHourlyLookup: _owner._universe is not null);
+                lock (_routeGate) (write, brake) = AssessRoute(Fix, alerts, allowHourlyLookup: _owner._universe is not null);
 
                 EsiPage<List<SystemKills>>? hourly = null;
                 if (write is { NeedsHourlyKills: true })
                 {
+                    alerts.BeforeIo();
                     hourly = await _owner.ReadHourlyKillsAsync(ct);
                     lock (_routeGate)
                     {
                         var fix = Fix;
                         if (!IsCurrent(write, fix)) return;
-                        (write, brake) = AssessRoute(fix, hourly);
+                        (write, brake) = AssessRoute(fix, alerts, hourly);
                     }
                 }
                 ct.ThrowIfCancellationRequested();
-                if (write is not null) await ApplyDiversionAsync(write, hourly, ct);
-                else if (brake is not null) await ApplyCampBrakeAsync(brake, ct);
+                if (write is not null || brake is not null) alerts.BeforeIo();
+                if (write is not null) await ApplyDiversionAsync(write, hourly, alerts, ct);
+                else if (brake is not null) await ApplyCampBrakeAsync(brake, alerts, ct);
             }
             finally
             {
                 lock (_routeGate) _writingSince = null;
                 _waypointWrites.Release();
+                await alerts.FinishAsync();
             }
         }
 
@@ -532,7 +568,7 @@ public sealed partial class RouteFeature
         private bool FreeToReroute(PilotFix fix, DateTime now) => fix.ConfirmedDocked(now)
             || AutopilotIs(fix, engaged: false);
 
-        private (DiversionWrite? Diversion, CampBrakeWrite? Brake) AssessRoute(PilotFix fix,
+        private (DiversionWrite? Diversion, CampBrakeWrite? Brake) AssessRoute(PilotFix fix, RerouteAlerts alerts,
             EsiPage<List<SystemKills>>? hourly = null, bool allowHourlyLookup = false)
         {
             var pending = _pendingFork;
@@ -572,7 +608,7 @@ public sealed partial class RouteFeature
             var lockedExit = fix.ZarzakhLock?.ExitSystem;
             var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : Math.Min(4, route.JumpsLeft);
             var bySide = incidents.Keys.ToLookup(signal => (signal.System, signal.Other));
-            CheckCampBrakeClear(fix, route, now, bySide[(path[0], path[1])].Any() || bySide[(path[1], path[0])].Any());
+            CheckCampBrakeClear(fix, route, now, alerts, bySide[(path[0], path[1])].Any() || bySide[(path[1], path[0])].Any());
             var chat = HostileGateIntel(pilot.CharacterId, now);
             for (var crossing = 1; crossing <= horizon; crossing++)
             {
@@ -641,7 +677,7 @@ public sealed partial class RouteFeature
                 if (crossing == 1 && reason != WaypointAccess && CanBrake(fix, now)
                     && HasWaypointAccess(fix, route) && !BrakeAttempted(fix, incident))
                     return (null, new(_managedRouteId!.Value, fix, route, incident, warning, reason));
-                MarkNotRerouted(warning, incident, reason);
+                MarkNotRerouted(warning, incident, reason, alerts);
                 if (crossing == 1 || !incident.Attempted) break;
             }
             return default;
@@ -653,7 +689,7 @@ public sealed partial class RouteFeature
         private static string HoldText(RouteNotice warning, PilotFix fix)
             => $"Camp ahead in {CampName(warning, fix)}. Hold before jumping.";
 
-        private void MarkNotRerouted(RouteNotice warning, Incident incident, string reason)
+        private void MarkNotRerouted(RouteNotice warning, Incident incident, string reason, RerouteAlerts alerts)
         {
             var hold = warning.Crossing == 1;
             var brake = hold && _campBrake is { Succeeded: true, Cleared: false } stopped
@@ -671,14 +707,16 @@ public sealed partial class RouteFeature
             if (hold && Watch.Current is { JumpsLeft: > 0 } route && warning.Expires is { } expiry)
             {
                 var text = HoldText(warning, Fix);
-                var until = Now.AddSeconds(30);
-                _owner._alerts.Raise(2, "route", text, facts: new(HoldBeforeJump, Payload: warning.Attribution, CharacterId: warning.PilotId),
-                    delivery: new($"hold:{route.TripId}:{route.Here}:{warning.CampSystem}", 1, decision.Title,
-                        warning.PilotId, warning.Pilot, warning.Place, Now, until < expiry ? until : expiry, expiry,
-                        AwayAlerts.Gate, FromSystem: route.Here, NextSystem: route.Systems[route.Index + 1], Source: text));
+                var now = Now;
+                var until = now.AddSeconds(30);
+                var delivery = new AlertDelivery($"hold:{route.TripId}:{route.Here}:{warning.CampSystem}", 1, decision.Title,
+                    warning.PilotId, warning.Pilot, warning.Place, now, until < expiry ? until : expiry, expiry,
+                    AwayAlerts.Gate, FromSystem: route.Here, NextSystem: route.Systems[route.Index + 1], Source: text);
+                alerts.Add(() => _owner._alerts.Raise(2, "route", text,
+                    facts: new(HoldBeforeJump, Payload: warning.Attribution, CharacterId: warning.PilotId), delivery: delivery));
                 return;
             }
-            Announce(decision, RerouteWarning);
+            alerts.Add(() => Announce(decision, RerouteWarning));
         }
 
 #if DEBUG
@@ -759,7 +797,7 @@ public sealed partial class RouteFeature
             return detour;
         }
 
-        private async Task ApplyDiversionAsync(DiversionWrite write, EsiPage<List<SystemKills>>? hourly, CancellationToken stop)
+        private async Task ApplyDiversionAsync(DiversionWrite write, EsiPage<List<SystemKills>>? hourly, RerouteAlerts alerts, CancellationToken stop)
         {
             var pilotId = write.Warning.PilotId;
             var grant = write.Position.Who!.GrantId;
@@ -798,6 +836,7 @@ public sealed partial class RouteFeature
                 }
             }
 
+            if (failure.MayHaveChanged) alerts.BeforeIo();
             var restored = failure.MayHaveChanged && await RestoreWaypointsAsync(pilotId, write.RouteId, grant, wasStopped: false);
             if (failure.MayHaveChanged && !restored)
                 InvalidateUnconfirmedRoute(pilotId, write.RouteId, write.Route.TripId);
@@ -825,7 +864,7 @@ public sealed partial class RouteFeature
                 if (HasCoverage(write.Signal, write.Route, write.Detour, now)
                     || HasHourlyActivity(hourly, write.Signal.System, now)
                     && CanCorroborate(write.Signal, write.Route, write.Detour, HostileGateIntel(pilotId, now), now)) return true;
-                MarkNotRerouted(write.Warning, write.Incident, NoSaferRoute);
+                MarkNotRerouted(write.Warning, write.Incident, NoSaferRoute, alerts);
                 return false;
             }
 
@@ -856,7 +895,7 @@ public sealed partial class RouteFeature
                     _routeChange = notice;
                     _changeUntil = Now.AddSeconds(30);
                 }
-                Announce(notice, RerouteResult);
+                alerts.Add(() => Announce(notice, RerouteResult));
             }
 
             static string JumpCost(int extra)
