@@ -14,7 +14,7 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 
 ## During the fight
 
-- **Now** shows urgent cues such as a fresh scramble attempt, with the source and age. Use the wording the log supports. A tackle attempt does not establish that the module landed or is still active. Show a tracked mission's next trigger when the plan has one.
+- **Now** shows urgent cues such as **Scrambled** and **Pointed**, with the source and age. A scram or point log line confirms that the effect landed. An inferred attempt cannot confirm that tackle landed or remains active. Show a tracked mission's next trigger when the plan has one.
 - Use short labels and visible states. Add text only when layout, color, icons and controls cannot convey the information. Put the newest urgent evidence first and surface stale or missing evidence where it affects the decision.
 - **Speak urgent alerts** is optional Windows speech, with volume and **Play sample** in **Settings → Notifications**. Away push is a separate opt-in to the pilot's ntfy topic. **Deadlines** comes first. **Preview test** shows the payload before sending.
 

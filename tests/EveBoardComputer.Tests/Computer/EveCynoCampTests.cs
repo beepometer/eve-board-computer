@@ -49,7 +49,7 @@ public sealed class EveCynoCampTests
         await client.RefreshAsync(["the forge", "the citadel"], default);
         Assert.Equal(2, handler.Requests.Count);
         time.Advance(TimeSpan.FromSeconds(1));
-        Assert.Empty(client.Current);
+        Assert.Equal(camp, Assert.Single(client.Current));
 
         var error = await Assert.ThrowsAsync<UpstreamUnavailableException>(() => client.RefreshAsync(["The Forge", "The Citadel"], default));
         Assert.Equal(TimeSpan.FromMinutes(10), error.RetryAfter);
@@ -57,11 +57,46 @@ public sealed class EveCynoCampTests
         time.Advance(TimeSpan.FromMinutes(9));
         await client.RefreshAsync(["The Forge", "The Citadel"], default);
         Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(camp, Assert.Single(client.Current));
         time.Advance(TimeSpan.FromMinutes(1));
         await client.RefreshAsync(["The Forge", "The Citadel"], default);
         Assert.Equal(4, handler.Requests.Count);
         AssertRegionRequest(handler.RequestBodies[3]!, "The Citadel");
         Assert.Empty(client.Current);
+    }
+
+    [Fact]
+    public async Task LastWatchedRegionKeepsItsCampUntilTheNextRefresh()
+    {
+        var regions = Enumerable.Range(1, 13).Select(i => $"Region {i}").ToArray();
+        var interval = TimeSpan.FromSeconds(5);
+        var time = new FakeTimeProvider(Start);
+        var handler = new MockHttpMessageHandler();
+        using var http = new HttpClient(handler);
+        var client = new EveCynoCamps(http, time);
+
+        foreach (var region in regions)
+        {
+            handler.QueueJsonResponse(region == regions[^1]
+                ? Reports("current", (ReplayEngine.Tama, ReplayEngine.Nourvukaiken))
+                : Reports("current"));
+            await client.RefreshAsync(regions, default);
+            AssertRegionRequest(handler.RequestBodies[^1]!, region);
+            time.Advance(interval);
+        }
+        var camp = Assert.Single(client.Current);
+        Assert.Equal(ReplayEngine.Tama, camp.System);
+
+        foreach (var region in regions)
+        {
+            Assert.Equal(camp, Assert.Single(client.Current));
+            handler.QueueJsonResponse(Reports("current"));
+            await client.RefreshAsync(regions, default);
+            AssertRegionRequest(handler.RequestBodies[^1]!, region);
+            time.Advance(interval);
+        }
+        Assert.Empty(client.Current);
+        Assert.Equal(2 * regions.Length, handler.Requests.Count);
     }
 
     [Fact]
@@ -95,6 +130,7 @@ public sealed class EveCynoCampTests
         Assert.True(fallback.CynoOnly);
         Assert.Equal("EVE-CYNO reports camp", fallback.Reasons);
         Assert.Equal(ReplayEngine.TamaNourvukaikenGate, fallback.GateId);
+        Assert.Empty(feed.RouteCamps(legs, map, Start.AddMinutes(20)));
         Assert.Empty(feed.RouteCamps([new(0, null, ReplayEngine.Tama, ReplayEngine.Kedama)], map, Start));
         var reverse = Assert.Single(feed.RouteCamps([new(0, null, ReplayEngine.Nourvukaiken, ReplayEngine.Tama)], map, Start));
         Assert.Equal(reverseGate, reverse.GateId);
