@@ -6,7 +6,7 @@ namespace EveBoardComputer.Services;
 public interface IEveCynoCamps
 {
     IReadOnlyList<CynoCamp> Current { get; }
-    Task RefreshAsync(IReadOnlyCollection<string> systems, CancellationToken ct);
+    Task RefreshAsync(IReadOnlyCollection<string> regions, CancellationToken ct);
 }
 
 public sealed record CynoCamp(long System, long Other, DateTime LastKill, DateTime Observed,
@@ -24,12 +24,13 @@ public sealed record CynoAttribution(IReadOnlyList<CynoSource> Sources)
 internal sealed class EveCynoCamps(HttpClient http, TimeProvider time) : IEveCynoCamps
 {
     private const string Endpoint = "https://data.eve-cyno.dev/v1/tool/get_gate_camps";
-    private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(1);
     private readonly SemaphoreSlim _refresh = new(1, 1);
     private readonly Dictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _watchedRegions = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _nextRequest;
 
-    private sealed record CacheEntry(DateTimeOffset Expires, CynoCamp[] Camps);
+    private sealed record CacheEntry(DateTimeOffset RefreshAfter, CynoCamp[] Camps);
 
     public IReadOnlyList<CynoCamp> Current
     {
@@ -37,33 +38,40 @@ internal sealed class EveCynoCamps(HttpClient http, TimeProvider time) : IEveCyn
         {
             var now = time.GetUtcNow();
             lock (_cache)
-                return _cache.Values.Where(entry => entry.Expires > now).SelectMany(entry => entry.Camps).ToArray();
+                // Watched regions can wait longer than the refresh interval for their turn.
+                return _cache.Where(pair => pair.Value.RefreshAfter > now || _watchedRegions.Contains(pair.Key))
+                    .SelectMany(pair => pair.Value.Camps).ToArray();
         }
     }
 
-    public async Task RefreshAsync(IReadOnlyCollection<string> systems, CancellationToken ct)
+    public async Task RefreshAsync(IReadOnlyCollection<string> regions, CancellationToken ct)
     {
         await _refresh.WaitAsync(ct);
         try
         {
             var now = time.GetUtcNow();
-            if (now < _nextRequest) return;
-            string[] missing;
+            string? region;
             lock (_cache)
             {
-                foreach (var pair in _cache.Where(pair => pair.Value.Expires <= now).ToArray())
+                _watchedRegions.Clear();
+                _watchedRegions.UnionWith(regions);
+                foreach (var pair in _cache.Where(pair => pair.Value.RefreshAfter <= now
+                    && !_watchedRegions.Contains(pair.Key)).ToArray())
                     _cache.Remove(pair.Key);
-                missing = systems.Distinct(StringComparer.OrdinalIgnoreCase).Where(system => !_cache.ContainsKey(system)).ToArray();
+                if (now < _nextRequest) return;
+                // The API takes one region per request. Give the least recently fetched region priority.
+                region = regions.OrderBy(name => _cache.GetValueOrDefault(name)?.RefreshAfter ?? DateTimeOffset.MinValue)
+                    .FirstOrDefault();
+                if (region is null || _cache.GetValueOrDefault(region)?.RefreshAfter > now) return;
             }
-            if (missing.Length == 0) return;
 
             _nextRequest = now.AddSeconds(1);
-            using var response = await http.PostAsJsonAsync(Endpoint, new { system_names = missing, states = new[] { "likely_camp", "gank" } }, ct);
+            using var response = await http.PostAsJsonAsync(Endpoint, new { region_name = region, states = new[] { "likely_camp", "gank" } }, ct);
             if (!response.IsSuccessStatusCode)
             {
                 now = time.GetUtcNow();
                 var retry = response.Headers.RetryAfter?.Delta ?? (response.Headers.RetryAfter?.Date is { } at ? at - now : null);
-                var delay = retry > TimeSpan.Zero ? retry.Value : Lifetime;
+                var delay = retry > TimeSpan.Zero ? retry.Value : RefreshInterval;
                 _nextRequest = now + (delay > TimeSpan.FromSeconds(1) ? delay : TimeSpan.FromSeconds(1));
                 throw new UpstreamUnavailableException("EVE-CYNO", $"Gate camps returned {(int)response.StatusCode}.",
                     (int)response.StatusCode, delay);
@@ -74,17 +82,15 @@ internal sealed class EveCynoCamps(HttpClient http, TimeProvider time) : IEveCyn
             var rows = envelope?.Result?.Data is { Freshness: "current" } data ? data.Rows ?? [] : [];
             var attribution = new CynoAttribution(envelope?.Attribution ?? []);
             lock (_cache)
-                foreach (var system in missing)
-                    _cache[system] = new(now + Lifetime, rows
-                        .Where(row => row is { System: > 0, Other: > 0, State: "likely_camp" or "gank" }
-                            && row.LastKill != default && row.LastKill <= now.UtcDateTime
-                            && attribution.Sources.Count > 0 && string.Equals(row.From, system, StringComparison.OrdinalIgnoreCase))
-                        .Select(row => new CynoCamp(row.System, row.Other, row.LastKill, now.UtcDateTime,
-                            row.Kills, row.Pods, attribution)).ToArray());
+                _cache[region] = new(now + RefreshInterval, rows
+                    .Where(row => row is { System: > 0, Other: > 0, State: "likely_camp" or "gank" }
+                        && row.LastKill != default && row.LastKill <= now.UtcDateTime && attribution.Sources.Count > 0)
+                    .Select(row => new CynoCamp(row.System, row.Other, row.LastKill, now.UtcDateTime,
+                        row.Kills, row.Pods, attribution)).ToArray());
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is not UpstreamUnavailableException)
         {
-            var retry = time.GetUtcNow() + Lifetime;
+            var retry = time.GetUtcNow() + RefreshInterval;
             if (_nextRequest < retry) _nextRequest = retry;
             throw;
         }
@@ -95,7 +101,7 @@ internal sealed class EveCynoCamps(HttpClient http, TimeProvider time) : IEveCyn
     private sealed record Result(Snapshot? Data);
     private sealed record Snapshot(string? Freshness, Row[]? Rows);
     private sealed record Row(
-        string From, string State,
+        string State,
         [property: JsonPropertyName("from_system_id")] long System,
         [property: JsonPropertyName("to_system_id")] long Other,
         [property: JsonPropertyName("last_kill")] DateTime LastKill,

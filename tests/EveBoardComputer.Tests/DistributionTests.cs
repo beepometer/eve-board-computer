@@ -59,6 +59,16 @@ public sealed class DistributionTests
         Assert.True(File.Exists(Path.Combine(root, "packaging", "COPYING")), "The release packages need the GPL text.");
     }
 
+    [Theory]
+    [InlineData("flight-assistant-design.md")]
+    [InlineData("strategist-prompt.md")]
+    public void TackleDocsDistinguishLoggedEffectsFromInferredAttempts(string name)
+    {
+        var doc = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", name));
+        Assert.Contains("A scram or point log line confirms that the effect landed.", doc);
+        Assert.Contains("An inferred attempt cannot confirm that tackle landed or remains active.", doc);
+    }
+
     private static string RepositoryRoot([CallerFilePath] string source = "")
         => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", ".."));
 

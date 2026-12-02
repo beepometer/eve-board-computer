@@ -21,9 +21,10 @@ public sealed partial class KillfeedFeature
         if (FeedsDown() || Threats.Camps(Now).Any(camp => camp.Probability >= 0.5
                 && legs[camp.SystemId].Any(leg => leg.Side(sde, camp.GateId) is not null)))
         {
-            var systems = legs.Select(group => sde.Systems.GetValueOrDefault(group.Key)?.Name).OfType<string>().ToArray();
-            if (systems.Length > 0)
-                try { await _eveCyno.RefreshAsync(systems, stop); }
+            var regions = legs.Select(group => sde.Systems.GetValueOrDefault(group.Key)?.RegionId ?? 0).Distinct()
+                .Select(id => sde.RegionNames.GetValueOrDefault(id)).OfType<string>().ToArray();
+            if (regions.Length > 0)
+                try { await _eveCyno.RefreshAsync(regions, stop); }
                 catch (Exception ex) when (!stop.IsCancellationRequested && IsUpstreamFailure(ex))
                 { _logger.LogWarning("Killfeed: EVE-CYNO: {Error}", ex.Message); }
         }
