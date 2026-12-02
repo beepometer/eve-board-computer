@@ -294,8 +294,8 @@ public sealed class PositionFeature : IBoardFeature
         }
         var sec = Galaxy.DisplaySecurity(sys.Security);
         var band = sys.Security >= 0.45 ? "high-sec" : sys.Security > 0 ? "low-sec" : "null-sec";
-        var esi = (await CharacterDataService.TryReadAsync(() => _universe.GetSystemKillsAsync(stop), stop))
-            ?.FirstOrDefault(k => k.SystemId == systemId);
+        var hourly = await CharacterDataService.TryReadAsync(() => _universe.GetSystemKillsAsync(stop), stop);
+        var esi = hourly is null ? null : hourly.FirstOrDefault(k => k.SystemId == systemId) ?? new SystemKills { SystemId = systemId };
 
         // Real player-vs-player kills from zKillboard; ESI's hourly count includes gankers killed by CONCORD
         int? pvp = null, gateKills = null;

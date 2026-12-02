@@ -153,14 +153,18 @@ public sealed class PositionFeatureTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public async Task SystemReportOmitsUnavailableEsiTotals(bool outage, bool zkillAvailable)
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    [InlineData(HttpStatusCode.OK, true)]
+    [InlineData(HttpStatusCode.OK, false)]
+    public async Task SystemReportDistinguishesZeroEsiTotalsFromUnavailableTotals(HttpStatusCode? esiStatus, bool zkillAvailable)
     {
         var (esi, esiHandler) = TestEsiClientFactory.Create();
         using var client = esi;
-        if (outage) esiHandler.QueueResponse(System.Net.HttpStatusCode.ServiceUnavailable);
+        var hasTotals = esiStatus == HttpStatusCode.OK;
+        if (hasTotals) esiHandler.QueueJsonResponse(new[] { new SystemKills { SystemId = ReplayEngine.Jita, ShipKills = 2, PodKills = 1 } });
+        else if (esiStatus is { } failure) esiHandler.QueueResponse(failure);
         else esiHandler.QueueJsonResponse(JsonSerializer.SerializeToElement<object?>(null));
         var handler = new MockHttpMessageHandler();
         if (zkillAvailable) handler.QueueJsonResponse(Array.Empty<object>());
@@ -173,10 +177,21 @@ public sealed class PositionFeatureTests
         await replay.Get<PositionFeature>().ReportSystem(default);
 
         var alert = Assert.Single(replay.Alerts.All);
-        Assert.Equal(zkillAvailable ? "Entered Tama (low-sec 0.3). 0 player kills in the hour ending at 11:55 UTC (zKillboard)."
-            : "Entered Tama (low-sec 0.3).", alert.Text);
-        Assert.False(alert.Payload!.Value.TryGetProperty("esi_ship_kills", out _));
-        Assert.False(alert.Payload.Value.TryGetProperty("esi_pod_kills", out _));
+        var expected = "Entered Tama (low-sec 0.3).";
+        if (zkillAvailable)
+        {
+            expected += " 0 player kills in the hour ending at 11:55 UTC (zKillboard)";
+            if (hasTotals) expected += "; ESI hourly: 0 ship / 0 pod kills";
+            expected += ".";
+        }
+        else if (hasTotals) expected += " 0 ship kills and 0 pod kills in the last hour (ESI; includes CONCORD kills).";
+        Assert.Equal(expected, alert.Text);
+        var payload = alert.Payload!.Value;
+        foreach (var key in new[] { "esi_ship_kills", "esi_pod_kills" })
+        {
+            Assert.Equal(hasTotals, payload.TryGetProperty(key, out var total));
+            if (hasTotals) Assert.Equal(0, total.GetInt64());
+        }
         Assert.Single(handler.Requests);
     }
 

@@ -213,7 +213,7 @@ public sealed partial class RouteFeature
 
         private bool HasBrakeCoverage(CampBrakeWrite brake, DateTime now)
             => !_owner._killfeed.FeedsDown()
-                && _owner._killfeed.Covers([brake.Position.SystemId, brake.Next], brake.StartedAt, now, requireLiveSource: false);
+                && _owner._killfeed.CoversRoute([brake.Position.SystemId, brake.Next], brake.StartedAt, now - KillfeedFeature.Freshness);
 
         private Action PrepareCampBrake(CampBrakeWrite brake, bool cleared, DateTime expires)
         {
