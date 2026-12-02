@@ -34,8 +34,11 @@ public sealed class StartupDataTests : IDisposable
         File.Delete(zipPath);
         using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
         {
-            using var w = new StreamWriter(zip.CreateEntry("mapRegions.jsonl").Open());
-            w.WriteLine("{\"_key\":10000002,\"name\":{\"en\":\"" + regionName + "\"}}");
+            using (var w = new StreamWriter(zip.CreateEntry("mapRegions.jsonl").Open()))
+                w.WriteLine("{\"_key\":10000002,\"name\":{\"en\":\"" + regionName + "\"}}");
+            using var types = new StreamWriter(zip.CreateEntry("types.jsonl").Open());
+            types.WriteLine("""{"_key":587,"name":{"en":"Updated Rifter"}}""");
+            types.WriteLine("""{"_key":123,"name":{"en":"New type"}}""");
         }
         File.SetLastWriteTimeUtc(zipPath, DateTime.UtcNow.AddMinutes(5));
     }
@@ -54,6 +57,29 @@ public sealed class StartupDataTests : IDisposable
 
         now += SdeTables.StampCheckInterval; // past it: the new stamp drops the caches
         Assert.Equal("Updated Forge", SdeTables.Text(tables.Find("mapRegions", 10000002)!.Value, "name"));
+    }
+
+    [Fact]
+    public void ZipSizeChangeInvalidatesIndexedRowsAndStreamedHitsAndMisses()
+    {
+        var now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        var zip = _fake.Service.ZipPath;
+        var mtime = File.GetLastWriteTimeUtc(zip);
+        var length = new FileInfo(zip).Length;
+        var tables = new SdeTables(_fake.Service, () => now);
+        Assert.Equal("The Forge", SdeTables.Text(tables.Find("mapRegions", 10000002)!.Value, "name"));
+        Assert.Equal("Rifter", SdeTables.Text(tables.Find("types", 587)!.Value, "name"));
+        Assert.Null(tables.Find("types", 123));
+
+        ReplaceZip("Updated Forge");
+        File.SetLastWriteTimeUtc(zip, mtime);
+        Assert.Equal(mtime, File.GetLastWriteTimeUtc(zip));
+        Assert.NotEqual(length, new FileInfo(zip).Length);
+        now += SdeTables.StampCheckInterval;
+
+        Assert.Equal("Updated Forge", SdeTables.Text(tables.Find("mapRegions", 10000002)!.Value, "name"));
+        Assert.Equal("Updated Rifter", SdeTables.Text(tables.Find("types", 587)!.Value, "name"));
+        Assert.Equal("New type", SdeTables.Text(tables.Find("types", 123)!.Value, "name"));
     }
 
     [Fact]

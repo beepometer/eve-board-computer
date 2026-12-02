@@ -300,6 +300,7 @@ public sealed partial class EsiClient : IDisposable
             await SetJsonContentAsync(request, content, ct);
             beforeSend?.Invoke();
             ct.ThrowIfCancellationRequested();
+            auth.CheckGrant();
 
             using var response = await SendAsync(request, route.Template, ct);
             TrackErrorLimits(response);

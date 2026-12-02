@@ -140,7 +140,10 @@ public sealed class EveSsoService
     public sealed record LoginResult(bool Success, string Message, StoredCharacter? Character);
 
     private sealed record PendingLogin(string Url, long? CharacterId, Guid? GrantId, string[] Scopes,
-        HttpListener Listener, Task<LoginResult> Completion);
+        HttpListener Listener, Task<LoginResult> Completion)
+    {
+        public bool Exchanging { get; set; }
+    }
 
     /// <summary>
     /// Start (or rejoin) a login: listens on the callback port, opens the
@@ -150,23 +153,27 @@ public sealed class EveSsoService
     public (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin()
         => BeginLogin(null, _options.RequestedScopes);
 
-    internal (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin(long? characterId, IEnumerable<string> scopes)
+    internal (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin(long? characterId, IEnumerable<string> scopes,
+        bool openBrowser = true)
     {
         if (!Configured)
             throw new InvalidOperationException("Set EveSso__ClientId, then sign in again.");
 
         var requested = SsoOptions.WithScopeDependencies(scopes);
-        Guid? grant = characterId is { } id
-            ? Characters.FirstOrDefault(c => c.CharacterId == id)?.GrantId ?? throw new InvalidOperationException("Pilot signed out.")
-            : null;
         lock (_loginLock)
         {
-            if (_pending is { } p && !p.Completion.IsCompleted)
+            var pending = _pending is { Completion.IsCompleted: false } ? _pending : null;
+            Guid? grant = characterId is { } id
+                ? Characters.FirstOrDefault(c => c.CharacterId == id)?.GrantId ?? throw new InvalidOperationException("Pilot signed out.")
+                : null;
+            if (pending is { } p)
             {
                 if (p.CharacterId != characterId || p.GrantId != grant)
                     throw new InvalidOperationException("EVE sign-in pending.");
                 if (p.Scopes.SequenceEqual(requested)) return (p.Url, p.Completion, false);
+                if (p.Exchanging) throw new InvalidOperationException("EVE sign-in pending.");
                 p.Listener.Close();
+                _pending = null;
             }
 
             var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
@@ -196,7 +203,7 @@ public sealed class EveSsoService
             var completion = RunCallbackAsync(listener, state, verifier, characterId, requested, grant);
             _pending = new PendingLogin(url, characterId, grant, requested, listener, completion);
 
-            var opened = TryOpenBrowser(url);
+            var opened = openBrowser && TryOpenBrowser(url);
             return (url, completion, opened);
         }
     }
@@ -249,6 +256,13 @@ public sealed class EveSsoService
                 {
                     await Respond(ctx, 400, "No sign-in code. Start again.");
                     continue;
+                }
+
+                lock (_loginLock)
+                {
+                    if (_pending is not { } pending || pending.Listener != listener)
+                        return new LoginResult(false, "Sign-in replaced. Use the latest link.", null);
+                    pending.Exchanging = true;
                 }
 
                 StoredCharacter character;

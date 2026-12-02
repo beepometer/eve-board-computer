@@ -150,6 +150,20 @@ public sealed class WebUiAccessTests : IDisposable
     }
 
     [Fact]
+    public void ManualPairingLocksAcrossPeersWithoutDisablingQr()
+    {
+        var pin = WebUiAccess.NewPin();
+        var qr = WebUiAccess.QrSecret(pin)!;
+        var wrong = pin == "0000" ? "0001" : "0000";
+        for (var i = 1; i <= 15; i++)
+            Assert.Null(WebUiAccess.Pair(wrong, "Phone", System.Net.IPAddress.Parse($"192.0.2.{i}")));
+
+        Assert.Null(WebUiAccess.Pair(pin, "Phone", System.Net.IPAddress.Parse("192.0.2.16")));
+        Assert.NotNull(WebUiAccess.Pair(qr, "Phone"));
+        Assert.NotNull(WebUiAccess.Pair(WebUiAccess.NewPin(), "Another phone"));
+    }
+
+    [Fact]
     public void SessionExpiresWhenIdleAndPrunesItsStoredHash()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);

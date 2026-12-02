@@ -35,7 +35,8 @@ public sealed class EpicArcStore : IStaticDataCache
 
     internal static List<EpicArc> Read(string zipPath)
     {
-        using var zip = ZipFile.OpenRead(zipPath);
+        using var archive = SdeService.OpenArchive(zipPath);
+        using var zip = new ZipArchive(archive);
         var entry = zip.GetEntry("epicArcs.jsonl") ?? throw new ArgumentException("epicArcs.jsonl missing from the SDE.");
         using var reader = new StreamReader(entry.Open());
         var list = new List<EpicArc>();

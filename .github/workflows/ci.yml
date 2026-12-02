@@ -29,6 +29,9 @@ jobs:
             node --check "$f"
           done
 
+      - name: Run phone JavaScript tests
+        run: node --test tests/WebUi/app.test.cjs
+
       - name: Run the phone page in Chromium
         run: |
           npm install --prefix "$RUNNER_TEMP/web-ui" --no-package-lock --no-save playwright@1.65.1
@@ -94,6 +97,24 @@ jobs:
           path: TestResults/**/coverage.cobertura.xml
           retention-days: 14
 
+  macos-tests:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build
+        run: dotnet build EveBoardComputer.sln --configuration Release
+
+      - name: Test with pinned fixtures
+        run: bash .github/scripts/Get-TestData.sh dotnet test EveBoardComputer.sln --no-build --configuration Release --filter 'Platform!=Windows'
+
   fitting-reference:
     runs-on: windows-latest
 
@@ -128,10 +149,10 @@ jobs:
   # Keep the existing build-and-test check as the gate for all validation jobs.
   build-and-test:
     runs-on: ubuntu-latest
-    needs: [windows-tests, fitting-reference, web-ui-script]
+    needs: [windows-tests, macos-tests, fitting-reference, web-ui-script]
     if: ${{ always() }}
     steps:
       - name: Require all test jobs
         env:
-          TEST_RESULTS: ${{ needs.windows-tests.result }} ${{ needs.fitting-reference.result }} ${{ needs.web-ui-script.result }}
-        run: test "$TEST_RESULTS" = 'success success success'
+          TEST_RESULTS: ${{ needs.windows-tests.result }} ${{ needs.macos-tests.result }} ${{ needs.fitting-reference.result }} ${{ needs.web-ui-script.result }}
+        run: test "$TEST_RESULTS" = 'success success success success'

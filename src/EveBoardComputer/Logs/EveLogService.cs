@@ -88,7 +88,18 @@ public sealed partial class EveLogService
 
     /// <summary>Log files of the given kinds, newest first.</summary>
     public List<LogFileInfo> ListFiles(IEnumerable<LogKind> kinds, int limit = 50)
-        => FindFiles(kinds).Take(limit).Select(Describe).ToList();
+        => DescribeFiles(FindFiles(kinds).Take(limit)).Select(f => f.Info).ToList();
+
+    private IEnumerable<(FileInfo Source, LogFileInfo Info)> DescribeFiles(IEnumerable<FileInfo> files)
+    {
+        foreach (var file in files)
+        {
+            LogFileInfo info;
+            try { info = Describe(file); }
+            catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { continue; }
+            yield return (file, info);
+        }
+    }
 
     internal FileInfo[] FindFiles(IEnumerable<LogKind> kinds)
     {
@@ -161,15 +172,19 @@ public sealed partial class EveLogService
         }
 
         var idMatch = CharacterIdSuffix().Match(file.Name);
-        long? charId = idMatch.Success ? long.Parse(idMatch.Groups[1].Value, CultureInfo.InvariantCulture) : null;
+        long? charId = idMatch.Success && long.TryParse(idMatch.Groups[1].Value, NumberStyles.None,
+            CultureInfo.InvariantCulture, out var id) ? id : null;
         return new LogFileInfo(file.Name, kind, listener, channel, started, file.LastWriteTimeUtc, file.Length, charId);
     }
 
     /// <summary>Timestamped lines of a game or chat log, tags stripped.</summary>
     public IEnumerable<LogLine> ReadEntries(FileInfo file, LogKind kind)
+        => ReadEntries(file, kind, skipMissing: false);
+
+    private static IEnumerable<LogLine> ReadEntries(FileInfo file, LogKind kind, bool skipMissing)
     {
         LogLine? current = null;
-        foreach (var raw in ReadLines(file))
+        foreach (var raw in ReadLines(file, skipMissing))
         {
             var m = EntryLine().Match(raw);
             if (!m.Success)
@@ -243,15 +258,19 @@ public sealed partial class EveLogService
 
     // ---- low-level helpers ----
 
-    private static IEnumerable<string> ReadLines(FileInfo file)
+    private static IEnumerable<string> ReadLines(FileInfo file, bool skipMissing = false)
     {
         // The client keeps logs open while it runs: share everything, never lock
-        using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete);
+        FileStream stream;
+        try { stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+        catch (IOException ex) when (skipMissing && ex is FileNotFoundException or DirectoryNotFoundException) { yield break; }
         // Chat logs are UTF-16 LE with BOM; game logs are BOM-less UTF-8/ASCII
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        while (reader.ReadLine() is { } line)
-            yield return line.Replace("\uFEFF", "");
+        using (stream)
+        using (var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+        {
+            while (reader.ReadLine() is { } line)
+                yield return line.Replace("\uFEFF", "");
+        }
     }
 
     internal static string StripTags(string text)
@@ -288,7 +307,7 @@ public sealed partial class EveLogService
     [GeneratedRegex(@"<[^>]*>")]
     private static partial Regex Tag();
 
-    [GeneratedRegex(@"_(\d{6,})\.txt$")]
+    [GeneratedRegex(@"(?:^|_)\d{8}_\d{6}_(\d{6,})\.txt$")]
     private static partial Regex CharacterIdSuffix();
 
     [GeneratedRegex(@"^(.+?)-(.+)-(\d{4}\.\d\d\.\d\d \d{6})\.txt$")]
@@ -300,26 +319,30 @@ public sealed partial class EveLogService
 
     internal IEnumerable<SourcedLine> GameLines(string? file, double hours, string? character)
     {
-        IEnumerable<LogFileInfo> files;
+        IEnumerable<(FileInfo Source, LogFileInfo Info)> files;
         DateTime? cutoff = null;
         if (!string.IsNullOrWhiteSpace(file))
-            files = [Describe(Resolve(LogKind.Game, file), LogKind.Game)];
+        {
+            var source = Resolve(LogKind.Game, file);
+            files = [(source, Describe(source, LogKind.Game))];
+        }
         else
         {
             if (hours <= 0)
                 throw new ArgumentException("hours must be positive.", nameof(hours));
             cutoff = DateTime.UtcNow.AddHours(-Math.Min(hours, 24 * 90));
-            files = ListFiles([LogKind.Game], GameFileScanLimit).Where(f => f.LastWriteUtc >= cutoff);
+            files = DescribeFiles(FindFiles([LogKind.Game]).Where(f => f.LastWriteTimeUtc >= cutoff).Take(GameFileScanLimit));
         }
 
         if (!string.IsNullOrWhiteSpace(character))
-            files = files.Where(f => string.Equals(f.Listener, character.Trim(), StringComparison.OrdinalIgnoreCase));
+            files = files.Where(f => string.Equals(f.Info.Listener, character.Trim(), StringComparison.OrdinalIgnoreCase));
 
         // Keep file order deterministic when event times tie
-        foreach (var f in files.OrderBy(f => f.SessionStarted ?? f.LastWriteUtc).ThenBy(f => f.File, StringComparer.Ordinal))
-            foreach (var line in ReadEntries(Resolve(LogKind.Game, f.File), LogKind.Game))
+        foreach (var (source, info) in files.OrderBy(f => f.Info.SessionStarted ?? f.Info.LastWriteUtc)
+                     .ThenBy(f => f.Info.File, StringComparer.Ordinal))
+            foreach (var line in ReadEntries(source, LogKind.Game, skipMissing: cutoff is not null))
                 if (cutoff is null || line.Time >= cutoff)
-                    yield return new SourcedLine(line, f.File, f.Listener);
+                    yield return new SourcedLine(line, info.File, info.Listener);
     }
 }
 

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -96,6 +97,51 @@ public sealed class AuthTests : IDisposable
 
         Assert.True(store.Remove(2));
         Assert.Single(store.Load());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PendingCodeExchangeCannotBeSuperseded(bool rejoin)
+    {
+        using var available = new TcpListener(IPAddress.Loopback, 0);
+        available.Start();
+        var port = ((IPEndPoint)available.LocalEndpoint).Port;
+        available.Stop();
+        var options = new SsoOptions
+        {
+            ClientId = "client-123", CallbackPort = port, TokenFile = Path.Combine(_dir, "tokens.bin")
+        };
+        var store = new TokenStore(options);
+        var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(original);
+        var exchanging = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var ssoHttp = new HttpClient(new TokenHandler((_, ct) =>
+        {
+            exchanging.SetResult();
+            return response.Task.WaitAsync(ct);
+        }));
+        using var callbackHttp = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var sso = new EveSsoService(options, store, ssoHttp, NullLogger<EveSsoService>.Instance);
+        var first = sso.BeginLogin(1, ["publicData"], openBrowser: false);
+        var state = System.Web.HttpUtility.ParseQueryString(new Uri(first.Url).Query)["state"];
+        var callback = callbackHttp.GetAsync($"{options.CallbackUrl}?code=code&state={state}");
+        try
+        {
+            await exchanging.Task.WaitAsync(TestTimeout);
+            if (rejoin)
+                Assert.Same(first.Completion, sso.BeginLogin(1, ["publicData"], openBrowser: false).Completion);
+            else
+                Assert.Equal("EVE sign-in pending.", Assert.Throws<InvalidOperationException>(
+                    () => sso.BeginLogin(1, ["esi-ui.write_waypoint.v1"], openBrowser: false)).Message);
+        }
+        finally { response.SetResult(TokenResponse("fresh")); }
+
+        using var received = await callback.WaitAsync(TestTimeout);
+        Assert.Equal(HttpStatusCode.OK, received.StatusCode);
+        Assert.True((await first.Completion.WaitAsync(TestTimeout)).Success);
+        Assert.Equal("fresh", Assert.Single(store.Load()).RefreshToken);
     }
 
     [Theory]

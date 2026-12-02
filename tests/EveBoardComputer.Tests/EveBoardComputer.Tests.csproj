@@ -36,6 +36,8 @@
     <!-- Recorded zKillboard answers (hazard prior) -->
     <None Update="Services\Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\.github\workflows\ci.yml" Link="fixtures\ci.yml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\packaging\mcpb\manifest.json" Link="fixtures\mcpb-manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
