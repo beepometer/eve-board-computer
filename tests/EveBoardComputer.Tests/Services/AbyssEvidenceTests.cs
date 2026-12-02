@@ -132,6 +132,23 @@ public sealed class AbyssEvidenceTests : IDisposable
     }
 
     [Fact]
+    public void LateEntryRecordsHitsBeforeInferredStartInSameBatch()
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        history.TrackPosition(Pilot, map, Abyss, Start.AddSeconds(4));
+
+        history.Observe(Pilot, "a", [Log(0, "You entered Abyssal Deadspace"),
+            Log(2, "10 from Ephialtes Lancer - Hits", "combat")], map, Abyss, Start.AddSeconds(5));
+
+        var run = Assert.Single(history.Runs(Pilot));
+        var room = Assert.Single(run.Rooms);
+        Assert.Equal((1, Start, 10L), (room.Index, room.Start, room.DamageTaken));
+        Assert.Equal(1, room.MinimumCounts["Ephialtes Lancer"]);
+        Assert.Equal(Start.AddSeconds(2), Assert.Single(run.ReportEvents!).At);
+    }
+
+    [Fact]
     public void PocketKillmailResolvesEntryWithoutAPocketPositionFix()
     {
         var history = new AbyssHistory(Options);

@@ -260,6 +260,8 @@ public sealed partial class AbyssHistory(ComputerOptions options)
                     run = inferred with
                     {
                         Start = line.Time, EntryMarked = true, SystemId = to ?? inferred.SystemId, Rooms = rooms,
+                        LastEvidence = inferred.LastEvidence == inferred.Start && inferred.ReportEvents is not { Count: > 0 }
+                            ? line.Time : inferred.LastEvidence,
                         InferredStart = inferred.RecordingKey,
                         Resumption = resumed is null ? null : resumed with
                         {
