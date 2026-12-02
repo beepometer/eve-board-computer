@@ -13,6 +13,26 @@ public sealed class PositionFeatureTests
 {
     private static readonly DateTime Now = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
 
+    [Fact]
+    public async Task PositionPollingFallsBackWhenConfiguredPilotHasLoggedOut()
+    {
+        var remaining = new StoredCharacter(1, "Remaining Pilot", "refresh", [], Now);
+        var removed = new StoredCharacter(2, "Removed Pilot", "refresh", [], Now);
+        using var replay = new ReplayEngine(Now, new ComputerConfig { Character = removed.Name, Enabled = false });
+        var tokens = replay.Get<TokenStore>();
+        tokens.Upsert(remaining);
+        tokens.Upsert(removed);
+        var position = replay.Get<PositionFeature>();
+        Assert.Equal(removed.CharacterId, position.PickCharacter()?.CharacterId);
+        Assert.True(replay.Get<EveSsoService>().Logout(removed.CharacterId));
+        Assert.Equal(removed.Name, replay.Get<SettingsStore>().Current.Character);
+
+        await position.PollPositionsAsync(client: false, appeared: false, stop: default);
+
+        Assert.Equal(remaining.CharacterId, position.PickCharacter()?.CharacterId);
+        Assert.Equal(remaining.CharacterId, replay.Pilot.Now.Who?.CharacterId);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

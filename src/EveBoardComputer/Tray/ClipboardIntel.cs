@@ -197,7 +197,8 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                 var flagged = assessment.Ranked.Where(p => p.Dangerous || p.RedListed).Take(2)
                     .Select(p => $"{p.Name} · {(p.RedListed ? "Red list" : p.Threat)}{(p.RecentShips?.FirstOrDefault() is { } ship ? $" · {ship}" : "")}").ToList();
                 var findings = flagged.Concat(result.Findings).ToList();
-                if (assessment.Pilots < arrivals.Count || assessment.ZkillChecked < assessment.Ranked.Count(p => !p.Friendly && p.Standing <= 0))
+                if (assessment.Pilots < arrivals.Count || assessment.Ranked.Any(p => p.Standing is null)
+                    || assessment.ZkillChecked < assessment.Ranked.Count(p => !p.Friendly && p.Standing is null or <= 0))
                     findings.Add("Partial intel");
                 result = result with { Warning = flagged.Count > 0, Findings = findings };
             }

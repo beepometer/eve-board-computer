@@ -1,7 +1,11 @@
 using System.Net;
+using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tests.Computer.Replay;
+using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Services;
@@ -48,6 +52,64 @@ public sealed class PilotIntelServiceTests
         Assert.Contains("capital pilot", result.Ranked.Single(r => r.Id == 3).Behaviour);
         Assert.Equal(0, result.Ranked.Single(r => r.Id == 1).CorpsTotal);
         Assert.Contains(handler.Requests, r => r.RequestUri!.AbsolutePath.Contains("/99/contacts"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("contacts")]
+    [InlineData("target affiliations")]
+    [InlineData("own affiliation")]
+    public async Task PilotIntelDistinguishesUnavailableStandingsFromNeutral(string? failedRead)
+    {
+        using var data = new FakeSde();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        using var client = esi;
+        using var replay = new ReplayEngine(DateTime.UtcNow, new ComputerConfig());
+        handler.QueueJsonResponse(new { characters = new[] { new { id = 1, name = "Hostile" }, new { id = 2, name = "Neutral" } } });
+        if (failedRead == "target affiliations")
+            handler.QueueResponse(HttpStatusCode.ServiceUnavailable);
+        else
+            handler.QueueJsonResponse(new[] { new { character_id = 1, corporation_id = 10 }, new { character_id = 2, corporation_id = 10 } })
+                .QueueJsonResponse(new[] { new { id = 10, name = "Other Corp", category = "corporation" } });
+        if (failedRead == "contacts")
+            handler.QueueResponse(HttpStatusCode.ServiceUnavailable);
+        else
+            handler.QueueJsonResponse(new[] { new { contact_id = 1, standing = -5 } });
+        if (failedRead == "own affiliation")
+            handler.QueueResponse(HttpStatusCode.ServiceUnavailable);
+        else
+            handler.QueueJsonResponse(new[] { new { character_id = 99, corporation_id = 20 } });
+        QueuePublicData(handler, 2);
+
+        var stats = new MockHttpMessageHandler().QueueJsonResponse(new { }).QueueJsonResponse(new { });
+        using var zkill = new HttpClient(stats);
+        var intel = new MockHttpMessageHandler().QueueJsonResponse(new { }).QueueJsonResponse(new { });
+        using var authHttp = new HttpClient();
+        var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
+        var tokens = new TokenStore(options);
+        tokens.Upsert(new(99, "My Pilot", "refresh", [.. SsoOptions.DefaultScopes, "esi-characters.read_contacts.v1"], DateTimeOffset.UtcNow));
+        var sso = new EveSsoService(options, tokens, authHttp, NullLogger<EveSsoService>.Instance);
+        sso.SeedAccessToken(99, "test", TimeSpan.FromMinutes(20));
+        var search = new SearchService(esi);
+        var me = new CharacterDataService(esi, sso, new UniverseService(esi), search, new MarketService(esi));
+
+        var response = await IntelTools.Pilots(search, new CharacterService(esi), me, new ZkillClient(zkill), data.Service,
+            esi, replay.Get<IBoardComputerView>(), new Factory(intel), "Hostile, Neutral", detail: "pilots");
+
+        using var json = JsonDocument.Parse(response);
+        var summary = json.RootElement.GetProperty("summary");
+        Assert.Equal(2, summary.GetProperty("zkill_checked").GetInt32());
+        Assert.Equal(failedRead is null ? 1 : 0, summary.GetProperty("hostile_by_standing").GetInt32());
+        var rows = json.RootElement.GetProperty("data").EnumerateArray();
+        if (failedRead is null)
+            Assert.Equal(new[] { -5d, 0d }, rows.Select(r => r.GetProperty("your_standing").GetDouble()));
+        else
+            Assert.All(rows, row =>
+            {
+                Assert.Equal(JsonValueKind.Null, row.GetProperty("your_standing").ValueKind);
+                Assert.Contains("standings_unavailable", row.GetProperty("flags").EnumerateArray().Select(f => f.GetString()));
+            });
+        Assert.Equal(failedRead is null ? 0 : 2, summary.GetProperty("standings_unavailable").GetInt32());
     }
 
     [Fact]

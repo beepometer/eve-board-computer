@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Services;
@@ -37,20 +38,24 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
         if (ids.Count == 0)
             throw new ArgumentException("None of those are character names.");
         var aff = await CharacterDataService.TryReadAsync(
-            () => chars.GetAffiliationsAsync(ids.Select(i => i.Id).ToList(), ct), ct) ?? [];
-        var groupNames = await search.TryGetNamesAsync(aff.SelectMany(a => new long?[] { a.CorporationId, a.AllianceId }).OfType<long>(), ct);
+            () => chars.GetAffiliationsAsync(ids.Select(i => i.Id).ToList(), ct), ct);
+        var groupNames = await search.TryGetNamesAsync((aff ?? []).SelectMany(a => new long?[] { a.CorporationId, a.AllianceId }).OfType<long>(), ct);
 
         // Your contacts and corp/alliance (blue/red), if logged in
-        var standings = new Dictionary<long, double>();
-        long myCorp = 0, myAlliance = 0;
+        Dictionary<long, double>? standings = null;
+        CharacterAffiliation? mine = null;
         try
         {
             var who = me.ResolveCharacter(character);
-            foreach (var c in await CharacterDataService.TryReadAsync(() => me.GetAsync<List<ContactRow>>(who, "contacts", ct), ct) ?? [])
-                standings[c.ContactId] = c.Standing;
-            var mine = (await CharacterDataService.TryReadAsync(() => chars.GetAffiliationsAsync([who.CharacterId], ct), ct))?.FirstOrDefault();
-            myCorp = mine?.CorporationId ?? 0;
-            myAlliance = mine?.AllianceId ?? 0;
+            var contacts = await CharacterDataService.TryReadAsync(() => me.GetAsync<List<ContactRow>>(who, "contacts", ct), ct);
+            if (contacts is not null)
+            {
+                standings = new();
+                foreach (var c in contacts)
+                    standings[c.ContactId] = c.Standing;
+            }
+            mine = (await CharacterDataService.TryReadAsync(() => chars.GetAffiliationsAsync([who.CharacterId], ct), ct))
+                ?.FirstOrDefault(a => a.CharacterId == who.CharacterId);
         }
         catch (NotLoggedInException) { /* not logged in */ }
 
@@ -58,10 +63,13 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
         var rows = new List<PilotIntel>();
         foreach (var p in ids.Take(500))
         {
-            var a = aff.FirstOrDefault(x => x.CharacterId == p.Id);
-            var standing = new long?[] { p.Id, a?.CorporationId, a?.AllianceId }.OfType<long>()
-                .Select(id => standings.TryGetValue(id, out var s) ? s : (double?)null).OfType<double>().DefaultIfEmpty(0).MinBy(Math.Abs);
-            var friendly = a is not null && (a.CorporationId == myCorp || (myAlliance != 0 && a.AllianceId == myAlliance));
+            var a = aff?.FirstOrDefault(x => x.CharacterId == p.Id);
+            double? standing = a is not null && mine is not null && standings is not null
+                ? new long?[] { p.Id, a.CorporationId, a.AllianceId }.OfType<long>()
+                    .Select(id => standings.TryGetValue(id, out var s) ? s : (double?)null).OfType<double>().DefaultIfEmpty(0).MinBy(Math.Abs)
+                : null;
+            var friendly = a is not null && mine is not null &&
+                (a.CorporationId == mine.CorporationId || (mine.AllianceId is > 0 && a.AllianceId == mine.AllianceId));
             var row = new PilotIntel(p.Id, p.Name, a?.CorporationId, a?.AllianceId, standing, friendly)
             {
                 Corporation = a?.CorporationId is { } c ? groupNames.GetValueOrDefault(c) : null,
@@ -81,7 +89,7 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
         // zKillboard detail for the pilots that are not friendly, most suspicious first
         var detailed = 0;
         var eveKillRemaining = 15;
-        foreach (var r in rows.Where(r => !r.Friendly && r.Standing <= 0).Take(40))
+        foreach (var r in rows.Where(r => !r.Friendly && r.Standing is null or <= 0).Take(40))
         {
             ct.ThrowIfCancellationRequested();
             try
@@ -168,7 +176,7 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
 }
 
 /// <summary>One pilot: affiliation, standing, zKillboard and EVE-KILL findings, and the threat they add up to.</summary>
-public sealed class PilotIntel(long id, string name, long? corp, long? alliance, double standing, bool friendly)
+public sealed class PilotIntel(long id, string name, long? corp, long? alliance, double? standing, bool friendly)
 {
     public long Id { get; } = id;
     public string Name { get; } = name;
@@ -176,7 +184,7 @@ public sealed class PilotIntel(long id, string name, long? corp, long? alliance,
     public long? AllianceId { get; } = alliance;
     public string? Corporation { get; init; }
     public string? Alliance { get; init; }
-    public double Standing { get; } = standing;
+    public double? Standing { get; } = standing;
     public bool Friendly { get; } = friendly;
     public int? Kills7d { get; private set; }
     public int? Danger { get; private set; }
@@ -204,6 +212,7 @@ public sealed class PilotIntel(long id, string name, long? corp, long? alliance,
         {
             var f = new List<string>();
             if (RedListed) f.Add("RED LIST");
+            if (Standing is null) f.Add("standings_unavailable");
             if (Standing < 0) f.Add($"negative standing {Standing:0.#}");
             if (SecStatus <= -5) f.Add("flashy (sec ≤ -5)");
             if (AgeDays < 30) f.Add($"new character ({AgeDays} d): possible cyno/scout alt");
@@ -245,7 +254,7 @@ public sealed class PilotIntel(long id, string name, long? corp, long? alliance,
         >= 8 => "very dangerous",
         >= 6 => "dangerous",
         >= 4 => "active",
-        _ => Kills7d is null && !RedListed && Standing == 0 ? "unknown" : "quiet"
+        _ => Kills7d is null && !RedListed && Standing is null or 0 ? "unknown" : "quiet"
     };
 
     /// <summary>Rated "dangerous" or "very dangerous".</summary>

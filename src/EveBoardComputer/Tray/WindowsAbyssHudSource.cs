@@ -8,8 +8,10 @@ using Microsoft.Extensions.Logging;
 namespace EveBoardComputer.Tray;
 
 /// <summary>Copies only visible physical client pixels. All window operations are queries.</summary>
-internal sealed class WindowsAbyssHudSource(TimeProvider time, ILogger<WindowsAbyssHudSource> log) : IAbyssHudSource
+internal sealed class WindowsAbyssHudSource(TimeProvider time, ILogger<WindowsAbyssHudSource> log,
+    Func<nint, nint>? windowAbove = null) : IAbyssHudSource
 {
+    private readonly Func<nint, nint> _windowAbove = windowAbove ?? (window => GetWindow(window, 3)); // GW_HWNDPREV
     private nint _window;
     private uint _processId;
     private string? _title;
@@ -161,7 +163,7 @@ internal sealed class WindowsAbyssHudSource(TimeProvider time, ILogger<WindowsAb
     internal bool Covered(nint window, Rect screen)
     {
         int visited = 0;
-        for (var above = GetWindow(window, 3); above != 0; above = GetWindow(above, 3)) // GW_HWNDPREV
+        for (var above = _windowAbove(window); above != 0; above = _windowAbove(above))
         {
             if (++visited > 1024) return ReportOcclusion(above, "window scan limit");
             if (!IsWindowVisible(above) || IsIconic(above) || IsCloaked(above)) continue;

@@ -163,6 +163,39 @@ public sealed class DataSetupTests : IDisposable
         Assert.Empty(Directory.GetDirectories(_paths.Root, "wormholes-*"));
     }
 
+    [Fact]
+    public void StaticsReadinessReusesValidationUntilFileSizeOrWriteTimeChanges()
+    {
+        Directory.CreateDirectory(_paths.Wormholes);
+        var tables = WormholeTables();
+        foreach (var (file, body) in tables)
+            File.WriteAllText(Path.Combine(_paths.Wormholes, file), body);
+        var setup = NewSetup(NewSde(), (_, _) => throw new InvalidOperationException("Unexpected download"));
+        var signatures = Path.Combine(_paths.Wormholes, "signatures.json");
+        var stamp = DateTime.UtcNow.Date.AddDays(-1);
+        File.SetLastWriteTimeUtc(signatures, stamp);
+        Assert.True(setup.StaticsInstalled);
+
+        // Change the JSON while preserving both components of its stamp.
+        File.WriteAllText(signatures, new string(' ', tables["signatures.json"].Length));
+        File.SetLastWriteTimeUtc(signatures, stamp);
+        Assert.True(setup.StaticsInstalled);
+
+        stamp = stamp.AddMinutes(1);
+        File.SetLastWriteTimeUtc(signatures, stamp);
+        Assert.False(setup.StaticsInstalled);
+
+        File.WriteAllText(signatures, tables["signatures.json"]);
+        File.SetLastWriteTimeUtc(signatures, stamp);
+        Assert.False(setup.StaticsInstalled);
+
+        File.AppendAllText(signatures, " ");
+        File.SetLastWriteTimeUtc(signatures, stamp);
+        Assert.True(setup.StaticsInstalled);
+        File.Delete(signatures);
+        Assert.False(setup.StaticsInstalled);
+    }
+
     private static Dictionary<string, string> WormholeTables() => new()
     {
         ["system_static.csv"] = "id;systemId;typeId\n1;31000001;30583\n",

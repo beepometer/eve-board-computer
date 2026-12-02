@@ -13,32 +13,29 @@ public sealed class WindowsAbyssHudSourceTests
     {
         var logPath = Path.GetTempFileName();
         using var logger = LoggerFactory.Create(builder => builder.AddProvider(new FileLoggerProvider(logPath)));
-        using var source = new WindowsAbyssHudSource(TimeProvider.System, logger.CreateLogger<WindowsAbyssHudSource>());
+        nint target = -1, above = 0;
+        using var source = new WindowsAbyssHudSource(TimeProvider.System, logger.CreateLogger<WindowsAbyssHudSource>(),
+            window => window == target ? above : 0);
         using var process = Process.GetCurrentProcess();
         var hud = new WindowsAbyssHudSource.Rect(12, 12, 20, 20);
-        nint target = 0, first = 0, second = 0;
+        nint first = 0, second = 0;
         try
         {
-            target = CreatePopup("STATIC");
             first = CreatePopup("STATIC");
             second = CreatePopup("BUTTON");
-            Show(target, -1); // HWND_TOPMOST
-            Show(first, -1);
-            Show(target, first);
+            Show(first);
+            Show(second);
+            above = first;
             Assert.True(source.Covered(target, hud));
             Assert.True(source.Covered(target, hud));
 
-            Hide(first);
-            Show(second, -1);
-            Show(target, second);
+            above = second;
             Assert.True(source.Covered(target, hud));
             Assert.True(source.Covered(target, hud));
 
-            Hide(second);
-            Show(target, 0); // HWND_TOP, within the topmost band
+            above = 0;
             Assert.False(source.Covered(target, hud));
-            Show(second, -1);
-            Show(target, second);
+            above = second;
             Assert.True(source.Covered(target, hud));
 
             Assert.Collection(File.ReadAllLines(logPath),
@@ -48,7 +45,6 @@ public sealed class WindowsAbyssHudSourceTests
         {
             if (second != 0) DestroyWindow(second);
             if (first != 0) DestroyWindow(first);
-            if (target != 0) DestroyWindow(target);
             File.Delete(logPath);
         }
 
@@ -59,15 +55,9 @@ public sealed class WindowsAbyssHudSourceTests
             return window;
         }
 
-        static void Show(nint window, nint insertAfter)
+        static void Show(nint window)
         {
-            const uint flags = 0x0001 | 0x0002 | 0x0010 | 0x0040; // NOSIZE, NOMOVE, NOACTIVATE, SHOWWINDOW
-            Assert.True(SetWindowPos(window, insertAfter, 0, 0, 0, 0, flags));
-        }
-
-        static void Hide(nint window)
-        {
-            const uint flags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0080; // NOSIZE, NOMOVE, NOZORDER, NOACTIVATE, HIDEWINDOW
+            const uint flags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0040; // NOSIZE, NOMOVE, NOZORDER, NOACTIVATE, SHOWWINDOW
             Assert.True(SetWindowPos(window, 0, 0, 0, 0, 0, flags));
         }
 

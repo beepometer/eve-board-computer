@@ -22,6 +22,9 @@ public sealed class DataSetup
     private readonly ILogger<DataSetup> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly DataPathOptions _paths;
+    private readonly StampedCache<StaticsValidation> _staticsValidation;
+
+    private sealed record StaticsValidation(bool Installed);
 
     /// <param name="caches">Data-set caches to reset after an update of their kind (see <see cref="Updated"/>).</param>
     /// <param name="paths">The data folder; null = <see cref="DataPaths.Current"/>.</param>
@@ -32,6 +35,17 @@ public sealed class DataSetup
         _http = http;
         _logger = logger;
         _paths = paths ?? DataPaths.Current;
+        var staticsFiles = WormholeData.Files.Append("system_static.csv")
+            .Select(file => Path.Combine(_paths.Wormholes, file)).ToArray();
+        _staticsValidation = new(() => FileStamp.Of(staticsFiles), () =>
+        {
+            try
+            {
+                ValidateStatics(_paths.Wormholes);
+                return new(true);
+            }
+            catch (InvalidDataException) { return new(false); }
+        });
         foreach (var cache in caches ?? [])
             Updated += kind =>
             {
@@ -68,15 +82,8 @@ public sealed class DataSetup
     {
         get
         {
-            try
-            {
-                ValidateStatics(_paths.Wormholes);
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
-                return false;
-            }
+            try { return _staticsValidation.Get()?.Installed == true; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         }
     }
 
@@ -169,6 +176,7 @@ public sealed class DataSetup
             ct.ThrowIfCancellationRequested();
 
             PublishStatics(stage);
+            _staticsValidation.Reset();
         }
         finally { DeleteStaticsStage(stage); }
         RaiseUpdated(StaticDataKind.Wormholes);

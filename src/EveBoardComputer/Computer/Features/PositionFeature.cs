@@ -78,9 +78,8 @@ public sealed class PositionFeature : IBoardFeature
     public StoredCharacter? PickCharacter() => PickCharacter(_sso.Characters, _settings.Current);
 
     internal static StoredCharacter? PickCharacter(IReadOnlyList<StoredCharacter> all, ComputerConfig config)
-        => config.Character is { } name
-            ? all.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-            : all.FirstOrDefault();
+        => all.FirstOrDefault(c => c.Name.Equals(config.Character, StringComparison.OrdinalIgnoreCase))
+            ?? all.FirstOrDefault();
 
     internal StoredCharacter[] TradingPilots(bool requireOrdersScope = true)
         => TradingPilots(_sso.Characters, _settings.Current, requireOrdersScope);
