@@ -314,15 +314,18 @@ public sealed class EveSsoService
     // ---- tokens ----
 
     /// <summary>Access token for a stored character, refreshed when it is about to expire.</summary>
-    public async Task<EsiAuth> GetAuthAsync(long characterId, CancellationToken ct)
+    public Task<EsiAuth> GetAuthAsync(long characterId, CancellationToken ct)
+        => GetAuthAsync(characterId, ct, expectedGrant: null);
+
+    internal async Task<EsiAuth> GetAuthAsync(long characterId, CancellationToken ct, Guid? expectedGrant)
     {
-        var stored = CurrentGrant(characterId);
+        var stored = CurrentGrant(characterId, expectedGrant);
         if (CachedAuth(stored) is { } auth) return auth;
 
         await _refreshLock.WaitAsync(ct);
         try
         {
-            stored = CurrentGrant(characterId);
+            stored = CurrentGrant(characterId, expectedGrant);
             if (CachedAuth(stored) is { } cached) return cached;
             for (var attempt = 0; ; attempt++)
             {
@@ -370,7 +373,7 @@ public sealed class EveSsoService
         }
     }
 
-    private StoredCharacter CurrentGrant(long characterId)
+    private StoredCharacter CurrentGrant(long characterId, Guid? expectedGrant = null)
     {
         // Reconcile the in-memory partition with the shared token file under its mutex,
         // so this cannot race a login or refresh completing in this process.
@@ -381,6 +384,8 @@ public sealed class EveSsoService
                 if (_accessTokens.TryGetValue(characterId, out var cached)
                     && (grant is null || !Matches(cached.Auth, grant)))
                     ClearAccess(characterId);
+            if (expectedGrant is { } expected && grant?.GrantId != expected)
+                throw new NotLoggedInException("Pilot login changed.");
             return grant ?? throw new SsoException(snapshot.Recovery ?? "This character is not logged in. Run eve_auth_login.");
         });
     }

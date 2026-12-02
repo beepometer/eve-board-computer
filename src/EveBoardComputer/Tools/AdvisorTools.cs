@@ -117,8 +117,8 @@ public static class AdvisorTools
             if (skills?.UnallocatedSp > 0) attention.Add(new("unallocated_sp", $"{Format.Number(skills.UnallocatedSp ?? 0)} unallocated SP."));
 
             // Industry
-            var ready = jobs.Where(j => j.Status == "active" && j.EndDate <= now).ToList();
-            if (ready.Count > 0) attention.Add(new("industry_ready", $"{ready.Count} industry jobs ready."));
+            var ready = jobs.Count(j => j.ReadyAt(now));
+            if (ready > 0) attention.Add(new("industry_ready", $"{ready} industry jobs ready."));
 
             var market = BriefingMarket.From(review, new DateTimeOffset(now));
             if (market?.ConfirmedExceptions > 0)
@@ -165,7 +165,7 @@ public static class AdvisorTools
                 industry = jobs.Count == 0 ? null : new
                 {
                     active = jobs.Count(j => j.Status == "active"),
-                    ready = ready.Count,
+                    ready,
                     next_done = jobs.Where(j => j.Status == "active" && j.EndDate > now).Select(j => (DateTime?)j.EndDate).DefaultIfEmpty(null).Min()
                 },
                 market = market is null ? null : new
@@ -242,9 +242,9 @@ public static class AdvisorTools
         var clones = await Read("clones", () => me.GetAsync<CharClones>(who, "clones", ct));
 
         var limited = skills?.Skills.Where(s => s.ActiveLevel < s.TrainedLevel).ToList() ?? [];
-        var ordered = queue ?? [];
-        var training = ordered.FirstOrDefault();
+        var ordered = queue?.Where(q => !q.CompletedAt(now)).ToList() ?? [];
         var paused = ordered.Count > 0 && ordered.All(q => q.FinishDate is null);
+        var training = paused ? ordered[0] : ordered.FirstOrDefault(q => q.FinishDate > now);
 
         var ids = new List<long>();
         if (publicInfo is not null) { ids.Add(publicInfo.CorporationId); if (publicInfo.AllianceId is { } a) ids.Add(a); }
@@ -374,26 +374,33 @@ public static class AdvisorTools
             string source;
             if (string.IsNullOrWhiteSpace(targets))
             {
-                var queue = await me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct) ?? [];
+                var fetched = await me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct) ?? [];
+                var trainingNow = DateTime.UtcNow;
+                var queue = fetched.Where(q => !q.CompletedAt(trainingNow)).ToList();
                 foreach (var q in queue)
-                    if (q.LevelEndSp is { } end)
-                        work.Add((q.SkillId, Math.Max(0, end - (q.TrainingStartSp ?? q.LevelStartSp ?? 0))));
+                    if (q.RemainingSpAt(trainingNow) is { } remaining)
+                        work.Add((q.SkillId, remaining));
                 source = $"current skill queue ({queue.Count} entries)";
             }
             else
             {
+                var requested = targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (requested.Length == 0)
+                    throw new ToolUserException("No training targets found.");
                 var needed = new Dictionary<long, int>();
-                var resolved = false;
-                foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                var unresolved = new List<string>();
+                foreach (var raw in requested)
                 {
                     if (SkillTarget.Resolve(sde, raw) is not { } target)
+                    {
+                        unresolved.Add(raw);
                         continue;
-                    resolved = true;
+                    }
                     foreach (var (s, l) in planner.RequiredSkills(target.Id, target.Level))
                         needed[s] = Math.Max(l, needed.GetValueOrDefault(s));
                 }
-                if (!resolved)
-                    throw new ToolUserException("No training targets found.");
+                if (unresolved.Count > 0)
+                    throw new ToolUserException($"Unresolved training targets: {string.Join(", ", unresolved)}.");
                 var levels = await SkillService.LoadLevelsAsync(me, who, ct);
                 work = planner.Plan(needed, levels, current).Select(s => (s.SkillId, s.Sp)).ToList();
                 source = $"plan for: {targets}";

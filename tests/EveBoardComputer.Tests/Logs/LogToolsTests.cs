@@ -134,6 +134,30 @@ public sealed class LogToolsTests : IDisposable
         Assert.DoesNotContain("<b>", result);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GamelogLineCursorKeepsOriginalWindowAfterAppend(bool namedFile)
+    {
+        const string file = "active.txt";
+        var time = Now(1);
+        WriteGamelog(file, "Pilot", $"[ {Now(2)} ] (info) Oldest", $"[ {time} ] (info) Newest");
+        Task<string> Read(string? cursor = null) => LogTools.ReadGamelog(_logs, LogTools.GamelogView.Lines,
+            file: namedFile ? file : null, last: 2, limit: 1, cursor: cursor);
+
+        using var first = JsonDocument.Parse(await Read());
+        Assert.Equal("Newest", first.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
+        File.AppendAllText(Path.Combine(_root, "Gamelogs", file), $"[ {time} ] (info) Appended\n");
+        WriteGamelog("later.txt", "Pilot", $"[ {Now()} ] (info) New file");
+
+        using var second = JsonDocument.Parse(await Read(first.RootElement.GetProperty("next_cursor").GetString()));
+        Assert.Equal("Oldest", second.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
+        Assert.Equal(2, second.RootElement.GetProperty("matching_lines").GetInt32());
+        Assert.False(second.RootElement.TryGetProperty("next_cursor", out _));
+        using var fresh = JsonDocument.Parse(await Read());
+        Assert.Equal(namedFile ? "Appended" : "New file", fresh.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
+    }
+
     [Fact]
     public async Task Gamelog_PagesAnOversizedLineAndBindsCursorToViewAndFilters()
     {

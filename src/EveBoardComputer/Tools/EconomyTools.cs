@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EveBoardComputer.Auth;
@@ -89,6 +90,18 @@ public static class EconomyTools
         var merged = inventory.Take(40).ToList();
         var outputs = merged.SelectMany(m => sde.TypeMaterials.GetValueOrDefault(m.Id) ?? []).Select(x => x.TypeId);
         var quotes = await MarketQuotes.QuoteAsync(market, h, merged.Select(m => m.Id).Concat(outputs), ct);
+        var now = DateTimeOffset.UtcNow;
+
+        (double? Value, string? Status) Sale(long typeId, long quantity)
+        {
+            var quote = quotes[typeId];
+            var fill = quote.InstantSell(quantity);
+            var status = quote.BuyStatus(quantity, fill, now);
+            return status == "available" ? (fill.Total, null) : (null, status);
+        }
+
+        var bestSales = new Dictionary<long, long>();
+        void AddSale(long typeId, long quantity) => bestSales[typeId] = checked(bestSales.GetValueOrDefault(typeId) + quantity);
 
         var rows = merged.Select(m =>
         {
@@ -98,22 +111,29 @@ public static class EconomyTools
             var (leftover, mats) = hasRecipe ? Reprocessing.Refine(sde, m.Id, m.Qty, y) : (0L, []);
             var refiningStatus = !hasRecipe ? "no_recipe" : m.Qty < portion ? "insufficient_quantity"
                 : mats.Count == 0 ? "no_material_yield" : null;
-            var mineralValue = mats.Count == 0 ? null : CompleteValue(mats.Select(x => quotes[x.TypeId].BestBuy * x.Quantity));
-            var rawPrice = quotes[m.Id].BestBuy;
-            var asIs = rawPrice * m.Qty;
-            var leftoverValue = leftover == 0 ? 0 : rawPrice * leftover;
+            var (asIs, rawStatus) = Sale(m.Id, m.Qty);
+            var (leftoverValue, leftoverStatus) = leftover == 0 ? (0d, null) : Sale(m.Id, leftover);
+            var mineralSales = mats.Select(x => Sale(x.TypeId, x.Quantity)).ToArray();
+            var mineralValue = mats.Count == 0 ? null : CompleteValue(mineralSales.Select(s => s.Value));
             var reprocessed = mineralValue + leftoverValue;
-            var priced = asIs.HasValue && (mats.Count == 0 || reprocessed.HasValue);
+            var status = rawStatus ?? leftoverStatus ?? mineralSales.FirstOrDefault(s => s.Status is not null).Status;
+            var better = status is not null ? null : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell";
+            if (better == "REPROCESS")
+            {
+                if (leftover > 0) AddSale(m.Id, leftover);
+                foreach (var mat in mats) AddSale(mat.TypeId, mat.Quantity);
+            }
+            else if (better == "sell") AddSale(m.Id, m.Qty);
             return new
             {
                 item = m.Name,
                 quantity = m.Qty,
-                status = priced ? null : "missing_buy_prices",
+                status,
                 sell_as_is = RoundValue(asIs),
                 reprocessed_value = RoundValue(reprocessed),
                 refining_status = refiningStatus,
                 portion_size = hasRecipe ? portion : (long?)null,
-                better = !priced ? null : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
+                better,
                 yield_used = Math.Round(y, 3),
                 leftover = leftover > 0 ? leftover : (long?)null,
                 leftover_proceeds = leftover > 0 ? RoundValue(leftoverValue) : null,
@@ -121,6 +141,10 @@ public static class EconomyTools
             };
         }).ToList();
         var complete = rows.Count > 0 && unknown.Count == 0 && inventory.Count == rows.Count;
+        var sellTotal = complete ? CompleteValue(merged.Select(m => Sale(m.Id, m.Qty).Value)) : null;
+        var bestQuotes = complete && rows.All(r => r.better is not null)
+            ? bestSales.Select(s => Sale(s.Key, s.Value)).ToArray() : [];
+        var bestTotal = bestQuotes.Length > 0 ? CompleteValue(bestQuotes.Select(s => s.Value)) : null;
         return new
         {
             warning = input.IsFit ? FitInput.Warning(unknown, "totals exclude them") : null,
@@ -128,9 +152,9 @@ public static class EconomyTools
             hub = h.Name,
             ore_yield = Math.Round(oreYield, 3),
             scrap_yield = Math.Round(scrapYield, 3),
-            total_sell_as_is = complete ? CompleteValue(rows.Select(r => r.sell_as_is)) : null,
-            total_best = complete && rows.All(r => r.better is not null)
-                ? rows.Sum(r => r.better == "REPROCESS" ? r.reprocessed_value : r.sell_as_is) : null,
+            total_sell_as_is = RoundValue(sellTotal),
+            total_best = bestTotal is { } best && sellTotal is { } sell ? RoundValue(Math.Max(best, sell)) : null,
+            total_best_status = bestQuotes.FirstOrDefault(s => s.Status is not null).Status,
             unknown = unknown.Count > 0 ? unknown : null,
             items = rows,
             lots_omitted = inventory.Count - rows.Count,
@@ -484,10 +508,9 @@ public static class EconomyTools
                 from = (await me.GetAsync<CharLocation>(who, "location", ct))?.SolarSystemId ?? throw new ArgumentException("Give an origin.");
             }
             var to = Sys(destination);
+            var page = new ReferencePage(new { tool = "eve_wormhole_shortcut", from, to, highSecOnly, pilotId, detail }, limit, cursor, ct);
 
-            using var http = ThirdPartyHttp.Create(httpFactory);
-            var sigs = await JsonSerializer.DeserializeAsync<List<ScoutSignature>>(
-                await http.GetStreamAsync("https://api.eve-scout.com/v2/public/signatures", ct), cancellationToken: ct) ?? [];
+            var sigs = await ScoutFeeds.GetValue(httpFactory, factory => new ScoutFeed(factory)).GetAsync(ct);
 
             var fromDist = Galaxy.Distances(sde, from, int.MaxValue, highSecOnly);
             var toDist = Galaxy.Distances(sde, to, int.MaxValue, highSecOnly);
@@ -511,14 +534,14 @@ public static class EconomyTools
                             total_jumps = jumps,
                             saves = gateJumps - jumps,
                             enter = $"{a.InSystemName} ({a.InSystemClass}) sig {a.InSignature}, {fromDist[a.InSystemId!.Value]} jumps from origin",
-                            exit = $"{b.InSystemName} ({b.InSystemClass}) sig {b.InSignature}, {toDist[b.InSystemId!.Value]} jumps to destination",
+                            exit = $"{hub.Key} sig {b.OutSignature ?? "unknown"} to {b.InSystemName} ({b.InSystemClass}), {toDist[b.InSystemId!.Value]} jumps to destination",
+                            arrival_signature = b.InSignature,
                             max_ship = new[] { a.MaxShipSize, b.MaxShipSize }.MinBy(SizeRank),
                             expires_hours = Math.Min(a.RemainingHours ?? 0, b.RemainingHours ?? 0)
                         }));
                     }
             }
             var best = options.OrderBy(o => o.Jumps).Select(o => o.Row).ToList();
-            var page = new ReferencePage(new { tool = "eve_wormhole_shortcut", from, to, highSecOnly, pilotId, detail }, limit, cursor, ct);
             return ToolProjection.Decision(new
             {
                 from = sde.Systems[from].Name,
@@ -534,10 +557,71 @@ public static class EconomyTools
 
     private static int SizeRank(string? s) => s switch { "small" => 0, "medium" => 1, "large" => 2, "xlarge" => 3, "capital" => 4, _ => 5 };
 
+    private static readonly ConditionalWeakTable<IHttpClientFactory, ScoutFeed> ScoutFeeds = new();
+
+    private sealed class ScoutFeed(IHttpClientFactory factory)
+    {
+        private readonly object _gate = new();
+        private IReadOnlyList<ScoutSignature>? _snapshot;
+        private DateTimeOffset _expires;
+        private Task<IReadOnlyList<ScoutSignature>>? _pending;
+
+        internal Task<IReadOnlyList<ScoutSignature>> GetAsync(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                if (_snapshot is not null && _expires > DateTimeOffset.UtcNow) return Task.FromResult(_snapshot);
+                if (_pending is null)
+                {
+                    var completion = new TaskCompletionSource<IReadOnlyList<ScoutSignature>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _pending = completion.Task;
+                    _ = ReadAsync(completion);
+                    return completion.Task.WaitAsync(ct);
+                }
+                return _pending.WaitAsync(ct);
+            }
+        }
+
+        private async Task ReadAsync(TaskCompletionSource<IReadOnlyList<ScoutSignature>> completion)
+        {
+            try
+            {
+                using var http = ThirdPartyHttp.Create(factory);
+                using var response = await http.GetAsync("https://api.eve-scout.com/v2/public/signatures");
+                response.EnsureSuccessStatusCode();
+                await using var stream = await response.Content.ReadAsStreamAsync();
+                var signatures = await JsonSerializer.DeserializeAsync<List<ScoutSignature>>(stream) ?? [];
+                var now = DateTimeOffset.UtcNow;
+                var date = response.Headers.Date ?? now;
+                var age = response.Headers.Age ?? TimeSpan.Zero;
+                if (now - date > age) age = now - date;
+                var policy = response.Headers.CacheControl;
+                var ttl = (policy?.MaxAge ?? response.Content.Headers.Expires - date ?? TimeSpan.FromMinutes(2)) - age;
+                lock (_gate)
+                {
+                    if (policy?.NoStore != true && policy?.NoCache != true && ttl > TimeSpan.Zero)
+                    {
+                        _snapshot = signatures;
+                        _expires = now + (ttl > TimeSpan.FromMinutes(5) ? TimeSpan.FromMinutes(5) : ttl);
+                    }
+                    _pending = null;
+                }
+                completion.SetResult(signatures);
+            }
+            catch (Exception ex)
+            {
+                lock (_gate) _pending = null;
+                completion.SetException(ex);
+            }
+        }
+    }
+
     private sealed class ScoutSignature
     {
         [JsonPropertyName("id")] public string Id { get; set; } = "";
         [JsonPropertyName("out_system_name")] public string OutSystemName { get; set; } = "";
+        [JsonPropertyName("out_signature")] public string? OutSignature { get; set; }
         [JsonPropertyName("in_system_id")] public long? InSystemId { get; set; }
         [JsonPropertyName("in_system_name")] public string? InSystemName { get; set; }
         [JsonPropertyName("in_system_class")] public string? InSystemClass { get; set; }

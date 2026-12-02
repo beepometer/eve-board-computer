@@ -84,7 +84,8 @@ public static class PriceTrendTools
                 var month = Price(m, "avg_price_month");
                 var quarterAverage = Price(m, "avg_price_quarter");
                 var year = Price(m, "avg_price_year");
-                var quarter = Price(m, "vwap_quarter") ?? quarterAverage;
+                var quarterVwap = Price(m, "vwap_quarter");
+                var quarter = quarterVwap ?? quarterAverage;
                 var low = Price(m, "_52w_low");
                 var high = Price(m, "_52w_high");
                 var previous = Price(m, "avg_price_yesterday");
@@ -105,12 +106,14 @@ public static class PriceTrendTools
                     buy_now = buy,
                     instant_sell = sell,
                     historical_comparison = historical is null ? null : new { data_date = dataDate, previous_daily_average = Format.IskAmount(previous), comparison = historical },
+                    comparison_baseline = buy is null && sell is null && historical is null ? null
+                        : quarterVwap is not null ? "vwap_quarter" : "avg_price_quarter",
                     position_in_52w_range_pct = now is { } q && low is { } l && high is { } hi && hi > l ? Math.Clamp(Math.Round(100 * (q - l) / (hi - l)), 0, 100) : (double?)null,
                     extreme = now is { } e && low is { } l2 && e <= l2 ? "at or below its 52-week low" : now is { } e2 && high is { } h2 && e2 >= h2 ? "at or above its 52-week high" : null,
                     average = week.HasValue || month.HasValue || quarterAverage.HasValue || year.HasValue
                         ? new { week = Format.IskAmount(week), month = Format.IskAmount(month),
                             quarter = Format.IskAmount(quarterAverage), year = Format.IskAmount(year) } : null,
-                    vwap_quarter = Format.IskAmount(quarter),
+                    vwap_quarter = Format.IskAmount(quarterVwap),
                     low_52w = Format.IskAmount(low),
                     high_52w = Format.IskAmount(high),
                     daily_volume_week = Num(m, "vol_week") is >= 0 and var volume ? volume : (double?)null,
