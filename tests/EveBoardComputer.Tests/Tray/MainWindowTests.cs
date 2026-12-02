@@ -278,7 +278,7 @@ public sealed class MainWindowTests
     public Task ScansAndReviewExposeEvidenceAndContractOpensInOneStep() => RunOnSta(async _ =>
     {
         using var http = new MockHttpMessageHandler();
-        using var replay = OfflineDesktopReplay(http);
+        using var replay = OfflineDesktopReplay(http, abyssEnabled: true);
         replay.Get<BoardComputer>().UseDemoData();
         await WithViewAsync(replay.Services, (window, view) =>
         {
@@ -299,7 +299,8 @@ public sealed class MainWindowTests
             Assert.Equal("Copy question", Assert.IsType<Button>(preview.AcceptButton).Text);
 
             window.OpenFights();
-            Assert.Single(Descendants(view).OfType<Button>(), b => b.Text == "Last Abyss run").PerformClick();
+            Assert.Single(Descendants(view).OfType<Button>(), b => b.Text == "Last Abyss run (alpha)").PerformClick();
+            Assert.Contains(Descendants(view).OfType<Label>(), l => l.Text == "Last Abyss run (alpha)");
             Assert.Contains(Descendants(view).OfType<Label>(), l => l.Text == "Elapsed · 13:00");
             Assert.Contains(Descendants(view).OfType<Label>(), l => l.Text == "Room 2 · 5:06");
 
@@ -560,7 +561,7 @@ public sealed class MainWindowTests
         });
     });
 
-    private static ReplayEngine OfflineDesktopReplay(MockHttpMessageHandler http) =>
+    private static ReplayEngine OfflineDesktopReplay(MockHttpMessageHandler http, bool abyssEnabled = false) =>
         new(DateTime.UtcNow, new ComputerConfig(), configure: b =>
         {
             b.AddWebUi();
@@ -568,7 +569,7 @@ public sealed class MainWindowTests
             b.Services.Replace(ServiceDescriptor.Singleton<IHttpClientFactory>(new OfflineHttpFactory(http)));
             b.Services.RemoveAll<MissionService>(); // Tracked missions come from the in-memory fixture.
             b.Services.AddSingleton(new NpcCatalogStore(() => throw new InvalidOperationException("Unexpected NPC catalog access")));
-        });
+        }, abyssEnabled: abyssEnabled);
 
     private sealed class OfflineHttpFactory(HttpMessageHandler handler) : IHttpClientFactory
     {

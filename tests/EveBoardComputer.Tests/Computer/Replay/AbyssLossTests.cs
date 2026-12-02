@@ -20,7 +20,7 @@ public sealed class AbyssLossTests(ITestOutputHelper output)
         static DateTime At(int hour, int minute, int second) => new(2026, 12, 1, hour, minute, second, DateTimeKind.Utc);
         var start = At(15, 58, 55).AddMilliseconds(670);
         var lostAt = At(16, 18, 53);
-        using var replay = new ReplayEngine(start, new ComputerConfig { SystemReports = false });
+        using var replay = new ReplayEngine(start, new ComputerConfig { SystemReports = false }, abyssEnabled: true);
         var sde = ReplayEngine.Sde();
         sde.Systems[pocket] = new("AD168", -.99, 12000005, 22000021);
         sde.Types[hull] = new("Arbitrator", 26, true, null);

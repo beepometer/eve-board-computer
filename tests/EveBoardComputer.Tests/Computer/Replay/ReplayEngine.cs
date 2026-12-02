@@ -49,7 +49,7 @@ internal sealed class ReplayEngine : IDisposable
     public TimeSpan ReadLag { get; init; } = TimeSpan.FromSeconds(1);
 
     public ReplayEngine(DateTime start, ComputerConfig config, EveBoardComputer.Esi.EsiClient? esi = null,
-        Action<IHostApplicationBuilder>? configure = null)
+        Action<IHostApplicationBuilder>? configure = null, bool abyssEnabled = false)
     {
         Directory.CreateDirectory(GameLogs);
         Directory.CreateDirectory(ChatLogs);
@@ -61,6 +61,7 @@ internal sealed class ReplayEngine : IDisposable
         b.Configuration["EveLogs:Path"] = Path.Combine(_root, "logs");
         b.Configuration["EveSso:TokenFile"] = Path.Combine(_root, "data", "tokens.json");
         b.Configuration["Sde:Path"] = Path.Combine(_root, "sde");
+        if (abyssEnabled) b.Configuration["Abyss:Enabled"] = "true";
         b.AddEveCore().AddBoardComputerEngine("computer", exitIfPassive: false);
         b.Services.RemoveAll<EveBoardComputer.Dogma.DogmaService>();
         b.Services.Replace(ServiceDescriptor.Singleton<TimeProvider>(Time));

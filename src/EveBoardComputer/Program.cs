@@ -8,17 +8,11 @@ using System.Text.Json;
 using EveBoardComputer.Tray;
 #endif
 
+var calibrateHud = args.FirstOrDefault() == "--calibrate-abyss-hud";
 #if WINDOWS
-var calibrateHud = args.FirstOrDefault() == AbyssHudCalibration.Command;
 var calibrationArgs = calibrateHud ? args[1..] : [];
-if (calibrateHud) args = [];
-#else
-if (args.FirstOrDefault() == "--calibrate-abyss-hud")
-{
-    Console.Error.WriteLine("Abyss HUD calibration requires Windows.");
-    return 2;
-}
 #endif
+if (calibrateHud) args = [];
 
 // Modes:
 //   (double-click, no args)        → tray app: the board computer with a menu in the notification area
@@ -55,14 +49,25 @@ builder.Logging.AddConsole(consoleLogOptions =>
     consoleLogOptions.LogToStandardErrorThreshold = LogLevel.Trace;
 });
 DataPaths.Current = new DataPathOptions(builder.Configuration["DataPath"], builder.Environment.ContentRootPath);
-#if WINDOWS
 if (calibrateHud)
 {
+#if WINDOWS
+    AbyssHudCalibration.AttachParentConsole();
+#endif
+    if (!builder.Configuration.AbyssEnabled())
+    {
+        Console.Error.WriteLine("Abyss is disabled.");
+        return 2;
+    }
+#if WINDOWS
     var folder = Composition.ResolveComputerFolder(builder.Configuration["Computer:DataPath"],
         DataPaths.Current, builder.Environment.ContentRootPath);
     return await AbyssHudCalibration.RunAsync(folder, calibrationArgs);
-}
+#else
+    Console.Error.WriteLine("Abyss HUD calibration requires Windows.");
+    return 2;
 #endif
+}
 #if !WINDOWS
 try
 {

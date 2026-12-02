@@ -68,9 +68,9 @@ internal sealed class ToolCatalogue
         new("eve_wiki", ToolTier.Core, "reference", "Search EVE University and optionally read the top match."),
         new("eve_wormhole_shortcut", ToolTier.Core, "navigation", "Find expiring EVE-Scout shortcuts that fit the ship."),
 
-        new("eve_abyss_check", ToolTier.Extended, "abyss", "Simulate a fit against Abyssal rooms for a tier, weather and fleet size."),
-        new("eve_abyss_last_run", ToolTier.Extended, "abyss", "Read a pilot's last observed Abyssal run."),
-        new("eve_abyss_room_detail", ToolTier.Extended, "abyss", "Inspect a room or case from a cached Abyssal prediction."),
+        new("eve_abyss_check", ToolTier.Extended, "abyss", "Alpha: Simulate a fit against Abyssal rooms for a tier, weather and fleet size."),
+        new("eve_abyss_last_run", ToolTier.Extended, "abyss", "Alpha: Read a pilot's last observed Abyssal run."),
+        new("eve_abyss_room_detail", ToolTier.Extended, "abyss", "Alpha: Inspect a room or case from a cached Abyssal prediction."),
         new("eve_auth_logout", ToolTier.Extended, "pilot", "Forget a pilot's stored login."),
         new("eve_calendar_respond", ToolTier.Extended, "pilot", "Respond to an EVE calendar invitation."),
         new("eve_computer_write", ToolTier.Extended, "board", "Configure the board, speak, change a watch or accept a trust proposal."),
@@ -111,7 +111,7 @@ internal sealed class ToolCatalogue
     private readonly Dictionary<string, Entry> _enabled;
     internal IReadOnlyList<Entry> Entries { get; }
 
-    public ToolCatalogue(IServiceProvider services, IConfiguration config)
+    public ToolCatalogue(IServiceProvider services, IConfiguration config, bool abyssEnabled)
     {
         var methods = ToolSafetyAttribute.ToolMethods;
         if (!methods.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(Listings.Select(listing => listing.Name)))
@@ -120,6 +120,7 @@ internal sealed class ToolCatalogue
         var allowed = ReadNames(config, "EVEBC_MCP_ALLOW");
         var denied = ReadNames(config, "EVEBC_MCP_DENY");
         Entries = Array.AsReadOnly(Listings
+            .Where(listing => abyssEnabled || listing.Category != "abyss")
             .Where(listing => (allowed is null || allowed.Contains(listing.Name)) && denied?.Contains(listing.Name) != true)
             .Select(listing =>
             {

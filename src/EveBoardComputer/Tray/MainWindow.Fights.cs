@@ -2,7 +2,6 @@ using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services.Abyss;
-using Microsoft.Extensions.DependencyInjection;
 using EveBoardComputer.Tools;
 using EveBoardComputer.WebUi;
 
@@ -10,11 +9,13 @@ namespace EveBoardComputer.Tray;
 
 internal sealed partial class MainWindow
 {
+    private const string LastAbyssRunLabel = "Last Abyss run (alpha)";
     private string? _reviewId;
     private bool _showAbyssRun;
 
     internal void ShowLastAbyssRun()
     {
+        if (!AbyssEnabled) return;
         _showAbyssRun = true;
         ShowPage("Fights");
     }
@@ -23,10 +24,10 @@ internal sealed partial class MainWindow
     {
         var page = Page();
         page.Controls.Add(Row(Action("‹ Fights", () => ShowFight(_reviewId))));
-        page.Controls.Add(Heading("Last Abyss run", utc: true));
+        page.Controls.Add(Heading(LastAbyssRunLabel, utc: true));
         var pilot = Followed(Characters());
         var run = _computer.IsDemo ? Demo<AbyssRunReview>("abyss-run")
-            : pilot is null ? null : _services.GetRequiredService<AbyssHistory>().LastRun(pilot.CharacterId);
+            : pilot is null ? null : _abyssHistory?.LastRun(pilot.CharacterId);
         var card = Column(card: true);
         page.Controls.Add(card);
         if (run is null)
@@ -67,8 +68,10 @@ internal sealed partial class MainWindow
     private Control FightsPage()
     {
         var page = Page();
-        page.Controls.Add(Row(Heading("Fights", utc: true), Action("Last Abyss run", ShowLastAbyssRun)
-            .Also(b => b.Margin = new Padding(16, 1, 0, 0))));
+        var heading = Row(Heading("Fights", utc: true));
+        if (AbyssEnabled)
+            heading.Controls.Add(Action(LastAbyssRunLabel, ShowLastAbyssRun).Also(b => b.Margin = new Padding(16, 1, 0, 0)));
+        page.Controls.Add(heading);
         var trust = _computer.Feature<TrustFeature>();
         var characters = Characters();
         var demos = _computer.IsDemo ? new[]
