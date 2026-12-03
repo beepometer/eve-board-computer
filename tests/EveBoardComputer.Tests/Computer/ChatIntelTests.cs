@@ -93,7 +93,7 @@ public sealed class ChatIntelTests
     [InlineData("Tama +5", "Tama", "intel.report")]
     [InlineData("Kedama +5", "Kedama", "intel.report")]
     [InlineData("Okkamon +5", "Okkamon", "intel.report")]
-    [InlineData("Anyone in Tama?", "Tama", "intel.report")]
+    [InlineData("Anyone in Tama?", "Tama", "intel.raw")]
     [InlineData("Tama clear", "Tama", "intel.clear")]
     [InlineData("Tama no hostiles", "Tama", "intel.raw")]
     public void SystemIntelStaysInTheJournal(string report, string system, string rule)

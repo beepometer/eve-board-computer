@@ -1021,6 +1021,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         var route = test.Route.Watch.Current;
         await test.Log("Autopilot engaged");
         await test.CampAt(Next, ReverseCommittedGate);
+        var campAt = engine.Time.GetUtcNow();
         test.Accept(2);
 
         var (entered, release) = test.HoldResponse(r => r.RequestUri!.Query.Contains("clear_other_waypoints=true"));
@@ -1076,6 +1077,12 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         }
 
         await PollQuietFeedFor(TimeSpan.FromMinutes(7));
+        await test.Check();
+        var watched = test.Route.View(engine.Pilot.Now)!;
+        Assert.Equal("camp", WebUiEndpoints.NextGates(watched)[0].State);
+        Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+
+        await PollQuietFeedFor(campAt.AddMinutes(41) - engine.Time.GetUtcNow());
         engine.Time.Advance(TimeSpan.FromSeconds(30));
         engine.EveKill.ObservationLag = TimeSpan.FromMinutes(1);
         await feed.StepEveKillAsync(default);
@@ -1138,7 +1145,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.True(board.CanInterrupt(brake));
         await test.Log("Autopilot disabled");
 
-        await PollUntil(engine.Time.GetUtcNow() + RouteFeature.CampFreshness);
+        await PollUntil(engine.Time.GetUtcNow().AddMinutes(41));
 
         var clearText = $"{Next} clear. Re-engage autopilot.";
         if (alreadyQueued)
@@ -1187,6 +1194,36 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             }
             test.RefreshPosition();
         }
+    }
+
+    [Theory]
+    [InlineData(Start, CommittedGate)]
+    [InlineData(Next, ReverseCommittedGate)]
+    public async Task ReportedCampInvalidatesAQueuedBrakeClearCue(long system, long gate)
+    {
+        using var test = new Flight();
+        var engine = test.Engine;
+        var board = engine.Get<BoardComputer>();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.Log("Autopilot engaged");
+        await test.CampAt(Next, ReverseCommittedGate);
+        test.Accept(1);
+        await test.Check();
+        await test.Log("Autopilot disabled");
+        await test.Cover();
+        await test.Check();
+        var clear = Assert.Single(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+        Assert.True(board.CanInterrupt(clear));
+
+        var at = engine.Time.GetUtcNow().UtcDateTime.AddMinutes(-6);
+        engine.Killfeed.Threats.Add(new(at, system, gate, 25, "Frigate", false, []) { VictimId = 103 });
+        engine.Killfeed.Threats.Add(new(at, system, gate, 25, "Frigate", false, []) { VictimId = 104 });
+        var watched = test.Route.View(engine.Pilot.Now)!;
+        var next = WebUiEndpoints.NextGates(watched)[0];
+        Assert.Equal("camp", next.State);
+        Assert.Equal("possible_camp", next.Evidence?.Kind);
+        Assert.False(board.CanInterrupt(clear));
     }
 
     [Theory]
@@ -1444,6 +1481,28 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal("Rerouted", test.View()?.Change?.Title);
         Assert.False(test.Engine.Killfeed.Covers([Next, Bypass], Now.AddMinutes(1), test.Engine.Time.GetUtcNow().UtcDateTime));
         Assert.Equal("/universe/system_kills/", Assert.Single(test.Handler.Requests, r => r.Method == HttpMethod.Get).RequestUri!.AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData(false, 25, "kill")]
+    [InlineData(true, 1, "kill")]
+    [InlineData(true, 45, "kill")]
+    [InlineData(false, 46, "no_kills")]
+    public async Task CoveredGateShowsSingleLossForTheDisplayWindow(bool pod, int ageMinutes, string state)
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        var engine = test.Engine;
+        var at = engine.Time.GetUtcNow().UtcDateTime.AddMinutes(-ageMinutes);
+        engine.Killfeed.Threats.Add(new(at, Next, ReverseCommittedGate, pod ? ThreatField.CapsuleGroup : 25,
+            pod ? "Capsule" : "Frigate", pod, []) { VictimId = 101 });
+
+        var watched = test.Route.View(engine.Pilot.Now)!;
+        Assert.True(watched.Checked[0]);
+        var gate = WebUiEndpoints.NextGates(watched)[0];
+        Assert.Equal(state, gate.State);
+        Assert.Equal(state == "kill" ? 1 : (int?)null, gate.Evidence?.Kills);
     }
 
     [Theory]

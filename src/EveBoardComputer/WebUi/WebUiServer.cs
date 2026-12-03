@@ -73,17 +73,36 @@ public sealed class WebUiServer : BackgroundService
 
     private static List<(string Url, string Kind)> ScanAddresses(int port)
     {
-        var list = new List<(string, string)>();
+        var list = new List<(IPAddress Address, string Kind, string Name, string Description, bool HasGateway)>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback))
-            foreach (var a in nic.GetIPProperties().UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork))
+        {
+            var properties = nic.GetIPProperties();
+            var hasGateway = properties.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork
+                && !g.Address.Equals(IPAddress.Any));
+            foreach (var a in properties.UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork))
             {
                 var kind = AddressKind(a.Address, OperatingSystem.IsWindows() &&
                     (nic.Name.Equals("Tailscale", StringComparison.OrdinalIgnoreCase)
                     || nic.Description.Equals("Tailscale Tunnel", StringComparison.OrdinalIgnoreCase)));
-                if (kind is not null) list.Add(($"http://{a.Address}:{port}", kind));
+                if (kind is not null) list.Add((a.Address, kind, nic.Name, nic.Description, hasGateway));
             }
-        return list.OrderBy(x => x.Item2 == "Tailscale").ToList();
+        }
+        return OrderAddresses(port, list);
     }
+
+    internal static List<(string Url, string Kind)> OrderAddresses(int port,
+        IEnumerable<(IPAddress Address, string Kind, string Name, string Description, bool HasGateway)> addresses)
+        => addresses.OrderBy(a => a.Kind == "Tailscale")
+            .ThenBy(a => IsVirtualAdapter(a.Name) || IsVirtualAdapter(a.Description))
+            .ThenByDescending(a => a.HasGateway)
+            .ThenBy(a => a.Address.ToString(), StringComparer.Ordinal)
+            .Select(a => ($"http://{a.Address}:{port}", a.Kind)).ToList();
+
+    private static bool IsVirtualAdapter(string name)
+        => name.Contains("vEthernet", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("WSL", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Docker", StringComparison.OrdinalIgnoreCase);
 
     public string? Problem => _binding?.Problem;
 

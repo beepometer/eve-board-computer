@@ -64,7 +64,9 @@ public sealed partial class ThreatField
         return known ? kill with { KnownCampers = true } : kill;
     }
 
-    public List<Camp> Camps(DateTime now, int minutes = 45)
+    internal const int CampWindowMinutes = 45;
+
+    public List<Camp> Camps(DateTime now, int minutes = CampWindowMinutes)
         => Camps(Recent(now.AddMinutes(-minutes)).Where(k => k.Time <= now), now);
 
     internal List<Camp> Camps(IEnumerable<Kill> recentKills, DateTime now)

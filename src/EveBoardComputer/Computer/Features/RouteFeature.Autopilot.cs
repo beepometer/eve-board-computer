@@ -1,4 +1,5 @@
 using EveBoardComputer.Services;
+using EveBoardComputer.Sde;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -193,24 +194,36 @@ public sealed partial class RouteFeature
         private bool SuppressStop(PilotFix fix, RouteWatch.State? route)
             => _campBrake is { Succeeded: true, Resumed: false } brake && brake.OnApproach(fix, route);
 
-        private void CheckCampBrakeClear(PilotFix fix, RouteWatch.State route, DateTime now, RerouteAlerts alerts, bool camped)
+        private void CheckCampBrakeClear(PilotFix fix, RouteWatch.State route, SdeLite sde, DateTime now, RerouteAlerts alerts, bool camped)
         {
-            if (camped || _campBrake is not { Succeeded: true, Cleared: false } brake
-                || !brake.OnApproach(fix, route) || !fix.HasCurrentPosition(now) || !HasBrakeCoverage(brake, now)) return;
+            if (_campBrake is not { Succeeded: true, Resumed: false } brake || !brake.OnApproach(fix, route)) return;
+            if (camped || HasDisplayedCamp(route, sde, now))
+            {
+                brake.Cleared = false;
+                return;
+            }
+            if (brake.Cleared || !fix.HasCurrentPosition(now) || !HasBrakeCoverage(brake, now)) return;
 
             brake.Cleared = true;
             alerts.Add(PrepareCampBrake(brake, cleared: true, now.AddSeconds(30)));
         }
+
+        private bool HasDisplayedCamp(RouteWatch.State route, SdeLite sde, DateTime now)
+            => _owner._killfeed.GateReports(RouteWatch.TravelLegs(route.Systems, route.Index, 1), sde, now)
+                .Any(report => report.Crossing == 1 && report.IndicatesCamp);
 
         internal bool IsCampBrakeCurrent(AlertDelivery delivery)
         {
             lock (_routeGate)
             {
                 var now = Now;
+                var fix = Fix;
                 return _owner._settings.Current.Killfeed && _campBrake is { Succeeded: true } brake
-                    && brake.IncidentId == delivery.Incident && brake.OnApproach(Fix, Watch.Current) && Fix.HasCurrentPosition(now)
+                    && brake.IncidentId == delivery.Incident && Watch.Current is { } route
+                    && brake.OnApproach(fix, route) && fix.HasCurrentPosition(now)
                     && (delivery.Stage == 1 ? !brake.Cleared && _routeWarning is { Braked: true }
                         : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1 && HasBrakeCoverage(brake, now)
+                            && fix.Sde is { } sde && !HasDisplayedCamp(route, sde, now)
                             && !HasHostileGateIntel(HostileGateIntel(delivery.PilotId, now), brake.Position.SystemId, brake.Next));
             }
         }

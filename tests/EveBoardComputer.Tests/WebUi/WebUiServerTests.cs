@@ -308,6 +308,29 @@ public sealed class WebUiServerTests : IDisposable
     }
 
     [Fact]
+    public void PairingPrefersLanAdaptersOverVirtualAdaptersInAnyDiscoveryOrder()
+    {
+        const string lan = "local network";
+        var adapters = new (IPAddress Address, string Kind, string Name, string Description, bool HasGateway)[]
+        {
+            (IPAddress.Parse("172.16.0.3"), lan, "vEthernet (Default Switch)", "", true),
+            (IPAddress.Parse("10.0.0.2"), lan, "Ethernet 2", "Hyper-V Virtual Ethernet Adapter", true),
+            (IPAddress.Parse("10.0.0.3"), lan, "DockerNAT", "", true),
+            (IPAddress.Parse("10.0.0.4"), lan, "WSL", "", true),
+            (IPAddress.Parse("10.1.0.1"), lan, "Ethernet", "", false),
+            (IPAddress.Parse("192.168.1.5"), lan, "Wi-Fi", "", true),
+            (IPAddress.Parse("172.22.1.5"), lan, "Ethernet 3", "", true),
+            (IPAddress.Parse("100.64.0.10"), "Tailscale", "Tailscale", "Tailscale Tunnel", false),
+        };
+
+        var ordered = WebUiServer.OrderAddresses(8790, adapters);
+        Assert.Equal(ordered.ToArray(), WebUiServer.OrderAddresses(8790, adapters.Reverse()).ToArray());
+        Assert.Equal(("http://172.22.1.5:8790", lan), ordered.First(a => a.Kind == lan));
+        Assert.Equal(("http://100.64.0.10:8790", "Tailscale"), Assert.Single(ordered, a => a.Kind == "Tailscale"));
+        Assert.Equal(("http://10.1.0.1:8790", lan), WebUiServer.OrderAddresses(8790, adapters.Take(5))[0]);
+    }
+
+    [Fact]
     public async Task UserspaceTailscaleAddressPairsThroughLoopbackOnlyWhileEnabled()
     {
         using var services = CreateServices();

@@ -149,11 +149,11 @@ public sealed partial class RouteFeature : IBoardFeature
     {
         // A departure report in the current system belongs to the first crossing.
         var byCrossing = route.Reports.Where(report => report.Kind != "crossing")
-            .ToLookup(report => report.Jumps + (report.Side == "departure" ? 1 : 0));
+            .ToLookup(report => report.Crossing);
         return route.Ahead.Select((system, index) =>
         {
             var reports = byCrossing[index + 1];
-            var camp = reports.Where(report => report.Kind is "likely_camp" or "possible_camp" or "intel_report")
+            var camp = reports.Where(report => report.IndicatesCamp)
                 .OrderByDescending(report => warning?.Crossing == index + 1 && report.Side == warning.CampSide)
                 .ThenByDescending(report => report.Kind == "likely_camp")
                 .ThenByDescending(report => report.At).FirstOrDefault();
@@ -438,7 +438,7 @@ public sealed partial class RouteFeature : IBoardFeature
         private bool[] CheckedCrossings(RouteWatch.State route, int horizon, DateTime now)
         {
             var systems = route.Systems.Skip(route.Index).Take(horizon + 1).ToArray();
-            var from = now.AddMinutes(-45);
+            var from = now.AddMinutes(-ThreatField.CampWindowMinutes);
             var through = now - KillfeedFeature.Freshness;
             if (_owner._killfeed.CoversRoute(systems, from, through))
                 return Enumerable.Repeat(true, systems.Length - 1).ToArray();
