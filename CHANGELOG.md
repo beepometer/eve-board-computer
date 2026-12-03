@@ -4,41 +4,55 @@
 
 ### Settings and assistants
 - Abyss check is alpha and off by default (`Abyss:Enabled`).
+- On macOS, start the engine and connect an Assistant from the command line. Pair the phone board over LAN or Tailscale.
 - Settings → Alerts → Intel channels supports channel name matches, system aliases, report expiry, last matching lines, and a paste test.
 - Away push lists deadlines first and previews the exact test message before sending.
-- Settings → Alerts offers optional Windows speech for urgent alerts, with volume and a sample.
+- Settings → Alerts offers optional speech with volume and a sample. Kokoro's George voice is the default, with Nicole and System as alternatives; the system voice speaks while the model downloads.
 - `eve_computer` reads status, alerts, Route Watch, and reviews. `eve_computer_write` handles settings changes, speech, route changes, and accepting proposals.
-- Mail, contact, fleet, and calendar tools require EVE permission and advertise destructive writes to the Assistant client for per-call approval. Fleet and calendar each have a separate read tool.
+- The default Assistant catalogue lists flight tools and actions. Use `eve_lookup` for answers with sources, including CCP patch notes, and `eve_tool_index` to find other tools. The native profile lists every enabled tool directly.
+- Mail, contact, fleet, and calendar tools require EVE permission and advertise destructive writes to the Assistant client for per-call approval. Read fleet details with `eve_fleet` and calendar events with `eve_me_esi`.
 
 ### Visual workflows
 - The desktop rail opens Ship, Route, Scans, Fights, Trading, Timers, and Settings. Ship shows the pilot, ship, location, and live cue. Readiness moved to Settings → Diagnostics.
 - Route → Mission tracks the mission and Ship shows the next trigger. Fights lists encounters with logged damage graphs and timelines.
 - Timers holds deadlines, order exceptions, and contract matches across linked characters. Use History for past events.
+- Important war, attack, kill, and structure notifications also alert for watched alts and name the character they belong to.
+- The phone board reconnects when a slot for live updates becomes available again.
 - Opening a contract shows ESI errors inline and confirms when EVE acknowledges the request.
+- Trading hides a haul's executable prices when a supporting order expires. Executable quotes skip expired orders and can suggest a smaller load when a bid's minimum is too high.
 - Removed the web Trust and Tools pages and remote audio controls. Audio is optional on the PC.
 
 ### Threats ahead
-- Camps on your route: set a destination with `eve_set_destination` and, while your jumps follow the route, the board computer checks the next three gates and warns before you jump into a camp ("Camp likely on the Kedama gate in Okkamon, two jumps ahead"), or of a recent kill on one of them. CCP's API does not show a route set in the game itself, so only routes set through EVE Board Computer are watched; it works out from your jumps whether the client flies the shorter or the safer route. `eve_computer action=route` shows what it is watching.
+- Choose Watch only or Set destination & watch in Route to get warnings about camps and recent kills on the next three gates. `eve_computer action=route` shows what the board is watching.
+- Faster reports from killmail.stream and EVE-KILL can warn you sooner, and a single kill with a strong camp pattern can raise a warning. EVE-CYNO cross-checks ask for a region and match watched gates on your computer.
+- The phone shows a green NO KILLS cue only when every listed gate has coverage and no kills reported. Route checks show the time through which kills were checked.
+- A waypoint change can stop EVE's autopilot. The board reports stops on watched routes and reminds you to re-engage.
+- Camp brake is on by default and can stop autopilot before the next camped gate on a route the board set. The re-engage cue waits for killfeed coverage of both sides since the brake and for the camp warning to clear.
+- Hostile intel in your system or one jump away is spoken when speech is on and can reach your paired phone and away push without taking over another live alert.
+- System-entry reports still show available player-kill data during an ESI outage and leave NPC-only kills out of the player count.
+- Wormhole shortcuts show the signature you need to leave Thera or Turnur, as well as the signature on the arrival side.
 - Usually busy at this hour: zKillboard's kill heatmap per system (by weekday and hour) becomes a weekly-cached profile for the systems you frequent or route through. Camps in usually busy systems count as likelier, and `eve_route_danger` says which systems on the route are usually busy (or quiet) at this hour. At most one lookup per system a week and 40 a day; never a crawl. Kept in `hazard-prior.json` in the data folder.
-- Intel reporters: the board computer learns how often each intel-channel reporter's reports were confirmed (a kill in that system soon after, or another reporter) and gives intel alerts that confidence; reports from someone seldom right interrupt less. `eve_computer action=intel` lists them. The names stay on this PC (`intel-reporters.json`).
+- `eve_computer action=intel` shows repeated intel reports and matches to nearby player kills. Reports with missing feed coverage are counted separately, and reporter names are stored locally (`intel-reporters.json`).
 
 ### One engine, one settings path
-- The tray (or `--computer`) is the only host of the board computer. Claude's MCP process no longer runs the engine: it asks the tray over a per-user named pipe (`EveBoardComputer-<your SID>`, current user only). `eve_session`, `eve_computer status/alerts`, `eve://pilot/now` and `eve://alerts/recent` now show the tray's live state.
-- When no board computer answers, Claude's process starts `eve-board-computer.exe --computer --on-demand` in the background; it exits if another one is already active and hands over when the tray starts.
+- The Assistant and the board share one engine, hosted by the Windows tray or `--computer`. `eve_session`, `eve_computer status/alerts`, `eve://pilot/now` and `eve://alerts/recent` show the live state from that engine.
+- When no board computer answers, the Assistant's MCP process starts the engine in the background. On Windows, the tray takes over when it starts.
 - Spoken lines keep the time they were raised; lines that waited too long (urgent 30 s, notable 2 min, `say` 1 min) are dropped instead of spoken late.
-- Settings: one store with one validation path for the tray, the phone page and Claude. Changes are made on a copy and swapped in whole, so a failed change never leaves half-applied settings. Only the engine host writes `computer.json`; Claude's changes go through the tray, so the tray always wins. Settings shown to Claude hide the push URL and module approval hashes.
+- The board and Assistant share settings. A failed update leaves the previous settings intact, and settings shown to the Assistant omit the push URL and module approval hashes.
 
 ### Data files and caches
+- Public contract searches and watches use EVE Ref snapshots by default. Results from `eve_contract_deals` show the snapshot age. Choose ESI with `ContractSource` to use a cache that fills in the background and reports its coverage.
+- Build-cost lookups return faster; repeated sovereignty lookups reuse cached names.
 - The push URL and optional-module approvals are stored in `computer-private.json`.
 - After "Update static data" every cache built from it reloads (NPC catalog, epic arcs, wormhole and signature tables, fitting data), in the tray and in Claude's process, without a restart. The danger baseline reloads when refreshed. Contract structure names are looked up again after a few hours.
 - Faster start: the static-data cache is split into a core part (types, groups, categories, skills, map, gates, stations, regions, corporations, wormholes), read at start, and a tools part (missions, agents, reprocessing, manufacturing, masteries, certificates, implants), read the first time a tool needs it. The core loads in about half the time and holds about 16 MB instead of 28 MB. The cache files are now `sde-core.json.gz` and `sde-tools.json.gz`, built once on the first start after the update (the old `sde-lite.json.gz` is left for older versions and can be deleted).
 - The fight assistant's NPC catalog loads in the background on the first combat line instead of at every start.
 
 ### Fight assistant (#37)
+- Live combat calls report player tackle or player fire, estimated time to hull, and low capacitor. Hit quality and other estimates are available in Fights after combat.
 - The range-from-hit-quality estimate uses the fit's real turret numbers (optimal, falloff, tracking and signature resolution from the fitting engine). Tracking problems close in are now seen; before, the tracking part of the formula was about a thousand times too small.
-- The "hits are grazing" call fires on weak hits as a share of your hits (60% of the last 30 shots' hits). The old trigger (35% of all shots) was almost unreachable under the hit roll. The "missing a lot" call no longer fires on misses that the weak hits already explain as range.
-- Wave calls count the NPCs: the paper damage uses the mission plan's count of each name, else a confident count from their fire, else one each, and says which. The mission planner now keeps the wiki's range counts ("2-3", about one row in eight). Before, those rows were dropped from the wave's damage, clear time and kill order.
-- Ammo advice for projectile and hybrid turrets and missile launchers, like the laser crystal advice: "EM hole. EMP." This is said only when another charge kills the NPCs on you at least 12% faster, once per damage type per fight.
+- Tank estimates apply logged remote repairs to the shield, armor, or hull layer they restored.
+- The mission planner keeps spawn ranges like "2-3" and uses each wave's own damage mix to estimate how long your tank will hold.
 - Mission sentries: the wiki's spellings "Tower Sentry Blood Raider II", "Tower Sentry Blood I" and "Tower Sentry III" (no faction) resolve to the static data's tower sentries.
 
 ## 1.0.0 — first release
