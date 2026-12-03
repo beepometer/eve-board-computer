@@ -182,7 +182,7 @@ internal sealed class SdeGenerationChangedException() : IOException("The request
 /// <summary>
 /// Loads the SDE subset, building its core and generation-specific tools caches from sde.zip on
 /// first use (or when the zip is newer). Only the core file is read up front; the tools file is read
-/// when a caller first touches a tools property. Read-only; never downloads by itself.
+/// when a caller first touches a tools property. The MCP host can request a download when data is missing.
 /// </summary>
 public sealed class SdeService
 {
@@ -199,6 +199,8 @@ public sealed class SdeService
     private volatile SdeLite? _data;
     private readonly object _publication = new();
     private int _revision;
+
+    internal Action? StartMissingDownload { get; init; }
 
     public SdeService(SdeOptions options, ILogger<SdeService> logger)
     {
@@ -475,11 +477,18 @@ public sealed class SdeService
         }
 
         if (source is null)
-            throw new ArgumentException($"EVE static data not found. Download https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip to {ZipPath}.");
+            throw new ArgumentException(MissingDataMessage($"EVE static data not found. Download https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip to {ZipPath}."));
         _logger.LogInformation("Building SDE cache from {Zip}", ZipPath);
         var data = BuildFromZip(ZipPath, ct);
         Save(data, data.Source!);
         return data;
+    }
+
+    internal string MissingDataMessage(string fallback)
+    {
+        if (StartMissingDownload is not { } start) return fallback;
+        start();
+        return "EVE static data is missing. The download has started. Retry shortly.";
     }
 
     private SdeToolsPart LoadTools(SdeLite core, string source)

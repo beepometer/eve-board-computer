@@ -8,6 +8,7 @@ using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.DependencyInjection;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Setup;
+using EveBoardComputer.Tools;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -23,31 +24,85 @@ public sealed class DataSetupTests : IDisposable
     }
 
     [Fact]
-    public async Task McpStartupDownloadsMissingStaticDataWithoutStartingTheEngine()
+    public void McpDoesNotRegisterAHostedStaticDataDownload()
+    {
+        var builder = McpBuilder();
+        Assert.DoesNotContain(builder.Services, service => service.ServiceType == typeof(IHostedService)
+            && service.ImplementationType == typeof(McpDataSetup));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task McpToolsDownloadOnlyMissingStaticDataOnDemand(bool sdeInstalled)
     {
         var tables = WormholeTables();
-        var setup = NewSetup(NewSde(), (request, _) =>
+        var builder = McpBuilder();
+        var sde = NewSde();
+        if (sdeInstalled)
         {
+            Directory.CreateDirectory(_paths.Sde);
+            File.WriteAllBytes(sde.ZipPath, SdeZip(42));
+        }
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sdeRequests = 0;
+        var setup = NewSetup(sde, async (request, ct) =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(ct);
             var uri = request.RequestUri!;
-            return Task.FromResult(Response(uri.Host == "developers.eveonline.com" ? SdeZip(42)
-                : System.Text.Encoding.UTF8.GetBytes(tables.GetValueOrDefault(Path.GetFileName(uri.AbsolutePath), "MIT"))));
+            if (uri.Host == "developers.eveonline.com")
+            {
+                Interlocked.Increment(ref sdeRequests);
+                return Response(SdeZip(42));
+            }
+            return Response(System.Text.Encoding.UTF8.GetBytes(tables.GetValueOrDefault(Path.GetFileName(uri.AbsolutePath), "MIT")));
         });
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
-        builder.Configuration["DataPath"] = _paths.Root;
-        builder.AddEveCore().AddMcpSurface().AddRemoteBoardComputer();
+        setup.Updated += kind => { if (kind == StaticDataKind.Wormholes) finished.TrySetResult(); };
         builder.Services.AddSingleton(setup);
         using var host = builder.Build();
-        var startup = Assert.Single(host.Services.GetServices<IHostedService>().OfType<McpDataSetup>());
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var toolSde = host.Services.GetRequiredService<SdeService>();
+        var wormholes = host.Services.GetRequiredService<WormholeStore>();
+        var dogma = host.Services.GetRequiredService<DogmaService>();
+        Assert.False(started.Task.IsCompleted);
 
-        await startup.StartAsync(stop.Token);
-        try { await startup.ExecuteTask!.WaitAsync(stop.Token); }
-        finally { await startup.StopAsync(CancellationToken.None); }
+        try
+        {
+            if (sdeInstalled)
+                await NavTools.Exploration(toolSde, wormholes, dogma, NavTools.ExplorationKind.Signature, "Test Site", ct: stop.Token);
+            else
+            {
+                var results = await Task.WhenAll(Enumerable.Range(0, 3)
+                    .Select(_ => IntelTools.DScan(toolSde, "Test Hull\tTest Hull\t-", stop.Token)));
+                Assert.All(results, result => Assert.Contains("download has started", result));
+            }
+            await started.Task.WaitAsync(stop.Token);
+            using var replay = new ReplayEngine(DateTime.UtcNow, new ComputerConfig());
+            var status = await ComputerTools.Computer(replay.Get<IBoardComputerView>(), ct: stop.Token, setup: setup);
+            Assert.Contains("static_data_setup", status);
+            Assert.Contains(sdeInstalled ? "Downloading wormhole statics" : "Downloading CCP static data", status);
+        }
+        finally { release.TrySetResult(); }
+        await finished.Task.WaitAsync(stop.Token);
 
         Assert.Null(host.Services.GetService<BoardComputer>());
         Assert.Null(setup.DownloadProblem);
-        Assert.Equal(42, setup.SdeBuild);
+        Assert.Equal(sdeInstalled ? 0 : 1, sdeRequests);
+        Assert.Equal(42, (await toolSde.GetAsync(stop.Token)).Build);
         Assert.True(setup.StaticsInstalled);
+    }
+
+    private HostApplicationBuilder McpBuilder()
+    {
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
+        builder.Configuration["DataPath"] = _paths.Root;
+        builder.Configuration["Sde:Path"] = _paths.Sde;
+        builder.Services.AddDataServices(_paths);
+        builder.AddEveCore().AddMcpSurface().AddRemoteBoardComputer();
+        return builder;
     }
 
     [Fact]

@@ -40,6 +40,7 @@ public sealed class SettingsStore : IDisposable
     private string? _lastWritten;
     private string? _lastWrittenPrivate;
     private bool _loadFailed;
+    private bool _readFailed;
     private volatile bool _frozen;
     private bool _disposed;
 
@@ -72,24 +73,37 @@ public sealed class SettingsStore : IDisposable
     public ComputerConfig Update(Action<ComputerConfig> change, string actor = "You", WriteSource source = WriteSource.Manual)
     {
         using var owner = _engineOwned && !_frozen ? Ownership.TryEnter() ?? throw new EngineInactiveException() : null;
-        ComputerConfig next;
-        lock (_write)
+        var changed = false;
+        try
         {
-            var previous = _current;
-            next = Clone(previous);
-            change(next);
-            Normalize(next);
-            try { Save(next); }
-            catch (IOException)
+            lock (_write)
             {
-                Written?.Invoke(actor, source, previous, next, "Failed");
-                throw;
+                if (!_frozen && (_loadFailed || _readFailed))
+                {
+                    try { changed = ReloadCore(canRecover: true); }
+                    catch (Exception ex) when (IsConfigError(ex))
+                    {
+                        RecordLoadFailure(ex);
+                        throw new SettingsLoadException(ex);
+                    }
+                }
+                var previous = _current;
+                var next = Clone(previous);
+                change(next);
+                Normalize(next);
+                try { Save(next); }
+                catch (IOException)
+                {
+                    Written?.Invoke(actor, source, previous, next, "Failed");
+                    throw;
+                }
+                _current = next;
+                if (!_frozen) Written?.Invoke(actor, source, previous, next, "Changed");
+                changed = true;
+                return next;
             }
-            _current = next;
-            if (!_frozen) Written?.Invoke(actor, source, previous, next, "Changed");
         }
-        Changed?.Invoke();
-        return next;
+        finally { if (changed) Changed?.Invoke(); }
     }
 
     internal void LoadForOwner()
@@ -294,12 +308,12 @@ public sealed class SettingsStore : IDisposable
             if (!TryReadSettings(canRecover, out var main, out var secret))
                 return new ComputerConfig();
             var config = Parse(main, secret);
-            _loadFailed = false;
+            _loadFailed = _readFailed = false;
             return config;
         }
         catch (Exception ex) when (IsConfigError(ex))
         {
-            _loadFailed = true;
+            MarkLoadFailure(ex);
             _logger?.LogWarning(ex, "Settings rejected at startup; using defaults. Fix the settings files to reload them");
             return new ComputerConfig();
         }
@@ -344,13 +358,24 @@ public sealed class SettingsStore : IDisposable
     }
 
     private static bool IsFileError(Exception ex) => ex is IOException or UnauthorizedAccessException;
-    private static bool IsConfigError(Exception ex) => IsFileError(ex) || ex is JsonException or ArgumentException;
+    private static bool IsParseError(Exception ex) => ex is JsonException or ArgumentException;
+    private static bool IsConfigError(Exception ex) => IsFileError(ex) || IsParseError(ex);
+
+    private void MarkLoadFailure(Exception ex)
+    {
+        if (IsParseError(ex)) _loadFailed = true;
+        else _readFailed = true;
+    }
+
+    private void RecordLoadFailure(Exception ex)
+    {
+        MarkLoadFailure(ex);
+        _logger?.LogWarning(ex, "{Message}", SettingsLoadException.Describe(ex));
+    }
 
     private void Save(ComputerConfig c)
     {
         if (_path is null || _privatePath is null || _pendingPath is null || _frozen) return;
-        const string loadError = "Settings could not be loaded. Fix computer.json or computer-private.json and reload settings before trying again.";
-        if (_loadFailed) throw new IOException(loadError);
         string? previous, previousPrivate;
         try
         {
@@ -363,9 +388,8 @@ public sealed class SettingsStore : IDisposable
         }
         catch (Exception ex) when (IsConfigError(ex))
         {
-            _loadFailed = true;
-            _logger?.LogWarning(ex, "Settings reload rejected; fix the settings files and save them again");
-            throw new IOException(loadError, ex);
+            RecordLoadFailure(ex);
+            throw new SettingsLoadException(ex);
         }
         try
         {
@@ -424,7 +448,10 @@ public sealed class SettingsStore : IDisposable
         var pending = JsonSerializer.Deserialize<PendingSave>(journal) ?? throw new JsonException("Invalid settings journal.");
         var secret = ReadText(_privatePath);
         if (secret is null || Hash(secret) != pending.PrivateHash)
+        {
+            Parse(ReadText(_path), secret);
             RestorePublic(_path, pending.PreviousPublic);
+        }
         // Fail before a new save if the old journal cannot be removed.
         File.Delete(_pendingPath);
     }
@@ -540,29 +567,30 @@ public sealed class SettingsStore : IDisposable
         lock (_write)
         {
             if (_path is null || _frozen || _disposed) return;
-            try
-            {
-                if (!TryReadSettings(!_engineOwned || owner is not null, out var text, out var secret)
-                    || !_loadFailed && (text is null || text == _lastWritten && secret == _lastWrittenPrivate))
-                    return;
-                afterRead?.Invoke();
-                var next = Parse(text, secret);
-                _loadFailed = false;
-                _lastWritten = text;
-                _lastWrittenPrivate = secret;
-                var previous = _current;
-                _current = next;
-                if (!_engineOwned || owner is not null)
-                    Written?.Invoke("You", WriteSource.Manual, previous, next, "Changed");
-            }
+            try { if (!ReloadCore(!_engineOwned || owner is not null, afterRead)) return; }
             catch (Exception ex) when (IsConfigError(ex))
             {
-                _loadFailed = true;
-                _logger?.LogWarning(ex, "Settings reload rejected; fix the settings files and save them again");
+                RecordLoadFailure(ex);
                 return;
             }
         }
         Changed?.Invoke();
+    }
+
+    private bool ReloadCore(bool canRecover, Action? afterRead = null)
+    {
+        if (!TryReadSettings(canRecover, out var text, out var secret)
+            || !_loadFailed && !_readFailed && (text is null || text == _lastWritten && secret == _lastWrittenPrivate))
+            return false;
+        afterRead?.Invoke();
+        var next = Parse(text, secret);
+        _loadFailed = _readFailed = false;
+        _lastWritten = text;
+        _lastWrittenPrivate = secret;
+        var previous = _current;
+        _current = next;
+        if (canRecover) Written?.Invoke("You", WriteSource.Manual, previous, next, "Changed");
+        return true;
     }
 
     public void Dispose()
@@ -578,3 +606,10 @@ public sealed class SettingsStore : IDisposable
 }
 
 internal sealed class EngineInactiveException() : InvalidOperationException("Engine is inactive. Try again when it starts.") { }
+
+internal sealed class SettingsLoadException(Exception cause) : IOException(Describe(cause), cause)
+{
+    internal static string Describe(Exception cause) => cause is JsonException or ArgumentException
+        ? "Fix computer.json or computer-private.json and save it; changes apply automatically."
+        : "Settings files could not be read. Try again shortly.";
+}

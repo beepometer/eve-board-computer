@@ -16,7 +16,7 @@ public sealed class EveLogOptions
         : Path;
 }
 
-public enum LogKind { Game, Chat, Market, Fleet }
+public enum LogKind { Game, Chat, Fleet = 3 }
 
 /// <summary>One log file: who wrote it, when, and (for chat) which channel.</summary>
 public sealed record LogFileInfo(
@@ -43,7 +43,6 @@ public sealed partial class EveLogService
     {
         LogKind.Game => "Gamelogs",
         LogKind.Chat => "Chatlogs",
-        LogKind.Market => "Marketlogs",
         LogKind.Fleet => "Fleetlogs",
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
@@ -159,17 +158,6 @@ public sealed partial class EveLogService
                 }
             }
         }
-        else if (kind is LogKind.Market)
-        {
-            // "<Region>-<Item>-<yyyy.MM.dd HHmmss>.txt"
-            var m = MarketFileName().Match(file.Name);
-            if (m.Success)
-            {
-                channel = $"{m.Groups[1].Value} / {m.Groups[2].Value}";
-                started = DateTime.TryParseExact(m.Groups[3].Value, "yyyy.MM.dd HHmmss", CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var t) ? t : null;
-            }
-        }
 
         var idMatch = CharacterIdSuffix().Match(file.Name);
         long? charId = idMatch.Success && long.TryParse(idMatch.Groups[1].Value, NumberStyles.None,
@@ -270,9 +258,6 @@ public sealed partial class EveLogService
 
     [GeneratedRegex(@"(?:^|_)\d{8}_\d{6}_(\d{6,})\.txt$")]
     private static partial Regex CharacterIdSuffix();
-
-    [GeneratedRegex(@"^(.+?)-(.+)-(\d{4}\.\d\d\.\d\d \d{6})\.txt$")]
-    private static partial Regex MarketFileName();
 
     internal const int GameFileScanLimit = 1000;
 

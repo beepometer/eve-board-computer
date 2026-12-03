@@ -91,7 +91,7 @@ internal sealed class ToolCatalogue
         new("eve_item_catalog", ToolTier.Extended, "reference", "Look up item types, groups, categories and dogma definitions."),
         new("eve_logs_chat", ToolTier.Extended, "logs", "Read a local chat file or the latest session for a channel."),
         new("eve_logs_gamelog", ToolTier.Extended, "logs", "Summarize game log sessions or read filtered lines."),
-        new("eve_logs_list", ToolTier.Extended, "logs", "List recent game, chat, market export and fleet files."),
+        new("eve_logs_list", ToolTier.Extended, "logs", "List recent game, chat and fleet files."),
         new("eve_map", ToolTier.Extended, "navigation", "Look up regions, constellations, systems, stations and celestial objects."),
         new("eve_me_activities", ToolTier.Extended, "activities", "Read a pilot's LP, standings and faction warfare activity."),
         new("eve_me_esi", ToolTier.Extended, "pilot", "Read raw authenticated character or corporation ESI data, including calendar events."),

@@ -204,12 +204,29 @@ public sealed class WormholeStore : IStaticDataCache
     public DataPathOptions Paths { get; }
     public string Folder { get; }
     public StaticDataKind Kind => StaticDataKind.Wormholes;
+    internal Action? StartMissingDownload { get; set; }
 
     /// <summary>WormholeSystems' tables, or null when not downloaded yet.</summary>
-    public WormholeData? Data => _data.Get();
+    public WormholeData? Data
+    {
+        get
+        {
+            var data = _data.Get();
+            if (data is null) StartMissingDownload?.Invoke();
+            return data;
+        }
+    }
 
     /// <summary>Pathfinder's system → static wormhole types (empty when not downloaded yet).</summary>
-    public IReadOnlyDictionary<long, List<long>> Statics => _statics.Get() ?? NoStatics;
+    public IReadOnlyDictionary<long, List<long>> Statics
+    {
+        get
+        {
+            var statics = _statics.Get();
+            if (statics is null) StartMissingDownload?.Invoke();
+            return statics ?? NoStatics;
+        }
+    }
 
     public void Reset()
     {

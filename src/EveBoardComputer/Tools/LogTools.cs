@@ -14,10 +14,10 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly, OpenWorld = false)]
 public static class LogTools
 {
-    [McpServerTool(Name = "eve_logs_list"), Description("List local game, chat, market-export and fleet files, newest first.")]
+    [McpServerTool(Name = "eve_logs_list"), Description("List local game, chat and fleet files, newest first.")]
     public static Task<string> ListLogs(
         EveLogService logs,
-        [Description("all | game | chat | market | fleet")] string kind = "all",
+        [Description("all | game | chat | fleet")] string kind = "all",
         [Description(ToolProjection.LimitParam)] int? limit = null,
         [Description(ToolProjection.CursorParam)] string? cursor = null,
         CancellationToken ct = default)
@@ -253,9 +253,8 @@ public static class LogTools
         "all" or null or "" => Enum.GetValues<LogKind>(),
         "game" => [LogKind.Game],
         "chat" => [LogKind.Chat],
-        "market" => [LogKind.Market],
         "fleet" => [LogKind.Fleet],
-        _ => throw new ArgumentException("kind must be 'all', 'game', 'chat', 'market' or 'fleet'.", nameof(kind))
+        _ => throw new ArgumentException("kind must be 'all', 'game', 'chat' or 'fleet'.", nameof(kind))
     };
 
     internal static void EnsureFolder(EveLogService logs)

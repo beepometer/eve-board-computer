@@ -154,7 +154,7 @@ public sealed class SdeTables
     {
         var zipPath = _sde.ZipPath;
         if (!File.Exists(zipPath))
-            throw new InvalidOperationException("EVE static data is not installed yet (it downloads on first start).");
+            throw new InvalidOperationException(_sde.MissingDataMessage("EVE static data is not installed yet."));
         using var archive = SdeService.OpenArchive(zipPath);
         using var zip = new ZipArchive(archive);
         var entry = zip.Entries.FirstOrDefault(e => e.Name.Equals(table + ".jsonl", StringComparison.OrdinalIgnoreCase))

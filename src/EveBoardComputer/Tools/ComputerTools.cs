@@ -6,6 +6,7 @@ using EveBoardComputer.Computer;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Services;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Setup;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
@@ -27,7 +28,8 @@ public static class ComputerTools
         [Description("Trip ID for watches.")] Guid? tripId = null,
         [Description("JSON Pointer from detail_fields.")] string? detail = null,
         [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null)
+        [Description("next_cursor from the same request.")] string? cursor = null,
+        DataSetup? setup = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var part = action.Trim().ToLowerInvariant();
@@ -60,6 +62,12 @@ public static class ComputerTools
                 "trust" => await computer.TrustAsync("trust", 10, ct),
                 _ => throw new ArgumentException("Use status, alerts, route, fight, fight_share, debrief, autopsy, intel, trust, board, receipts or watches.", nameof(action))
             };
+            if (part == "status" && (setup?.Progress ?? setup?.DownloadProblem) is { } setupStatus)
+            {
+                var status = JsonSerializer.SerializeToNode(record, CompactJson.Options)!.AsObject();
+                status["static_data_setup"] = setupStatus;
+                record = status;
+            }
             var data = JsonSerializer.SerializeToElement(record, CompactJson.Options);
             var routePilot = part == "route" && data.TryGetProperty("pilot_id", out var pilot)
                 && pilot.ValueKind == JsonValueKind.Number && pilot.TryGetInt64(out var pilotId)

@@ -121,7 +121,11 @@ public static class StaticDataServices
         }
         services.AddSingleton(paths);
         services.AddSingleton(danger);
-        services.AddSingleton(wormholes);
+        services.AddSingleton(sp =>
+        {
+            wormholes.StartMissingDownload = Setup.McpDataSetup.DownloadStarter(sp);
+            return wormholes;
+        });
         services.AddSingleton(sp =>
         {
             var npcs = new NpcCatalogStore(sp.GetRequiredService<SdeService>());
@@ -130,7 +134,7 @@ public static class StaticDataServices
         });
         services.AddSingleton<EpicArcStore>();
         services.AddSingleton<IStaticDataCache>(danger);
-        services.AddSingleton<IStaticDataCache>(wormholes);
+        services.AddSingleton<IStaticDataCache>(sp => sp.GetRequiredService<WormholeStore>());
         services.AddSingleton<IStaticDataCache>(sp => sp.GetRequiredService<NpcCatalogStore>());
         services.AddSingleton<IStaticDataCache>(sp => sp.GetRequiredService<EpicArcStore>());
         return services;

@@ -49,9 +49,7 @@ public static class DScanAnalyzer
     {
         var entries = DScanParser.Parse(scan).Select(e =>
         {
-            var type = e.TypeId is { } id ? sde.Types.GetValueOrDefault(id) : null;
-            if (type is null && sde.TypeByName.TryGetValue(e.Type, out var namedId))
-                type = sde.Types.GetValueOrDefault(namedId);
+            var type = ResolveType(e, sde);
             var group = type is not null ? sde.Groups.GetValueOrDefault(type.GroupId) : null;
             return (e.Name, e.Type, Group: group?.Name ?? "", Category: group?.CategoryId, DistanceKm: e.Km);
         }).ToList();
@@ -99,5 +97,11 @@ public static class DScanAnalyzer
             entries.Where(e => e.Category is 65 or 23 or 40).GroupBy(e => e.Type).Select(g => $"{g.Key} x{g.Count()}").ToList(),
             ships.Where(s => s.DistanceKm is not null).Select(s => (double?)Math.Round(s.DistanceKm!.Value / au, 2)).DefaultIfEmpty(null).Min(),
             unknown.Select(e => e.Type).Distinct().Take(10).ToList() is { Count: > 0 } u ? u : null);
+    }
+
+    internal static SdeType? ResolveType(DScanParser.Entry entry, SdeLite sde)
+    {
+        var type = entry.TypeId is { } id ? sde.Types.GetValueOrDefault(id) : null;
+        return type ?? (sde.TypeByName.TryGetValue(entry.Type, out var namedId) ? sde.Types.GetValueOrDefault(namedId) : null);
     }
 }

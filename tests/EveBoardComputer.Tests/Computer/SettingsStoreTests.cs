@@ -265,19 +265,51 @@ public class SettingsStoreTests
             else File.WriteAllText(badPath, badJson);
             using var store = new SettingsStore(publicPath, watch: false);
 
-            var error = Assert.Throws<IOException>(() => store.Update(c => c.Radius = 10));
-            Assert.Contains("reload settings before trying again", error.Message);
+            var error = Assert.ThrowsAny<IOException>(() => store.Update(c => c.Radius = 10));
+            if (!unreadable)
+                Assert.Contains("Fix computer.json or computer-private.json and save it; changes apply automatically.", error.Message);
             Assert.Equal(preserved, File.ReadAllText(otherPath));
             if (unreadable) Assert.True(Directory.Exists(badPath));
             else Assert.Equal(badJson, File.ReadAllText(badPath));
 
             if (unreadable) Directory.Delete(badPath);
             File.WriteAllText(badPath, repaired);
-            store.Reload();
-            Assert.Equal(7, store.Current.Radius);
-            store.Update(c => c.Radius = 10);
+            store.Update(c =>
+            {
+                Assert.Equal(7, c.Radius);
+                c.Radius = 10;
+            });
             Assert.Equal(10, (int)ReadObject(publicPath)["Radius"]!);
             Assert.Equal("AA", (string?)ReadObject(privatePath)["ApprovedModules"]!["reader"]);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("startup")]
+    [InlineData("reload")]
+    [InlineData("update")]
+    public void UpdateRetriesAfterAFileLockWithoutADiskChange(string stage)
+    {
+        var dir = Directory.CreateTempSubdirectory("evebc-settings-");
+        var path = Path.Combine(dir.FullName, "computer.json");
+        try
+        {
+            File.WriteAllText(path, """{"Radius":7}""");
+            using var beforeLock = stage == "startup" ? null : new SettingsStore(path, watch: false);
+            using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            using var duringLock = beforeLock is null ? new SettingsStore(path, watch: false) : null;
+            var store = beforeLock ?? duringLock!;
+            if (stage == "reload") store.Reload();
+            if (stage == "update") Assert.ThrowsAny<IOException>(() => store.Update(c => c.Radius = 10));
+            locked.Dispose();
+
+            store.Update(c =>
+            {
+                Assert.Equal(7, c.Radius);
+                c.Radius = 10;
+            });
+            Assert.Equal(10, (int)ReadObject(path)["Radius"]!);
         }
         finally { dir.Delete(recursive: true); }
     }
@@ -293,7 +325,7 @@ public class SettingsStoreTests
             store.Update(c => c.Radius = 7);
             File.WriteAllText(path, "{");
 
-            Assert.Throws<IOException>(() => store.Update(c => c.Radius = 10));
+            Assert.ThrowsAny<IOException>(() => store.Update(c => c.Radius = 10));
             Assert.Equal("{", File.ReadAllText(path));
             Assert.Equal(7, store.Current.Radius);
         }
@@ -322,7 +354,7 @@ public class SettingsStoreTests
             Assert.Equal(atStartup ? new ComputerConfig().Radius : 7, store.Current.Radius);
             Assert.Same(before, store.Current);
             Assert.Equal(bad, File.ReadAllText(path));
-            Assert.Throws<IOException>(() => store.Update(c => c.Radius = 10));
+            Assert.ThrowsAny<IOException>(() => store.Update(c => c.Radius = 10));
             Assert.Equal(bad, File.ReadAllText(path));
 
             var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

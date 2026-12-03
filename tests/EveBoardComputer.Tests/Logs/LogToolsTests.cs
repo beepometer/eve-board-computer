@@ -20,6 +20,19 @@ public sealed class LogToolsTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
+    [Fact]
+    public async Task ListOmitsMarketExportsAndRejectsTheMarketKind()
+    {
+        const string export = "The Forge-Tritanium-2026.11.28 193506.txt";
+        File.WriteAllText(Path.Combine(_root, "Marketlogs", export), "market export");
+        WriteGamelog("keep.txt", "Test Pilot", $"[ {Now()} ] (info) Undocking");
+
+        var all = await LogTools.ListLogs(_logs);
+        Assert.Contains("keep.txt", all);
+        Assert.DoesNotContain(export, all);
+        Assert.Contains("kind must be", await LogTools.ListLogs(_logs, kind: "market"));
+    }
+
     private static string Now(int minutesAgo = 0) => DateTime.UtcNow.AddMinutes(-minutesAgo).ToString("yyyy.MM.dd HH:mm:ss");
 
     private void WriteGamelog(string name, string listener, params string[] lines)

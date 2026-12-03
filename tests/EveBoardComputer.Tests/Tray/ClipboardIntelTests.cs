@@ -55,9 +55,10 @@ public sealed class ClipboardIntelTests
         for (var i = 1; i <= 7; i++) sde.Types[i] = new($"Hull {i}", 1, true, 1);
         sde.Index();
         var rows = Enumerable.Range(1, 7).Select(i => $"Contact {i}\tHull {i}\t-")
-            .Concat(["Second contact\tHull 1\t-", "Probe\tCombat Scanner Probe\t-", "Unknown\tUnclassified\t-"]);
+            .Concat(["1\tSecond contact\tLocalized hull\t-", "999\tThird contact\tHull 1\t-",
+                "10\tProbe\tHull 2\t-", "Unknown\tUnclassified\t-"]);
 
-        Assert.Equal(["2 × Hull 1", "1 × Hull 2", "1 × Hull 3", "1 × Hull 4", "1 × Hull 5", "2 other identified ships"],
+        Assert.Equal(["3 × Hull 1", "1 × Hull 2", "1 × Hull 3", "1 × Hull 4", "1 × Hull 5", "2 other identified ships"],
             ClipboardIntel.DScanShipLines(string.Join("\n", rows), sde));
     }
 

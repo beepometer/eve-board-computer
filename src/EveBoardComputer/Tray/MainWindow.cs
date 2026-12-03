@@ -258,7 +258,12 @@ internal sealed partial class MainWindow : Form
         }
         catch (Exception ex) when (ex is EngineInactiveException or IOException or UnauthorizedAccessException)
         {
-            Feedback(ex is EngineInactiveException ? "Open the active instance" : "Settings could not be saved", Theme.Bad);
+            Feedback(ex switch
+            {
+                EngineInactiveException => "Open the active instance",
+                SettingsLoadException => ex.Message,
+                _ => "Settings could not be saved"
+            }, Theme.Bad);
             return false;
         }
         finally { _saving = false; }
