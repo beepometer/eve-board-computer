@@ -4,7 +4,7 @@
 
 <h1 align="center">EVE Board Computer</h1>
 
-<p align="center">An EVE Online companion that calls out nearby hostiles, watches the gates ahead and steers autopilot around camps, flags tackle on your phone, reviews your fights from the combat log, tracks orders and deadlines across your alts, and gives Claude, Codex, or another stdio MCP client your live game state.</p>
+<p align="center">An EVE Online companion that watches the gates ahead and steers autopilot around camps, flags tackle on your phone, reviews your fights from the combat log, tracks orders and deadlines across your alts, and gives Claude, Codex, or another stdio MCP client your live game state.</p>
 
 Windows has a desktop board in the system tray. On macOS, run the engine from the terminal and use the phone board or an Assistant for live status.
 
@@ -133,16 +133,12 @@ The three sampled fits have 26–30k EHP against the Confessor’s damage mix. O
 - Check which side of the gate the report covers, its source and age, and how many kills it counts over what span.
 - The phone's green **NO KILLS** cue means every listed gate has killfeed coverage and no kills were reported in the checked window.
 - Choose **Watch only** to get warnings on the route you picked and keep your in-game waypoints.
+- Gate reports from watched intel channels feed route warnings. System intel from those channels goes to the **Inbox**.
+- On Windows, use **Settings → Alerts → Intel channels** to match channel names, add system aliases, or paste a sample line to see how the board reads it.
 - Set `"SystemReports": true` in `computer.json` for a report when you enter a system. It shows reported player kills and adds the ESI hourly totals when available.
 - Ask `eve_wormhole_shortcut` for a route through Thera or Turnur. It gives the entry signature and the signature to scan inside the hub for your exit, when available.
 
 ![Shortest and Safer routes from Amamake to Dammalin, with evidence for a likely camp on the Gulmorogod side of the Amamake gate](docs/images/gate-evidence.png)
-
-## Spoken intel
-
-The board reads your EVE chat logs. When a watched channel reports hostiles in your system or one jump away, it can say “Intel. Tama, one jump out.” The report can also appear on a paired phone, where combat and route cues take priority, and go to away push when **Gate danger** is enabled.
-
-On Windows, add your channel matches under **Settings → Alerts → Intel channels**. You can add system aliases and paste a sample line to see how the board reads it. Turn on **Speak urgent alerts** under **Settings → Alerts**. Pick a voice and volume under **Settings → Alerts**. On macOS, use the speech settings in the [Mac quick start](#mac-quick-start).
 
 ## Combat on your phone
 
@@ -172,7 +168,9 @@ Open **Trading → Opportunities → Contracts** on Windows to search for items,
 
 Searches and contract watches default to **EVE Ref**. Its public contract snapshots include the contents and are published about every 30 minutes. The board filters the snapshot locally, and `eve_contract_deals` shows its age. Check the listing in EVE before accepting, since availability can change between snapshots.
 
-To switch sources, use **Settings → Characters → Contract source** on Windows, set `"ContractSource": "Esi"` in `computer.json`, or call `eve_computer_write` with `action="configure"` and `contractSource="Esi"`. Use `EveRef` to switch back. In ESI mode, the running board fetches contract contents in the background. Early searches can be partial, so check the reported coverage. If results say **Board paused**, resume the board to continue fetching.
+To switch sources, use **Settings → Characters → Contract source** on Windows, set `"ContractSource": "Esi"` in `computer.json`, or call `eve_computer_write` with `action="configure"` and `contractSource="Esi"`. Use `EveRef` to switch back.
+
+In ESI mode, the board prefetches contracts around Jita and Amarr in the background. Searches in busy areas or across many systems can return partial results for hours, so check the reported coverage.
 
 ## Alts & timers
 
