@@ -217,7 +217,7 @@ test("the combat route shows STOP and REPORTED, with gate-kill evidence on the s
   assert.match(popover.textContent, /Kedama · the Tama gate.*Before jump/);
 });
 
-test("quiet flight and checked rows show NO KILLS with the existing glyph and green strip", async () => {
+test("an unreported gate suppresses the NO KILLS flight cue while covered rows keep their labels", async () => {
   const ui = board(flight, event);
   await settled();
   ui.click("Close");
@@ -230,12 +230,26 @@ test("quiet flight and checked rows show NO KILLS with the existing glyph and gr
   const strip = ui.find("#route", node => node.attributes.role === "group");
   assert.deepEqual(strip.children.map(cell => cell.attributes.class.trim()), ["checked here", "checked", "unreported"]);
   assert.match(ui.element("#route").textContent, /NisuwaNO KILLS.*NourvukaikenNO KILLS/);
+  assert.match(ui.element("#flight").textContent, /^In space/);
+});
+
+test("a nonempty route with every gate checked and clear shows the NO KILLS glyph in space", async () => {
+  const ui = board(flight, event);
+  await settled();
+  ui.click("Close");
+  const route = { Destination: "Kedama", JumpsLeft: 2, Gates: [
+    { System: "Nisuwa", State: "no_kills", Checked: true },
+    { System: "Kedama", State: "no_kills", Checked: true }
+  ] };
+  ui.status({ ...flight, Route: route });
   assert.equal(ui.element("#flight").textContent, "NO KILLSTama · In space");
   const glyph = ui.find("#flight", node => node.tag === "svg");
   assert.deepEqual(glyph.children.map(shape => shape.tag), ["circle", "path"]);
 
   ui.status({ ...flight, Position: "docked", Route: route });
   assert.match(ui.element("#flight").textContent, /^Docked/);
-  ui.status({ ...flight, Route: { ...route, Gates: [...route.Gates.slice(0, 2), { System: "Kedama", State: "kill" }] } });
+  ui.status({ ...flight, Route: { ...route, Gates: [route.Gates[0], { System: "Kedama", State: "kill" }] } });
+  assert.match(ui.element("#flight").textContent, /^In space/);
+  ui.status({ ...flight, Route: { ...route, Gates: [] } });
   assert.match(ui.element("#flight").textContent, /^In space/);
 });

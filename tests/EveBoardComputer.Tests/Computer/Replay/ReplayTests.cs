@@ -359,7 +359,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Equal("https://zkillboard.com/kill/131000101/", kill.Url);
         Assert.Equal(ReplayEngine.Okkamon, alerts.Single(a => a.RuleId == "intel.clear").SystemId);
 
-        Assert.Equal(["fight.under_fire", "fight.hull_soon", "fight.tackle"], alerts.Where(a => a.Spoken).Select(a => a.RuleId));
+        Assert.Equal(["intel.report", "fight.under_fire", "fight.hull_soon", "fight.tackle"], alerts.Where(a => a.Spoken).Select(a => a.RuleId));
         Assert.Equal(alerts.Where(a => a.Spoken).Select(a => a.Speech ?? a.Text), replay.Speech.All.Select(s => s.Text));
 
         // The pilot followed the game log into Nourvukaiken, with the near systems counted from there

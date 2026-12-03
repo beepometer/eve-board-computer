@@ -1,6 +1,7 @@
 using System.Text;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Tests.Computer.Replay;
+using EveBoardComputer.WebUi;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -86,6 +87,47 @@ public sealed class ChatIntelTests
         Assert.Empty(chat.LastLines());
         pilot.FollowFirst();
         Assert.Single(chat.LastLines());
+    }
+
+    [Theory]
+    [InlineData("Tama +5", "Tama", true)]
+    [InlineData("Kedama +5", "Kedama", true)]
+    [InlineData("Okkamon +5", "Okkamon", false)]
+    [InlineData("Tama clear", "Tama", false)]
+    [InlineData("Tama no hostiles", "Tama", false)]
+    public void OnlyNearbyHostileIntelIsSpokenAndCuesThePhone(string report, string system, bool live)
+    {
+        using var replay = new ReplayEngine(Now, new ComputerConfig { Voice = true, IntelExpiryMinutes = 2 });
+        var computer = replay.Get<BoardComputer>();
+        const long pilotId = 90000001;
+        replay.Pilot.SetWho(new(pilotId, "Test Pilot", "", [], Now));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var offered = new List<Alert>();
+        replay.Get<AlertBus>().OfferPush += offered.Add;
+
+        replay.Chat.HandleIntel("Tama Intel", $"[ 2026.11.29 18:58:15 ] Scout > {report}");
+
+        var alert = Assert.Single(replay.Alerts.All);
+        Assert.Equal(live, alert.Spoken);
+        var cues = WebUiEndpoints.PilotCues(computer, replay.Pilot.Now, null, null, null, []);
+        if (live)
+        {
+            var delivery = Assert.IsType<AlertDelivery>(alert.Delivery);
+            Assert.Equal((pilotId, "Test Pilot", system), (delivery.PilotId, delivery.Pilot, delivery.Place));
+            Assert.Equal(Now.AddSeconds(15), delivery.Expires);
+            Assert.Equal(AwayAlerts.Gate, delivery.Away);
+            Assert.Same(alert, Assert.Single(offered));
+            Assert.Equal(alert.Speech, Assert.Single(replay.Speech.All).Text);
+            var cue = Assert.Single(cues);
+            Assert.Equal(("warning", system), (cue.Tone, cue.Place));
+        }
+        else
+        {
+            Assert.Null(alert.Delivery);
+            Assert.Empty(offered);
+            Assert.Empty(replay.Speech.All);
+            Assert.Empty(cues);
+        }
     }
 
     [Fact]

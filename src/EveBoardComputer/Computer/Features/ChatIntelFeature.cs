@@ -33,13 +33,14 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     private long? _linesPilot;
 
     internal sealed record ChannelLine(string Channel, DateTime Observed, string Speaker, string Message);
+    internal const string HostileReport = "intel.report";
     internal enum IntelStatus { Raw, Clear, Hostile }
     internal sealed record IntelTrigger(long SystemId, int Jumps, IntelStatus Status)
     {
         internal long? GateDestination { get; init; }
         internal bool OnCooldown { get; init; }
         internal int Priority => Status == IntelStatus.Clear ? 0 : Jumps == 0 ? 2 : Jumps <= 2 ? 1 : 0;
-        internal string Rule => Status switch { IntelStatus.Clear => "intel.clear", IntelStatus.Hostile => "intel.report", _ => "intel.raw" };
+        internal string Rule => Status switch { IntelStatus.Clear => "intel.clear", IntelStatus.Hostile => HostileReport, _ => "intel.raw" };
     }
     internal sealed record Preview(string? Problem, DateTime? Expires, IReadOnlyList<IntelTrigger> Triggers);
 
@@ -144,7 +145,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         if (fix.Sde is not { } sde) return;
         foreach (var trigger in preview.Triggers)
         {
-            var alert = RaiseIntel(parsed, trigger, sde.Systems[trigger.SystemId].Name, config, now, fix.Who?.CharacterId);
+            var alert = RaiseIntel(parsed, trigger, sde.Systems[trigger.SystemId].Name, config, now, fix);
             if (trigger.GateDestination is not { } other || parsed.Observed > now
                 || sde.Gates.GetValueOrDefault(trigger.SystemId)?.Contains(other) != true)
                 continue;
@@ -284,7 +285,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         };
     }
 
-    private Alert? RaiseIntel(ChannelLine line, IntelTrigger trigger, string name, ComputerConfig config, DateTime now, long? pilotId)
+    private Alert? RaiseIntel(ChannelLine line, IntelTrigger trigger, string name, ComputerConfig config, DateTime now, PilotFix fix)
     {
         var (systemId, jumps, status) = trigger;
         var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
@@ -293,12 +294,20 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var speech = status == IntelStatus.Clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
         if (status == IntelStatus.Hostile)
             _reporters?.Report(line.Speaker, systemId, now, config.Killfeed);
-        return _alerts.Raise(trigger.Priority, "intel", text, speech, key: IntelKey(trigger), cooldown: TimeSpan.FromSeconds(45),
+        var key = IntelKey(trigger);
+        var cooldown = TimeSpan.FromSeconds(45);
+        var expires = line.Observed.AddMinutes(config.IntelExpiryMinutes);
+        var liveUntil = now.AddSeconds(30);
+        AlertDelivery? delivery = status == IntelStatus.Hostile && jumps <= 1 && fix.Who is { } pilot
+            ? new($"{key}:{pilot.CharacterId}", 1, "Hostiles reported", pilot.CharacterId, pilot.Name, name,
+                line.Observed, expires < liveUntil ? expires : liveUntil, now + cooldown, AwayAlerts.Gate,
+                FromSystem: fix.SystemId, Source: line.Channel)
+            : null;
+        return _alerts.Raise(trigger.Priority, "intel", text, speech, key: key, cooldown: cooldown,
             facts: new AlertFacts(trigger.Rule, null, systemId, name, new
             {
-                channel = line.Channel, speaker = line.Speaker, jumps, observed = line.Observed,
-                expires = line.Observed.AddMinutes(config.IntelExpiryMinutes)
-            }, pilotId), useFollowedPilot: false);
+                channel = line.Channel, speaker = line.Speaker, jumps, observed = line.Observed, expires
+            }, fix.Who?.CharacterId), delivery: delivery, useFollowedPilot: false);
     }
 
     /// <summary>System names or aliases mentioned in a message (1–3 tokens, any case).</summary>
