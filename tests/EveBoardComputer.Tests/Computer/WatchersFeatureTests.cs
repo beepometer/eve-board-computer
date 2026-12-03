@@ -231,6 +231,40 @@ public sealed class WatchersFeatureTests
     }
 
     [Fact]
+    public async Task ImportantNotificationsAlertForBothPilotsAfterSeeding()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var newNotice = false;
+        using var esi = Client(clock, request =>
+        {
+            Assert.EndsWith("/notifications", request.RequestUri!.AbsolutePath.TrimEnd('/'));
+            var seeded = new { notification_id = 1, type = "StructureUnderAttack", timestamp = Start };
+            var fresh = new { notification_id = 2, type = "StructureUnderAttack", timestamp = Start + Cadence.NotificationsEvery };
+            return Json(newNotice ? new[] { seeded, fresh } : new[] { seeded });
+        });
+        using var replay = new ReplayEngine(Start, new ComputerConfig(), esi);
+        string[] scopes = ["esi-characters.read_notifications.v1"];
+        var followed = Login(replay, 1, scopes);
+        var alt = Login(replay, 2, scopes);
+        replay.Pilot.SetWho(followed);
+        var watch = replay.Get<WatchersFeature>();
+
+        await watch.CheckDeadlinesAsync(followed, default);
+        await watch.CheckDeadlinesAsync(alt, default);
+        Assert.Empty(replay.Alerts.All);
+
+        newNotice = true;
+        clock.Advance(Cadence.NotificationsEvery);
+        replay.Time.Advance(Cadence.NotificationsEvery);
+        await watch.CheckDeadlinesAsync(followed, default);
+        await watch.CheckDeadlinesAsync(alt, default);
+
+        Assert.Collection(replay.Alerts.All,
+            alert => Assert.Equal((followed.CharacterId, "StructureUnderAttack · 12:10 UTC"), (alert.CharacterId, alert.Text)),
+            alert => Assert.Equal((alt.CharacterId, $"{alt.Name} · StructureUnderAttack · 12:10 UTC"), (alert.CharacterId, alert.Text)));
+    }
+
+    [Fact]
     public async Task IndustryKeepsReadyCountWhenAnotherJobFinishesBetweenPolls()
     {
         var clock = new FakeTimeProvider(Start);

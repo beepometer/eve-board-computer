@@ -188,7 +188,7 @@ function render() {
 
   const route = current?.Route;
   const noKills = current?.Enabled && current.Position === "space"
-    && route?.Gates[0]?.State === "no_kills" && !route.Gates.some(gate => gate.State === "camp" || gate.State === "kill");
+    && route?.Gates.length > 0 && route.Gates.every(gate => gate.State === "no_kills");
   const idle = current?.Enabled ? position[current.Position] ?? { Title: "Position unknown" }
     : { Title: current ? "Paused" : label };
   const cue = current?.Cue ?? (noKills ? { Tone: "no_kills", Title: gateState.no_kills } : idle);

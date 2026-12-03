@@ -412,11 +412,14 @@ public sealed partial class WatchersFeature : IBoardFeature
         var now = Now;
         seen.IntersectWith(notes.Select(n => n.NotificationId));
         foreach (var note in notes.Where(n => n.Timestamp > now.AddHours(-2)).OrderBy(n => n.Timestamp))
-            if (seen.Add(note.NotificationId) && !first && _pilot.Now.Who?.CharacterId == who.CharacterId
+            if (seen.Add(note.NotificationId) && !first
                 && (note.Type.Contains("War") || note.Type.Contains("Attack") || note.Type.Contains("Kill") || note.Type.Contains("Structure")))
-                _alerts.Raise(2, "notification", $"{note.Type} · {note.Timestamp:HH:mm} UTC",
+            {
+                var prefix = _pilot.Now.Who?.CharacterId == who.CharacterId ? "" : $"{who.Name} · ";
+                _alerts.Raise(2, "notification", $"{prefix}{note.Type} · {note.Timestamp:HH:mm} UTC",
                     facts: new AlertFacts("notification.important", Subject: note.Type,
                         Payload: new { notification_id = note.NotificationId, at = note.Timestamp }, CharacterId: who.CharacterId));
+            }
 
         var notices = notes.Where(n => n.Type.Contains("War", StringComparison.Ordinal))
             .OrderByDescending(n => n.Timestamp).ToArray();
