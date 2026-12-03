@@ -318,8 +318,8 @@ public sealed class ContractSourcesTests
             Assert.Equal(expired ? null : replay.Time.GetUtcNow().UtcDateTime, matches.LastSuccess);
             Assert.Equal(3, Assert.Single(matches.Items).ContractId);
             Assert.Single(replay.Get<AlertBus>().Recent(10));
-            Assert.Equal(expired ? "contract.find" : "contract.first", alert.RuleId);
-            if (!expired) Assert.Equal(1, alert.Payload!.Value.GetProperty("count").GetInt32());
+            Assert.Equal("contract.first", alert.RuleId);
+            Assert.Equal(1, alert.Payload!.Value.GetProperty("count").GetInt32());
             Assert.Equal(expired ? 2 : 1, handler.Requests.Count);
         }
         finally

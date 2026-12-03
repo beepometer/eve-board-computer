@@ -170,7 +170,7 @@ Searches and contract watches default to **EVE Ref**. Its public contract snapsh
 
 To switch sources, use **Settings → Characters → Contract source** on Windows, set `"ContractSource": "Esi"` in `computer.json`, or call `eve_computer_write` with `action="configure"` and `contractSource="Esi"`. Use `EveRef` to switch back.
 
-In ESI mode, the board prefetches contracts around Jita and Amarr in the background. Searches in busy areas or across many systems can return partial results for hours, so check the reported coverage.
+In ESI mode, the board prefetches contracts around Jita and Amarr in the background. Searches in busy areas or across many systems can return partial results for hours, so check the reported coverage. If results say **Board paused**, resume the board to continue fetching.
 
 ## Alts & timers
 

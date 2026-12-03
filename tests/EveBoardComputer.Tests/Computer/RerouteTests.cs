@@ -1126,7 +1126,8 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         using var test = new Flight();
         var engine = test.Engine;
         var board = engine.Get<BoardComputer>();
-        engine.Get<SettingsStore>().Update(config => config.Voice = true);
+        var settings = engine.Get<SettingsStore>();
+        settings.Update(config => config.Voice = true);
         await test.Cover();
         await test.Set(Station, End);
         await test.Log("Autopilot engaged");
@@ -1137,13 +1138,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.True(board.CanInterrupt(brake));
         await test.Log("Autopilot disabled");
 
-        var until = engine.Time.GetUtcNow() + RouteFeature.CampFreshness;
-        while (engine.Time.GetUtcNow() < until)
-        {
-            engine.Time.Advance(TimeSpan.FromSeconds(30));
-            await engine.Killfeed.StepAsync(default);
-        }
-        test.RefreshPosition();
+        await PollUntil(engine.Time.GetUtcNow() + RouteFeature.CampFreshness);
 
         var clearText = $"{Next} clear. Re-engage autopilot.";
         if (alreadyQueued)
@@ -1169,8 +1164,29 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
             Assert.DoesNotContain(engine.Speech.All, item => item.Text == clearText);
         }
-        Assert.True(Assert.Single(engine.Chat.Gates(PilotId, engine.Time.GetUtcNow().UtcDateTime)).Hostile);
+        var intel = Assert.Single(engine.Chat.Gates(PilotId, engine.Time.GetUtcNow().UtcDateTime));
+        Assert.True(intel.Hostile);
         Assert.DoesNotContain(WebUiEndpoints.PilotCues(board, engine.Pilot.Now, null, null, null, []), cue => cue.Title == clearText);
+
+        if (alreadyQueued) await test.Check();
+        await PollUntil(intel.At.AddMinutes(settings.Current.IntelExpiryMinutes));
+        Assert.Empty(engine.Chat.Gates(PilotId, engine.Time.GetUtcNow().UtcDateTime));
+        await test.Check();
+
+        var clears = engine.Alerts.All.Where(alert => alert.RuleId == RouteFeature.CampBrakeClear).ToArray();
+        Assert.Equal(alreadyQueued ? 2 : 1, clears.Length);
+        var refreshed = Assert.Single(clears, board.CanInterrupt);
+        Assert.Equal(clearText, refreshed.Text);
+
+        async Task PollUntil(DateTimeOffset until)
+        {
+            while (engine.Time.GetUtcNow() < until)
+            {
+                engine.Time.Advance(TimeSpan.FromSeconds(30));
+                await engine.Killfeed.StepAsync(default);
+            }
+            test.RefreshPosition();
+        }
     }
 
     [Theory]

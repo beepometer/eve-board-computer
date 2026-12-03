@@ -609,8 +609,11 @@ public sealed partial class RouteFeature
             var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : Math.Min(4, route.JumpsLeft);
             var bySide = incidents.Keys.ToLookup(signal => (signal.System, signal.Other));
             var chat = HostileGateIntel(pilot.CharacterId, now);
+            var hostileGate = HasHostileGateIntel(chat, path[0], path[1]);
+            if (hostileGate && _campBrake is { Cleared: true, Resumed: false } brake && brake.OnApproach(fix, route))
+                brake.Cleared = false;
             CheckCampBrakeClear(fix, route, now, alerts, bySide[(path[0], path[1])].Any() || bySide[(path[1], path[0])].Any()
-                || HasHostileGateIntel(chat, path[0], path[1]));
+                || hostileGate);
             for (var crossing = 1; crossing <= horizon; crossing++)
             {
                 var from = path[crossing - 1];

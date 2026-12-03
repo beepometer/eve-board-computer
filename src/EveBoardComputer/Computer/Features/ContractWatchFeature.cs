@@ -123,13 +123,15 @@ public sealed class ContractWatchFeature : IBoardFeature
             var checkedAt = Now;
             var snapshotAt = result.SnapshotAt?.UtcDateTime;
             var good = result.Deals.Where(d => Qualifies(d, query.MinDiscount, query.MaxPrice)).ToList();
-            _matches[who.GrantId] = new(query, now, result.Complete ? checkedAt : previous?.LastSuccess,
-                result.Complete ? "ready" : "partial", good.Select(d => Describe(d, who.CharacterId, checkedAt, snapshotAt)).ToArray(),
+            var state = result.Complete ? "ready" : "partial";
+            _matches[who.GrantId] = new(query, now, result.Complete ? checkedAt : previous?.LastSuccess, state,
+                good.Select(d => Describe(d, who.CharacterId, checkedAt, snapshotAt)).ToArray(),
                 snapshotAt, $"{result.Known:N0}/{result.Listed:N0}");
 
             if (!_seen.TryGetValue(who.GrantId, out var seen))
                 _seen[who.GrantId] = seen = [];
-            PublishMatches(_alerts, sde, query.Want, good, seen, firstCheck: previous is null && result.Complete,
+            var firstCheck = previous is null && (snapshotAt is not null || state == "ready");
+            PublishMatches(_alerts, sde, query.Want, good, seen, firstCheck: firstCheck,
                 characterId: who.CharacterId, checkedAt: checkedAt, snapshotAt: snapshotAt);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
