@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
@@ -11,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol.Server;
 
 namespace EveBoardComputer;
 
@@ -305,11 +308,11 @@ public static class Composition
         var abyssEnabled = config.AbyssEnabled();
         builder.Services.AddSingleton<Setup.McpDataSetup>();
         builder.Services.AddSingleton(sp => new ToolCatalogue(sp, config, abyssEnabled));
-        builder.Services.AddOptions<ModelContextProtocol.Server.McpServerOptions>()
+        builder.Services.AddOptions<McpServerOptions>()
             .Configure<ToolCatalogue>((options, catalogue) => options.ToolCollection = new CatalogueTools(catalogue).PublicTools(compact));
 
         builder.Services
-            .AddMcpServer(options => options.ServerInstructions = McpInstructions(abyssEnabled))
+            .AddMcpServer(options => options.ServerInstructions = McpInstructions(abyssEnabled, compact))
             .WithStdioServerTransport()
             .WithMessageFilters(f => f.AddIncomingFilter(McpProtocolValidation.ValidateRequest)
                 .AddIncomingFilter(McpAssistant.TrackUse))
@@ -319,11 +322,43 @@ public static class Composition
         return builder;
     }
 
+    internal static McpServerTool TrimToolInputSchema(McpServerTool tool)
+    {
+        // Trim the advertised schema after the SDK has set up argument binding.
+        var schema = JsonObject.Create(tool.ProtocolTool.InputSchema)!;
+        if (schema["properties"] is not JsonObject properties)
+            return tool;
+
+        var required = (schema["required"] as JsonArray)?.GetValues<string>().ToHashSet(StringComparer.Ordinal);
+        foreach (var (name, property) in properties)
+        {
+            if (required?.Contains(name) == true || property is not JsonObject parameter)
+                continue;
+
+            if (parameter["default"] is null)
+                parameter.Remove("default");
+            if (parameter["type"] is JsonArray { Count: 2 } types)
+            {
+                var first = types[0]!.GetValue<string>();
+                var second = types[1]!.GetValue<string>();
+                if (first == "null" || second == "null")
+                    parameter["type"] = first == "null" ? second : first;
+            }
+        }
+
+        tool.ProtocolTool.InputSchema = JsonSerializer.SerializeToElement(schema);
+        return tool;
+    }
+
     // Answers from memory miss renamed items, patch changes and exceptions; the tools hold the current data.
-    internal static string McpInstructions(bool abyssEnabled) =>
+    internal static string McpInstructions(bool abyssEnabled, bool compact) =>
         "Check mechanics, numbers, names and patch-dependent facts with eve_lookup before stating them. " +
         "Prefer the newest relevant source, cite it, and say when a claim is unchecked. " +
         "For fit and market numbers use eve_fit_stats, eve_fit_check or eve_get_market_summary via eve_tool_index." +
+        " For paged tools, limit is at most 100. Pass next_cursor as cursor with the same filters." +
+        " When detail_fields are returned, pass a listed JSON Pointer as detail." +
+        " Give the pilot name or ID for login selection when several pilots are linked." +
+        (compact ? " For tools taking an arguments object, use the schema and invocation from eve_tool_index." : "") +
         (abyssEnabled ? " For Abyss numbers use the alpha tool eve_abyss_check via eve_tool_index." : "");
 
     /// <summary>

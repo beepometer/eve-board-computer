@@ -125,7 +125,7 @@ internal sealed class ToolCatalogue
                 var method = methods[listing.Name];
                 var options = new McpServerToolCreateOptions { Services = services, Title = listing.Title };
                 // The canonical tools are static, with their dependencies supplied by the SDK.
-                var tool = McpServerTool.Create(method, options: options);
+                var tool = Composition.TrimToolInputSchema(McpServerTool.Create(method, options: options));
                 var safety = ToolSafetyAttribute.For(method)
                     ?? throw new InvalidOperationException($"Missing tool safety for {listing.Name}.");
                 safety.ApplyTo(tool.ProtocolTool);

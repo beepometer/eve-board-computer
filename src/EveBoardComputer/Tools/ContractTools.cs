@@ -13,8 +13,6 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ContractTools
 {
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
     [McpServerTool(Name = "eve_contract_deals"), Description("Appraise public contracts near a pilot or hubs, with contents and coverage.")]
     public static Task<string> ContractDeals(
         ContractService contracts,
@@ -22,19 +20,19 @@ public static class ContractTools
         UniverseService universe,
         CharacterDataService me,
         FuzzworkClient fuzzwork,
-        [Description("Optional: comma-separated ships or items to look for, e.g. 'Confessor, Imperial Navy Heat Sink'")] string? want = null,
+        [Description("Ships or items, comma-separated.")] string? want = null,
         [Description("Contracts within this many jumps of you (default 10)")] int jumps = 10,
-        [Description("Search within 3 jumps of each hub: comma list of jita, amarr, dodixie, rens, hek, or 'none' (default 'jita,amarr')")] string hubs = "jita,amarr",
+        [Description("Search up to 3 jumps from hubs. Comma-separated jita, amarr, dodixie, rens, hek or 'none'.")] string hubs = "jita,amarr",
         [Description("Minimum discount against the parts, % (default 15; ignored with 'want')")] double minDiscount = 15,
         [Description("Minimum saving in ISK (default 5,000,000; ignored with 'want')")] double minProfit = 5_000_000,
-        [Description("Optional: highest price you would pay")] double? maxPrice = null,
+        [Description("Maximum purchase price.")] double? maxPrice = null,
         [Description("Include contracts in low-sec and null-sec systems (default false)")] bool includeLowsec = false,
         [Description("Hub whose prices value the contents (default jita)")] string priceHub = "jita",
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var o = new ContractFinder.Options(want, Math.Clamp(jumps, 0, 30), hubs, minDiscount, minProfit, maxPrice, includeLowsec, priceHub,

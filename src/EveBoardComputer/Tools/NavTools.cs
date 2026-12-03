@@ -11,8 +11,6 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class NavTools
 {
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
     // ---- wormholes ----
 
     internal static string ClassName(int c) => c switch
@@ -44,10 +42,10 @@ public static class NavTools
         SdeService sdeService,
         WormholeStore wormholes,
         DogmaService dogmaService,
-        [Description("wormhole or signature.")] ExplorationKind kind,
-        [Description("Wormhole code or J-space name, or site name or probe scanner paste.")] string query,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        ExplorationKind kind,
+        [Description("wormhole: code or J-name. signature: site name or probe scanner paste.")] string query,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -185,15 +183,15 @@ public static class NavTools
             defaultLimit: 10, untrusted: true);
     }
 
-    [McpServerTool(Name = "eve_danger"), Description("Compare hourly ship and pod kills with the monthly baseline for named systems.")]
+    [McpServerTool(Name = "eve_danger"), Description("Compare system ship and pod kills this hour to the monthly baseline.")]
     public static Task<string> Danger(
         SdeService sdeService,
         UniverseService universe,
         DangerBaselineStore dangerBaseline,
         [Description("Comma-separated system names (max 30).")] string systems,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -237,15 +235,15 @@ public static class NavTools
 
     // ---- multi-stop route ----
 
-    [McpServerTool(Name = "eve_route_multi"), Description("Order up to 20 stops by gate distance, optionally high-sec only or returning to the start.")]
+    [McpServerTool(Name = "eve_route_multi"), Description("Order up to 20 stops by gate distance. Supports high-sec only or round trips.")]
     public static Task<string> RouteMulti(
         SdeService sdeService,
         CharacterDataService me,
         [Description("Comma-separated system names to visit")] string stops,
-        [Description("Optional start system (default: current location)")] string? start = null,
+        [Description("Start system defaults to current location.")] string? start = null,
         [Description("Return to the start at the end (default false)")] bool returnToStart = false,
         [Description("Only use high-sec systems (default true)")] bool highSecOnly = true,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -395,20 +393,20 @@ public static class NavTools
         [JsonStringEnumMemberName("systems")] Systems
     }
 
-    [McpServerTool(Name = "eve_hot_systems"), Description("Rank nearby or global systems by hourly jumps or kills, or read counts for specified IDs.")]
+    [McpServerTool(Name = "eve_hot_systems"), Description("Rank nearby or global hourly jumps/kills, or count them by system ID.")]
     public static Task<string> HotSystems(
         SdeService sdeService,
         UniverseService universe,
         SearchService search,
         CharacterDataService me,
-        [Description("nearby (default), global or systems.")] ActivityScope scope = ActivityScope.Nearby,
-        [Description("Rank by ship (default), pod, npc or jumps.")] string? metric = null,
-        [Description("Nearby: jump radius (default 10, max 30).")] int? radius = null,
-        [Description("Nearby: centre system. Defaults to pilot location.")] string? near = null,
-        [Description("Nearby: pilot name or ID.")] string? character = null,
-        [Description("Systems: comma-separated solar system IDs (max 200).")] string? systemIds = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        ActivityScope scope = ActivityScope.Nearby,
+        [Description("ship (default), pod, npc or jumps.")] string? metric = null,
+        [Description("Nearby: jumps (default 10, max 30).")] int? radius = null,
+        [Description("Nearby centre, defaults to pilot location.")] string? near = null,
+        [Description("Nearby pilot name/ID.")] string? character = null,
+        [Description("Systems: comma-separated IDs (max 200).")] string? systemIds = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {

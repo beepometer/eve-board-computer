@@ -6,9 +6,7 @@ namespace EveBoardComputer.Tools;
 /// <summary>Project growing collections and text at the MCP boundary.</summary>
 internal static class ToolProjection
 {
-    internal const string DetailParam = "Detail path from detail_fields (JSON Pointer).";
-    internal const string LimitParam = "Rows per page (max 100).";
-    internal const string CursorParam = "next_cursor from the same request.";
+    internal const string LimitParam = "Max 100.";
 
     /// <summary>Keep named decision fields at the top level and page the selected collection.</summary>
     internal static object Decision(object record, ReferencePage page, string? detail, string? collection = null,

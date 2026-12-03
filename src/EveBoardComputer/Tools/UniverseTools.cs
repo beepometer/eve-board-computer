@@ -32,8 +32,8 @@ public static class UniverseTools
         [Description("Map object kind.")] MapKind kind,
         [Description("Object ID. Omit to list regions.")] long? id = null,
         [Description("children for region, constellation or system. description for region.")] string? detail = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -126,9 +126,9 @@ public static class UniverseTools
         InfrastructureService infrastructure,
         [Description("Catalogue kind. group and market_group use separate IDs.")] ItemKind kind,
         [Description("Record ID. Omit to list categories.")] long? id = null,
-        [Description("children for groups or categories. dogma for types. description for types, market groups and dogma definitions.")] string? detail = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        [Description("children (group/category), dogma (type), description (type/market group/dogma).")] string? detail = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {

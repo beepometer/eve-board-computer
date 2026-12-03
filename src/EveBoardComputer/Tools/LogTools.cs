@@ -18,8 +18,8 @@ public static class LogTools
     public static Task<string> ListLogs(
         EveLogService logs,
         [Description("all | game | chat | fleet")] string kind = "all",
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
@@ -60,8 +60,8 @@ public static class LogTools
         [Description("Lines only. Comma-separated categories.")] string? categories = null,
         [Description("Lines only. Case-insensitive text filter.")] string? contains = null,
         [Description("Lines only. Keep the latest N matches (max 500).")] int? last = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
@@ -192,8 +192,8 @@ public static class LogTools
         [Description("Case-insensitive text filter.")] string? contains = null,
         [Description("Keep the latest N matches (max 500).")] int? last = null,
         [Description("Use /speakers for counts by speaker.")] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {

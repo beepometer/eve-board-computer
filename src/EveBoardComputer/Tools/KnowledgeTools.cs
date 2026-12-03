@@ -16,8 +16,8 @@ public static partial class KnowledgeTools
     public static Task<string> News(
         IHttpClientFactory httpFactory,
         [Description("Case-insensitive title filter.")] string? filter = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {

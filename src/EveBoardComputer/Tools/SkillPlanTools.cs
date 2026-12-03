@@ -21,16 +21,16 @@ public static class SkillPlanTools
     public static Task<string> SkillPlan(
         SdeService sdeService,
         CharacterDataService me,
-        [Description("Comma-separated exact type names or IDs. Append a level to a skill name, e.g. 'Drones IV'. Unspecified skill levels default to V.")] string targets,
-        [Description("'character', 'fresh_alpha', or 'fresh_omega'. Use a fresh baseline for a hypothetical pilot. Defaults to character with a login, fresh_omega without one.")] string? baseline = null,
-        [Description("Logged-in character name or ID for the character baseline. Required when several are logged in.")] string? character = null,
-        [Description("Fresh pilot's starting empire: Amarr (default), Caldari, Gallente, or Minmatar.")] string? empire = null,
-        [Description("Fresh pilot's base attributes as a comma-separated string in this order: " + AttributeOrder + ". Also accepts an object with those keys. Each value is 17–27, totaling 99. Default: 19,20,20,20,20.")] JsonElement? attributes = null,
-        [Description("Fresh pilot's implant bonuses as a comma-separated string in this order: " + AttributeOrder + ". Also accepts an object with those keys. Each value is 0–5. Default: 0,0,0,0,0.")] JsonElement? implants = null,
+        [Description("Exact type names or IDs, comma-separated. Skill level suffix defaults to V (e.g. Drones IV).")] string targets,
+        [Description("character, fresh_alpha or fresh_omega. Defaults to character with login, fresh_omega without.")] string? baseline = null,
+        [Description("Character baseline: pilot name or ID if multiple logins.")] string? character = null,
+        [Description("Fresh pilot: Amarr (default), Caldari, Gallente or Minmatar.")] string? empire = null,
+        [Description("Fresh base attributes, comma-separated or object keyed by " + AttributeOrder + ". Order as listed. Each 17–27, sum 99. Default 19,20,20,20,20.")] JsonElement? attributes = null,
+        [Description("Fresh implant bonuses, comma-separated or object keyed by " + AttributeOrder + ". Order as listed. Each 0–5, default 0.")] JsonElement? implants = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var names = targets?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];

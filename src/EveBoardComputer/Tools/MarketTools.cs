@@ -14,8 +14,8 @@ namespace EveBoardComputer.Tools;
 public static class MarketTools
 {
     private const string RegionHint =
-        "Common region IDs: 10000002 The Forge (Jita), 10000043 Domain (Amarr), 10000032 Sinq Laison (Dodixie), " +
-        "10000042 Metropolis (Hek), 10000030 Heimatar (Rens). PLEX trades ONLY in the global PLEX market, region 19000001.";
+        "10000002 The Forge/Jita, 10000043 Domain/Amarr, 10000032 Sinq Laison/Dodixie, " +
+        "10000042 Metropolis/Hek, 10000030 Heimatar/Rens. PLEX uses global market 19000001 only.";
 
     private const int MaxSummaryTypes = 20;
 
@@ -25,8 +25,8 @@ public static class MarketTools
         SearchService search,
         [Description("Comma-separated item type IDs (e.g. '34,35,44992'), max 200")] string typeIds,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var ids = ToolRunner.ParseIds(typeIds, nameof(typeIds), 200);
@@ -55,9 +55,9 @@ public static class MarketTools
         [Description("Comma-separated item type IDs, max 20")] string typeIds,
         [Description("Filter orders by origin station or structure ID.")] long? locationId = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var ids = ToolRunner.ParseIds(typeIds, nameof(typeIds), MaxSummaryTypes);
@@ -99,10 +99,10 @@ public static class MarketTools
         [Description("buy, sell, or all.")] string orderType = "all",
         [Description("Item type ID.")] long? typeId = null,
         [Description("Starting ESI page (default 1).")] int page = 1,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
+        int? limit = null,
         [Description("Order origin station or structure ID.")] long? locationId = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
@@ -152,8 +152,8 @@ public static class MarketTools
         [Description("Item type ID.")] long typeId,
         [Description("Most recent days to include (default 30, max 400).")] int days = 30,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(days, 1);
@@ -177,8 +177,8 @@ public static class MarketTools
         [Description(RegionHint)] long regionId,
         [Description("Starting ESI page (default 1).")] int page = 1,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);

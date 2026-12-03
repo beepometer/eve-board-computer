@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Sde;
@@ -92,14 +93,7 @@ public sealed class McpProtocolTests
     [InlineData("2025-11-25")]
     public Task LegacyClientsCanInitializeListAndCall(string version) => WithServer(async client =>
     {
-        var initialized = AssertResult(await client.Request("initialize", new JsonObject
-        {
-            ["protocolVersion"] = version,
-            ["clientInfo"] = new JsonObject { ["name"] = "legacy-test", ["version"] = "1" },
-            ["capabilities"] = new JsonObject()
-        }));
-        Assert.Equal(version, initialized.GetProperty("protocolVersion").GetString());
-        await client.NotifyInitialized();
+        await InitializeLegacyClient(client, version);
 
         var tools = AssertResult(await client.Request("tools/list"));
         Assert.False(tools.TryGetProperty("resultType", out _));
@@ -109,6 +103,84 @@ public sealed class McpProtocolTests
         var read = ToolPayload(AssertResult(await client.Request("tools/call", DeferredRead(new JsonObject()))));
         Assert.False(read.GetProperty("wormholes_installed").GetBoolean());
     });
+
+    // Allow about 5% growth in the UTF-8 tools array on the wire.
+    [Theory]
+    [InlineData("compact", 14300)]
+    [InlineData("native", 61600)]
+    public Task ToolListStaysWithinByteBudget(string profile, int budget) => WithServer(async client =>
+    {
+        await InitializeLegacyClient(client, "2025-06-18");
+        var tools = AssertResult(await client.Request("tools/list")).GetProperty("tools");
+        int bytes = Encoding.UTF8.GetByteCount(tools.GetRawText());
+        Assert.True(bytes <= budget, $"{profile} tools/list is {bytes:N0} bytes (budget {budget:N0}).");
+    }, profile);
+
+    [Theory]
+    [InlineData("compact")]
+    [InlineData("native")]
+    public Task OptionalParametersHaveTrimmedSchemasAndAcceptExplicitNull(string profile) => WithServer(async client =>
+    {
+        await InitializeLegacyClient(client, "2025-06-18");
+        var tools = AssertResult(await client.Request("tools/list")).GetProperty("tools");
+        const string statusTool = "eve_static_data_status";
+        JsonElement statusSchema;
+        var nulls = new JsonObject { ["build"] = null, ["limit"] = null, ["cursor"] = null };
+        JsonObject call;
+        if (profile == "compact")
+        {
+            AssertOptionalType(ToolSchema("eve_tool_index"), "name", "string");
+            var indexed = ToolPayload(AssertResult(await client.Request("tools/call", Call("eve_tool_index",
+                new JsonObject { ["name"] = statusTool, ["category"] = null, ["limit"] = null }))));
+            statusSchema = indexed.GetProperty("input_schema");
+            call = DeferredRead(nulls);
+        }
+        else
+        {
+            statusSchema = ToolSchema(statusTool);
+            call = Call(statusTool, nulls);
+        }
+
+        AssertOptionalType(statusSchema, "build", "integer");
+        AssertOptionalType(statusSchema, "cursor", "string");
+        Assert.Equal("status", statusSchema.GetProperty("properties").GetProperty("view").GetProperty("default").GetString());
+        var status = ToolPayload(AssertResult(await client.Request("tools/call", call)));
+        Assert.False(status.GetProperty("wormholes_installed").GetBoolean());
+
+        var destination = ToolSchema("eve_set_destination");
+        Assert.Equal("destination", Assert.Single(destination.GetProperty("required").EnumerateArray()).GetString());
+        var properties = destination.GetProperty("properties");
+        Assert.False(properties.GetProperty("addWaypoint").GetProperty("default").GetBoolean());
+        AssertOptionalType(destination, "checkedRoute", "object");
+        var route = properties.GetProperty("checkedRoute");
+        Assert.Contains(route.GetProperty("required").EnumerateArray(), name => name.GetString() == "systems");
+        var systems = route.GetProperty("properties").GetProperty("systems");
+        Assert.Contains(systems.GetProperty("type").EnumerateArray(), type => type.GetString() == "null");
+
+        JsonElement ToolSchema(string name) => Assert.Single(tools.EnumerateArray(), tool => tool.GetProperty("name").GetString() == name)
+            .GetProperty("inputSchema");
+
+        static void AssertOptionalType(JsonElement schema, string name, string type)
+        {
+            if (schema.TryGetProperty("required", out var required))
+                Assert.DoesNotContain(required.EnumerateArray(), item => item.GetString() == name);
+            var parameter = schema.GetProperty("properties").GetProperty(name);
+            Assert.Equal(type, parameter.GetProperty("type").GetString());
+            Assert.False(parameter.TryGetProperty("default", out _));
+        }
+    }, profile);
+
+    private static async Task InitializeLegacyClient(WireClient client, string version)
+    {
+        var initialized = AssertResult(await client.Request("initialize", new JsonObject
+        {
+            ["protocolVersion"] = version,
+            ["clientInfo"] = new JsonObject { ["name"] = "legacy-test", ["version"] = "1" },
+            ["capabilities"] = new JsonObject()
+        }));
+        Assert.Equal(version, initialized.GetProperty("protocolVersion").GetString());
+        await client.NotifyInitialized();
+    }
 
     private static JsonObject Call(string name, JsonNode? arguments = null)
     {
@@ -174,13 +246,14 @@ public sealed class McpProtocolTests
         return error;
     }
 
-    private static async Task WithServer(Func<WireClient, Task> test)
+    private static async Task WithServer(Func<WireClient, Task> test, string profile = "compact")
     {
         var folder = Directory.CreateTempSubdirectory("evebc-mcp-protocol-");
         try
         {
             var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], DisableDefaults = true });
             builder.Configuration["DataPath"] = folder.FullName;
+            builder.Configuration["EVEBC_MCP_CATALOGUE"] = profile;
             builder.Services.AddDataServices(new DataPathOptions(folder.FullName));
             builder.AddEveCore().AddMcpSurface().AddRemoteBoardComputer();
             await using var services = builder.Services.BuildServiceProvider();

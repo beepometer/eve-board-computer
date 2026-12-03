@@ -12,18 +12,18 @@ public static class DuelTools
     [McpServerTool(Name = "eve_duel"), Description("Compare the current fit with recent loss fits for a hull.")]
     public static Task<string> Duel(
         DogmaService dogma, SdeService sdeService, CharacterDataService me, SearchService search, GameplayService gameplay, ZkillClient zkill,
-        [Description("The other pilot's name (optional: without it, recent losses of the hull by anyone are used)")] string? pilot = null,
+        [Description("Opponent name. Omit to sample recent hull losses across pilots.")] string? pilot = null,
         [Description("The hull they fly, e.g. 'Comet'")] string ship = "",
         [Description("Fits to compare (default 3)")] int fits = 3,
-        [Description("Optional: your character name or ID")] string? character = null,
-        [Description("Optional: Local pilot names (one per line or comma-separated): counts their corp and alliance mates")] string? local = null,
-        [Description("Optional: other players already shooting you in this fight")] int others_in_fight = 0,
-        [Description("Optional: the weapon their hits show in your combat log, e.g. 'Light Neutron Blaster II': fits carrying it rank higher")] string? their_weapon = null,
-        [Description("Optional: the biggest single hit you took from them (combat log damage): deprioritizes fits that cannot hit that hard")] double? top_hit = null,
+        string? character = null,
+        [Description("Local names, lines or commas. Counts opponent corp/alliance mates.")] string? local = null,
+        [Description("Other pilots already shooting you.")] int others_in_fight = 0,
+        [Description("Combat-log weapon (e.g. Light Neutron Blaster II). Ranks matching fits higher.")] string? their_weapon = null,
+        [Description("Largest hit from opponent (log damage). Downranks fits unable to match it.")] double? top_hit = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);

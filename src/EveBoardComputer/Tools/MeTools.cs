@@ -19,20 +19,18 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class MeTools
 {
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
     // ---- skills ----
 
     [McpServerTool(Name = "eve_me_skills"), Description("Read trained skills, queue and attributes. Filter by skill or group.")]
     public static Task<string> Skills(
         CharacterDataService me,
-        [Description(CharacterParam)] string? character = null,
-        [Description("Optional substring of a skill or group name")] string? filter = null,
+        string? character = null,
+        [Description("Skill or group name substring.")] string? filter = null,
         [Description("Only return queue and attributes (default false)")] bool onlyQueue = false,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -96,11 +94,11 @@ public static class MeTools
     [McpServerTool(Name = "eve_me_assets"), Description("List asset locations or items at one location, with estimated values and inventory coverage.")]
     public static Task<string> Assets(
         CharacterDataService me,
-        [Description(CharacterParam)] string? character = null,
-        [Description("Optional: station/structure/system ID to list items in")] long? locationId = null,
+        string? character = null,
+        [Description("Station, structure or system ID for item list.")] long? locationId = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -207,12 +205,12 @@ public static class MeTools
     [McpServerTool(Name = "eve_me_ships"), Description("Review owned ships, fitted value and EFT, or hull and module eligibility.")]
     public static Task<string> Ships(
         CharacterDataService me, SdeService sdeService,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         [Description("Ship inventory or skill eligibility.")] ShipsView view = ShipsView.Inventory,
         [Description("Filter to this ship item ID. Required for detail.")] long? itemId = null,
         [Description("eft for inventory, blockers for eligibility.")] string? detail = null,
         [Description("Rows per page (max 100). EFT pages by bytes.")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -299,11 +297,11 @@ public static class MeTools
     [McpServerTool(Name = "eve_me_fittings"), Description("List the pilot’s saved fittings as EFT text.")]
     public static Task<string> Fittings(
         CharacterDataService me,
-        [Description(CharacterParam)] string? character = null,
-        [Description("Optional: only fittings whose name or ship contains this text")] string? filter = null,
+        string? character = null,
+        [Description("Fitting or hull name substring.")] string? filter = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -337,12 +335,12 @@ public static class MeTools
     [McpServerTool(Name = "eve_me_wallet"), Description("Read wallet balance, ISK flows by type and recent journal entries.")]
     public static Task<string> Wallet(
         CharacterDataService me,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         [Description("Days to analyze (default 30, max 90)")] int days = 30,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -403,12 +401,12 @@ public static class MeTools
     [McpServerTool(Name = "eve_me_orders"), Description("Review open orders and repricing evidence, or closed orders and fill rates.")]
     public static Task<string> Orders(
         CharacterDataService me, TradingOrderService trading,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         [Description("Open orders or 90-day closed order outcomes.")] OrdersView view = OrdersView.Open,
         [Description("Open only. Focus on this order ID.")] long? orderId = null,
         [Description("Open buy order only. Immediate resale ISK per unit; requires orderId.")] decimal? buyExitPrice = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -490,10 +488,10 @@ public static class MeTools
     [McpServerTool(Name = "eve_me_industry"), Description("Summarize pilot industry or inspect undelivered jobs, mining, colonies or blueprints.")]
     public static Task<string> Industry(
         CharacterDataService me, SdeService sdeService, MarketService market,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         [Description("Summary, jobs, mining, planets or blueprints.")] IndustryView view = IndustryView.Summary,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -580,11 +578,11 @@ public static class MeTools
     [McpServerTool(Name = "eve_me_activities"), Description("Read available pilot activities, research, loyalty points and standings.")]
     public static Task<string> Activities(
         CharacterDataService me,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -663,15 +661,15 @@ public static class MeTools
 
     // ---- search & raw ----
 
-    [McpServerTool(Name = "eve_search"), Description("Find partial names with a linked pilot, including visible structures. Use eve_resolve for exact public lookups.")]
+    [McpServerTool(Name = "eve_search"), Description("Linked-pilot partial matches, including visible structures. Use eve_resolve for exact public names.")]
     public static Task<string> Search(
         CharacterDataService me,
         [Description("Text to search for (at least 3 characters)")] string text,
-        [Description("Comma-separated categories: inventory_type, solar_system, station, structure, region, constellation, corporation, alliance, character, agent, faction (default: inventory_type,solar_system,station)")] string categories = "inventory_type,solar_system,station",
-        [Description(CharacterParam)] string? character = null,
+        [Description("Comma-separated: inventory_type, solar_system, station, structure, region, constellation, corporation, alliance, character, agent, faction.")] string categories = "inventory_type,solar_system,station",
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (string.IsNullOrWhiteSpace(text) || text.Trim().Length < 3)
@@ -692,11 +690,11 @@ public static class MeTools
                 untrusted: true, field: "matches");
         }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_me_esi"), Description("GET a permitted pilot or corporation ESI route. Returns paged JSON and ESI page coverage.")]
+    [McpServerTool(Name = "eve_me_esi"), Description("Read permitted pilot or corp ESI JSON with page coverage.")]
     public static Task<string> RawEsi(
         CharacterDataService me,
         [Description("ESI suffix, e.g. calendar or corp:projects. Use ?page=N for upstream pages.")] string route,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         [Description("JSON Pointer to a field or row, e.g. /0/title. Omit for the root.")] string? detail = null,
         [Description("Maximum rows or fields (default 15, max 100).")] int limit = 15,
         [Description("next_cursor from the same pilot, route and detail.")] string? cursor = null,

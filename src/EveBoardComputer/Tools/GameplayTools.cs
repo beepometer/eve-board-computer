@@ -10,7 +10,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class GameplayTools
 {
-    [McpServerTool(Name = "eve_get_server_status"), Description("Get EVE Online server status including player count, server version, and start time.")]
+    [McpServerTool(Name = "eve_get_server_status"), Description("Read EVE player count, server version and start time.")]
     public static Task<string> GetServerStatus(GameplayService svc, CancellationToken ct)
         => ToolRunner.RunAsync(() => svc.GetStatusAsync(ct), "Could not retrieve server status.");
 
@@ -20,9 +20,9 @@ public static class GameplayTools
         [Description("Killmail ID.")] long killmailId,
         [Description("40-character hexadecimal killmail hash.")] string killmailHash,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var page = new ReferencePage(new { tool = "eve_get_killmail", killmailId, killmailHash, detail }, limit, cursor, ct);
@@ -38,8 +38,8 @@ public static class GameplayTools
         [Description("War ID. Omit for recent IDs.")] long? warId = null,
         [Description("allies or killmails. Requires warId.")] string? detail = null,
         [Description("List only IDs below this value.")] long? maxWarId = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -91,11 +91,11 @@ public static class GameplayTools
                 : page.Record(summary);
         }, "War not found.", cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_get_incursions"), Description("List active incursions with staging and affected systems, influence, state and boss status.")]
+    [McpServerTool(Name = "eve_get_incursions"), Description("List incursions, staging and affected systems, influence, state and boss.")]
     public static Task<string> GetIncursions(
         GameplayService svc, CancellationToken ct,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var page = new ReferencePage(new { tool = "eve_get_incursions" }, limit, cursor, ct);
@@ -111,8 +111,8 @@ public static class GameplayTools
         GameplayService svc,
         [Description("Comma-separated ship type IDs, max 50")] string typeIds,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var ids = ToolRunner.ParseIds(typeIds, nameof(typeIds), 50);

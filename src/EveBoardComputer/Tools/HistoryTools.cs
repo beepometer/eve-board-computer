@@ -16,11 +16,11 @@ public static class HistoryTools
         CharacterDataService me,
         SdeService sdeService,
         [Description("Days to cover (default 30, max 3650)")] int days = 30,
-        [Description("Optional: character name or ID")] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);

@@ -27,16 +27,16 @@ public static class AbyssTools
         [Description("dark, electrical, exotic, firestorm, or gamma")] string weather,
         [Description("frigate, destroyer, or cruiser")] string filament_size,
         [Description("mine, trained, or all5 for an explicit EFT fit")] string skills = "mine",
-        [Description("Optional logged-in character ID or name")] string? character = null,
+        string? character = null,
         [Description("Initial tactical destroyer mode: defense, sharpshooter, or propulsion")] string? tactical_mode = null,
         [Description("Spare cargo overrides by type ID, excluding loaded quantities")] Dictionary<long, int>? supplies = null,
         [Description("Also test hypothetical repeated and mixed three-pocket sequences")] bool stress = false,
-        [Description("Optional local gamelog comparison for a modeled room or repeated sequence")] AbyssReviewInput? review = null,
+        [Description("Local gamelog comparison for a modeled room or repeated sequence.")] AbyssReviewInput? review = null,
         AbyssHistory? history = null, AbyssTelemetry? telemetry = null,
         CancellationToken ct = default, AbyssPredictions? predictions = null,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null) => ToolRunner.RunAsync<object>(async () =>
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null) => ToolRunner.RunAsync<object>(async () =>
     {
         var n = ParseTier(tier.ValueKind switch
         {
@@ -287,10 +287,10 @@ public static class AbyssTools
     public static Task<string> RoomDetail(AbyssPredictions predictions,
         [Description("Prediction ID from eve_abyss_check")] string predictionId,
         [Description("Failing room ID from eve_abyss_check")] string roomId,
-        [Description("Optional case ID from the warning summary")] int? caseId = null,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        [Description("Case ID from the warning summary.")] int? caseId = null,
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
@@ -319,12 +319,12 @@ public static class AbyssTools
     [McpServerTool(Name = "eve_abyss_last_run"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
         Description("Alpha: Read an Abyss run report, combat evidence and model comparison.")]
     public static Task<string> LastRun(AbyssHistory history, CharacterDataService me,
-        [Description("Optional character name or ID, required when several are logged in")] string? character = null,
+        string? character = null,
         [Description("Zero-based index from newest to oldest. Defaults to 0.")] int runIndex = 0,
         [Description("Stable run start from a prior result. Overrides runIndex.")] DateTimeOffset? start = null,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {

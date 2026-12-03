@@ -19,7 +19,6 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class EconomyTools
 {
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
     private const long ReprocessingSkill = 3385, ReprocessingEfficiency = 3389, ScrapmetalProcessing = 12196, Industry = 3380, AdvancedIndustry = 3388;
 
     // ---- reprocess ----
@@ -34,15 +33,15 @@ public static class EconomyTools
     [McpServerTool(Name = "eve_reprocess"), Description("Compare raw and refined hub bid value for a lot or per m³ of ore.")]
     public static Task<string> Reprocess(
         SdeService sdeService, MarketService market, CharacterDataService me,
-        [Description("Lot: items and quantities. Ore rank: comma-separated ores, or omit for common ores.")] string? items = null,
+        [Description("Lot: items and quantities. Ore rank: comma-separated ores, defaults to common ores.")] string? items = null,
         [Description("Price hub (default jita).")] string hub = "jita",
         [Description("Yield from 0 to 1. Defaults to pilot skills at a 50% station.")] double? yield = null,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
         [Description("lot or ore_rank.")] ReprocessView view = ReprocessView.Lot,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (!Enum.IsDefined(view))
@@ -233,11 +232,11 @@ public static class EconomyTools
         [Description("System to build in (default Amarr)")] string system = "Amarr",
         [Description("Facility tax % (NPC stations 0.25 by default)")] double facilityTax = 0.25,
         [Description("Hub for prices: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -425,12 +424,12 @@ public static class EconomyTools
         Description("Read realized FIFO trading profit, posted fees and cost-basis coverage.")]
     public static Task<string> Trading(
         CharacterDataService me, TradingLedger ledger, SdeService sdeService,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         [Description("Completed UTC days to cover (default 7, max 3650)")] int days = 7,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -466,12 +465,12 @@ public static class EconomyTools
             }, page, detail, "items", 10, preview: ["/missing_lots"]);
         }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_me_market_fees"), Description("Estimates listing, relist and sales tax rates for a pilot and market venue. Upwell quotes need the owner-set rate, before the SCC surcharge.")]
+    [McpServerTool(Name = "eve_me_market_fees"), Description("Estimate pilot listing, relist and sales tax rates. Upwell needs the owner rate before SCC surcharge.")]
     public static Task<string> MarketFees(
         CharacterDataService me, TradingFeeService fees,
         [Description("NPC station or Upwell structure ID")] long location_id,
-        [Description("Optional owner-set Upwell fee, in percent (e.g. 1 for 1%)")] decimal? structure_owner_rate_pct = null,
-        [Description(CharacterParam)] string? character = null,
+        [Description("Owner-set Upwell fee in percent (1 for 1%).")] decimal? structure_owner_rate_pct = null,
+        string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -495,11 +494,11 @@ public static class EconomyTools
         [Description("Destination system name")] string destination,
         [Description("Origin system name (default: the character's current system)")] string? origin = null,
         [Description("Only use high-sec gates around the wormholes (default false)")] bool highSecOnly = false,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);

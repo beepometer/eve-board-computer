@@ -14,20 +14,18 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class OpportunityTools
 {
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
     [McpServerTool(Name = "eve_opportunities"), Description("Rank active military campaign objectives and public freelance jobs by pilot rewards.")]
     public static Task<string> Opportunities(
         EsiClient esi,
         CharacterDataService me,
         SdeTables tables,
         [Description("campaigns | freelance | all (default)")] string kind = "all",
-        [Description("Only this kind of work: 'solo PvE', 'exploration', 'mining', 'industry/trade', 'PvP / faction warfare', 'fleet support' (default: all)")] string? fit = null,
-        [Description(CharacterParam)] string? character = null,
+        [Description("solo PvE, exploration, mining, industry/trade, PvP / faction warfare or fleet support. Defaults to all.")] string? fit = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var k = kind.Trim().ToLowerInvariant();

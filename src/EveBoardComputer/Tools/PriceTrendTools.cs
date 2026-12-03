@@ -22,12 +22,12 @@ public static class PriceTrendTools
     public static Task<string> PriceTrend(
         SdeService sdeService,
         IHttpClientFactory httpFactory,
-        [Description("Item names, comma-separated (max 20), e.g. 'PLEX, Large Skill Injector, Small Focused Pulse Laser II'")] string items,
+        [Description("Item names, comma-separated (max 20).")] string items,
         [Description("Hub: jita (default), amarr, dodixie, rens, hek")] string? hub = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);

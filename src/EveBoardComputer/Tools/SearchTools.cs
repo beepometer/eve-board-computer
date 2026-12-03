@@ -27,8 +27,8 @@ public static class SearchTools
         SearchService svc,
         [Description("Lookup input type.")] ResolveDirection direction,
         [Description("Comma-separated values. Up to 500 names or 1000 IDs.")] string values,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
