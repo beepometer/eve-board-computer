@@ -35,60 +35,70 @@ internal sealed class EveRefContracts(HttpClient http, string folder, TimeProvid
             Directory.CreateDirectory(folder);
             using var lease = await LockAsync(ct);
             var path = Path.Combine(folder, "everef.json");
-            var state = File.Exists(path) ? JsonSerializer.Deserialize<State>(File.ReadAllBytes(path)) : null;
+            var previousState = File.Exists(path) ? JsonSerializer.Deserialize<State>(File.ReadAllBytes(path)) : null;
             var now = clock.GetUtcNow();
-            if (state?.Next > now)
+            if (previousState?.Next > now)
             {
-                if (state.Archive is not { } cached || state.Revalidate)
-                    throw new UpstreamUnavailableException("EVE Ref", $"EVE Ref snapshot unavailable until {state.Next:HH:mm} UTC.", retryAfter: state.Next - now);
+                if (previousState.Archive is not { } cached || previousState.Revalidate)
+                    throw new UpstreamUnavailableException("EVE Ref", $"EVE Ref snapshot unavailable until {previousState.Next:HH:mm} UTC.", retryAfter: previousState.Next - now);
                 return Load(cached, ct);
             }
 
-            // A cancelled or interrupted refresh can be retried shortly, including by another process.
-            state = (state ?? new(now)) with { Next = now + RetryInterval };
-            Save(state);
-            if (state.Archive is { } previous && File.Exists(Archive(previous)))
+            var pending = (previousState ?? new(now)) with { Next = now + RetryInterval };
+            Save(pending);
+            try { return await RefreshAsync(); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                using var head = await SendAsync(HttpMethod.Head);
-                var length = head.Content.Headers.ContentLength;
-                var modified = SourceModifiedMillis(head);
-                // The origin timestamp distinguishes replacements even when the compressed size is unchanged.
-                var unchanged = modified.HasValue && state.SourceModifiedMillis.HasValue
-                    ? modified == state.SourceModifiedMillis
-                    : length == new FileInfo(Archive(previous)).Length;
-                if (unchanged)
+                if (previousState is null) File.Delete(path);
+                else Save(previousState);
+                throw;
+            }
+
+            async Task<Snapshot> RefreshAsync()
+            {
+                if (pending.Archive is { } previous && File.Exists(Archive(previous)))
                 {
-                    var data = Load(previous, ct);
-                    var next = NextCheck(data);
-                    if (head.Headers.CacheControl?.NoStore == true) Forget(state with { Next = next });
-                    else Save(state with { Next = next, SourceModifiedMillis = modified ?? state.SourceModifiedMillis,
-                        Revalidate = head.Headers.CacheControl?.NoCache ?? state.Revalidate });
-                    return data;
+                    using var head = await SendAsync(HttpMethod.Head);
+                    var length = head.Content.Headers.ContentLength;
+                    var modified = SourceModifiedMillis(head);
+                    // The origin timestamp distinguishes replacements even when the compressed size is unchanged.
+                    var unchanged = modified.HasValue && pending.SourceModifiedMillis.HasValue
+                        ? modified == pending.SourceModifiedMillis
+                        : length == new FileInfo(Archive(previous)).Length;
+                    if (unchanged)
+                    {
+                        var data = Load(previous, ct);
+                        var next = NextCheck(data);
+                        if (head.Headers.CacheControl?.NoStore == true) Forget(pending with { Next = next });
+                        else Save(pending with { Next = next, SourceModifiedMillis = modified ?? pending.SourceModifiedMillis,
+                            Revalidate = head.Headers.CacheControl?.NoCache ?? pending.Revalidate });
+                        return data;
+                    }
                 }
-            }
 
-            using var response = await SendAsync(HttpMethod.Get);
-            var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-            using var stream = new MemoryStream(bytes, writable: false);
-            var snapshot = Parse(stream, ct);
-            var nextCheck = NextCheck(snapshot);
-            if (response.Headers.CacheControl?.NoStore == true)
-            {
-                Forget(state with { Next = nextCheck });
-                return snapshot;
-            }
+                using var response = await SendAsync(HttpMethod.Get);
+                var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+                using var stream = new MemoryStream(bytes, writable: false);
+                var snapshot = Parse(stream, ct);
+                var nextCheck = NextCheck(snapshot);
+                if (response.Headers.CacheControl?.NoStore == true)
+                {
+                    Forget(pending with { Next = nextCheck });
+                    return snapshot;
+                }
 
-            var id = Guid.NewGuid();
-            var archive = Archive(id);
-            try
-            {
-                await File.WriteAllBytesAsync(archive, bytes, ct);
-                Save(new(nextCheck, id, SourceModifiedMillis(response), response.Headers.CacheControl?.NoCache == true));
+                var id = Guid.NewGuid();
+                var archive = Archive(id);
+                try
+                {
+                    await File.WriteAllBytesAsync(archive, bytes, ct);
+                    Save(new(nextCheck, id, SourceModifiedMillis(response), response.Headers.CacheControl?.NoCache == true));
+                }
+                catch { File.Delete(archive); throw; }
+                if (pending.Archive is { } old) File.Delete(Archive(old));
+                _generation = id;
+                return _loaded = snapshot;
             }
-            catch { File.Delete(archive); throw; }
-            if (state.Archive is { } old) File.Delete(Archive(old));
-            _generation = id;
-            return _loaded = snapshot;
 
             DateTimeOffset NextCheck(Snapshot data)
             {
@@ -107,7 +117,7 @@ internal sealed class EveRefContracts(HttpClient http, string folder, TimeProvid
                     var delay = reply.StatusCode == HttpStatusCode.TooManyRequests || (int)reply.StatusCode >= 500 ? Interval : RetryInterval;
                     var retry = reply.Headers.RetryAfter?.Date ?? received + reply.Headers.RetryAfter?.Delta;
                     var next = received + delay;
-                    Save(state with { Next = retry > next ? retry.Value : next });
+                    Save(pending with { Next = retry > next ? retry.Value : next });
                     throw new HttpRequestException($"EVE Ref returned HTTP {(int)reply.StatusCode}.", null, reply.StatusCode);
                 }
             }

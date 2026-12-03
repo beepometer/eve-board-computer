@@ -93,7 +93,7 @@ public sealed class ContractService
         var listings = new HashSet<long>();
         var contracts = new List<(PublicContract, List<ContractItem>)>();
         int known = 0, capped = 0, retryable = 0;
-        var complete = true;
+        var complete = snapshot is null || snapshot.Expires > now;
         DateTimeOffset? observed = snapshot?.At, expires = snapshot?.Expires;
         foreach (var id in area.Regions)
         {

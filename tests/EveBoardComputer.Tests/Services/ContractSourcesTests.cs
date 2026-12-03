@@ -172,9 +172,12 @@ public sealed class ContractSourcesTests
         time.Advance(TimeSpan.FromMinutes(4));
         Queue(HttpMethod.Head, at, bytes);
         var delayed = await Scan();
-        Assert.True(delayed.Complete);
+        Assert.False(delayed.ListingsComplete);
+        Assert.False(delayed.Complete);
+        Assert.Equal((2, 2), (delayed.Known, delayed.Listed));
         Assert.True(delayed.FreshUntil <= time.GetUtcNow());
         Assert.Equal(37, delayed.SnapshotAgeMinutes);
+        Assert.False((await reader.ScanAsync(new([10000043], null, true), _ => true, default)).ListingsComplete);
 
         var next = at.AddMinutes(30);
         var updated = Archive(next, "Sale of a fitted ship at Jita IV - Moon 4 - Caldari Navy Assembly Plant");
@@ -199,23 +202,55 @@ public sealed class ContractSourcesTests
     }
 
     [Theory]
-    [InlineData(true)]
     [InlineData(false)]
-    public async Task InterruptedFirstDownloadRetriesAfterTwoMinutes(bool callerCancelled)
+    [InlineData(true)]
+    public async Task CallerCancelledDownloadCanRetryImmediately(bool hasArchive)
     {
         using var data = new FakeSde();
         var time = new FakeTimeProvider(ScrapeEnd);
         using var caller = new CancellationTokenSource();
-        var handler = new MockHttpMessageHandler().QueueResponse(HttpStatusCode.OK);
-        handler.BeforeResponse = (_, ct) =>
-        {
-            if (callerCancelled) caller.Cancel();
-            ct.ThrowIfCancellationRequested();
-            throw new TaskCanceledException("Simulated HTTP timeout", new TimeoutException());
-        };
+        var handler = new MockHttpMessageHandler();
         using var http = new HttpClient(handler);
         var source = new EveRefContracts(http, data.Folder, time);
+        var archive = Archive(ScrapeEnd);
+        if (hasArchive)
+        {
+            handler.QueueResponse(Response(HttpMethod.Get, archive, ScrapeEnd, time.GetUtcNow()));
+            await source.GetAsync(default);
+            time.Advance(TimeSpan.FromMinutes(33));
+        }
+        handler.QueueResponse(HttpStatusCode.OK);
+        handler.BeforeResponse = (_, ct) =>
+        {
+            caller.Cancel();
+            ct.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.GetAsync(caller.Token));
+        handler.BeforeResponse = null;
+        var method = hasArchive ? HttpMethod.Head : HttpMethod.Get;
+        handler.QueueResponse(Response(method, archive, ScrapeEnd, time.GetUtcNow()));
+        var other = new EveRefContracts(http, data.Folder, time);
+        Assert.Equal(ScrapeEnd, (await other.GetAsync(default)).At);
+        Assert.Equal(method, handler.LastRequest.Method);
+        Assert.Equal(hasArchive ? 3 : 2, handler.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TimeoutOrTransportFailureRetriesAfterTwoMinutes(bool timeout)
+    {
+        using var data = new FakeSde();
+        var time = new FakeTimeProvider(ScrapeEnd);
+        var handler = new MockHttpMessageHandler().QueueResponse(HttpStatusCode.OK);
+        handler.BeforeResponse = (_, _) => Task.FromException(timeout
+            ? new TaskCanceledException("Simulated HTTP timeout", new TimeoutException())
+            : new HttpRequestException("Simulated transport failure"));
+        using var http = new HttpClient(handler);
+        var source = new EveRefContracts(http, data.Folder, time);
+        if (timeout) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.GetAsync(default));
+        else await Assert.ThrowsAsync<HttpRequestException>(() => source.GetAsync(default));
         var other = new EveRefContracts(http, data.Folder, time);
         var wait = await Assert.ThrowsAsync<UpstreamUnavailableException>(() => other.GetAsync(default));
         Assert.Equal(TimeSpan.FromMinutes(2), wait.RetryAfter);
@@ -243,16 +278,21 @@ public sealed class ContractSourcesTests
         Assert.Single(handler.Requests);
     }
 
-    [Fact]
-    public async Task FirstWatchAfterHalfAnHourSeedsOneSummary()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstWatchReportsSnapshotFreshness(bool expired)
     {
         using var data = new FakeSde();
         var (esi, esiHttp) = TestEsiClientFactory.Create();
         esiHttp.QueueJsonResponse(new { solar_system_id = ReplayEngine.Jita });
-        var handler = new MockHttpMessageHandler().QueueResponse(Response(HttpMethod.Get, Archive(ScrapeEnd), ScrapeEnd, ScrapeEnd.AddMinutes(28)));
+        var start = ScrapeEnd.AddMinutes(expired ? 32 : 28);
+        var archive = Archive(ScrapeEnd);
+        var handler = new MockHttpMessageHandler().QueueResponse(Response(HttpMethod.Get, archive, ScrapeEnd, start));
+        if (expired) handler.QueueResponse(Response(HttpMethod.Head, archive, ScrapeEnd, start.AddMinutes(4)));
         using var http = new HttpClient(handler);
         var prices = new MockHttpMessageHandler().QueueJsonResponse(new { });
-        using var replay = new ReplayEngine(ScrapeEnd.AddMinutes(28).UtcDateTime,
+        using var replay = new ReplayEngine(start.UtcDateTime,
             new ComputerConfig { ContractWatch = "Rifter", ContractMaxPrice = 20 }, esi, b =>
             {
                 b.Services.AddSingleton(sp => new EveRefContracts(http, data.Folder, sp.GetRequiredService<TimeProvider>()));
@@ -273,14 +313,14 @@ public sealed class ContractSourcesTests
         {
             replay.Time.Advance(TimeSpan.FromMinutes(4));
             var alert = await raised.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal("contract.first", alert.RuleId);
-            Assert.Single(replay.Get<AlertBus>().Recent(10));
-            Assert.Equal(1, alert.Payload!.Value.GetProperty("count").GetInt32());
             var matches = Assert.Single(watch.Matches());
-            Assert.Equal("ready", matches.State);
-            Assert.Equal(replay.Time.GetUtcNow().UtcDateTime, matches.LastSuccess);
+            Assert.Equal(expired ? "partial" : "ready", matches.State);
+            Assert.Equal(expired ? null : replay.Time.GetUtcNow().UtcDateTime, matches.LastSuccess);
             Assert.Equal(3, Assert.Single(matches.Items).ContractId);
-            Assert.Single(handler.Requests);
+            Assert.Single(replay.Get<AlertBus>().Recent(10));
+            Assert.Equal("contract.first", alert.RuleId);
+            Assert.Equal(1, alert.Payload!.Value.GetProperty("count").GetInt32());
+            Assert.Equal(expired ? 2 : 1, handler.Requests.Count);
         }
         finally
         {

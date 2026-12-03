@@ -14,7 +14,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
+    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.ReadOnly),
         Description("Read board status, alerts, watched route, encounter or shared evidence, trust, and linked-pilot records.")]
     public static Task<string> Computer(
         IBoardComputerView computer,

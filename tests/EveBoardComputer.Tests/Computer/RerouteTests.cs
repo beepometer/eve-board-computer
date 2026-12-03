@@ -1118,6 +1118,78 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("11 gate in 12 +3 reds", 0, false)]
+    [InlineData("12 gate in 11 +3 reds", 6, false)]
+    [InlineData("11 gate in 12 +3 reds", 0, true)]
+    public async Task HostileGateIntelBlocksTheCampBrakeClearCue(string report, int reportAgeMinutes, bool alreadyQueued)
+    {
+        using var test = new Flight();
+        var engine = test.Engine;
+        var board = engine.Get<BoardComputer>();
+        var settings = engine.Get<SettingsStore>();
+        settings.Update(config => config.Voice = true);
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.Log("Autopilot engaged");
+        await test.CampAt(Next, ReverseCommittedGate);
+        test.Accept(1);
+        await test.Check();
+        var brake = Assert.Single(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeStopped);
+        Assert.True(board.CanInterrupt(brake));
+        await test.Log("Autopilot disabled");
+
+        await PollUntil(engine.Time.GetUtcNow() + RouteFeature.CampFreshness);
+
+        var clearText = $"{Next} clear. Re-engage autopilot.";
+        if (alreadyQueued)
+        {
+            await test.Check();
+            var clear = Assert.Single(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+            var speech = Assert.Single(engine.Speech.All, item => item.Text == clearText);
+            var line = Assert.Single(SpeechArbiter.Compose([speech]));
+            Assert.True(board.CanInterrupt(clear));
+            Assert.True(line.IsCurrent?.Invoke());
+
+            test.ReportIntel(report, reportAgeMinutes);
+
+            Assert.False(board.CanInterrupt(clear));
+            Assert.False(line.IsCurrent?.Invoke());
+        }
+        else
+        {
+            test.ReportIntel(report, reportAgeMinutes);
+            await test.Check();
+
+            Assert.Null(test.View()?.Warning);
+            Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+            Assert.DoesNotContain(engine.Speech.All, item => item.Text == clearText);
+        }
+        var intel = Assert.Single(engine.Chat.Gates(PilotId, engine.Time.GetUtcNow().UtcDateTime));
+        Assert.True(intel.Hostile);
+        Assert.DoesNotContain(WebUiEndpoints.PilotCues(board, engine.Pilot.Now, null, null, null, []), cue => cue.Title == clearText);
+
+        if (alreadyQueued) await test.Check();
+        await PollUntil(intel.At.AddMinutes(settings.Current.IntelExpiryMinutes));
+        Assert.Empty(engine.Chat.Gates(PilotId, engine.Time.GetUtcNow().UtcDateTime));
+        await test.Check();
+
+        var clears = engine.Alerts.All.Where(alert => alert.RuleId == RouteFeature.CampBrakeClear).ToArray();
+        Assert.Equal(alreadyQueued ? 2 : 1, clears.Length);
+        var refreshed = Assert.Single(clears, board.CanInterrupt);
+        Assert.Equal(clearText, refreshed.Text);
+
+        async Task PollUntil(DateTimeOffset until)
+        {
+            while (engine.Time.GetUtcNow() < until)
+            {
+                engine.Time.Advance(TimeSpan.FromSeconds(30));
+                await engine.Killfeed.StepAsync(default);
+            }
+            test.RefreshPosition();
+        }
+    }
+
+    [Theory]
     [InlineData("unknown")]
     [InlineData("off")]
     [InlineData("docked")]

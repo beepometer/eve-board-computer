@@ -142,6 +142,59 @@ public sealed class ContractFinderTests : IDisposable
         public HttpClient CreateClient(string name) => http;
     }
 
+    [Theory]
+    [InlineData(false, HttpStatusCode.Forbidden)]
+    [InlineData(false, HttpStatusCode.NotFound)]
+    [InlineData(true, HttpStatusCode.Forbidden)]
+    [InlineData(true, HttpStatusCode.NotFound)]
+    public async Task ScansLookUpAnInaccessiblePickupOnce(bool tradingBoard, HttpStatusCode status)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        const long pickup = 1000000000001, region = 10000002;
+        var now = DateTimeOffset.UtcNow;
+        handler.QueueJsonResponse(Enumerable.Range(1, 2).Select(id => new PublicContract { ContractId = id,
+            StartLocationId = pickup, Type = "item_exchange", DateExpired = now.UtcDateTime.AddDays(1) }).ToArray());
+        var items = new[] { new ContractItem { TypeId = 587, Quantity = 1, IsIncluded = true } };
+        handler.QueueJsonResponse(items).QueueJsonResponse(items);
+        var service = ContractSourcesTests.EsiService(esi, data.Folder, out var cache);
+        await cache.PrefetchAsync(region, _ => true, default);
+
+        var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
+        var prices = new MockHttpMessageHandler().QueueJsonResponse(new { });
+        using var http = new HttpClient(prices);
+        var store = new TokenStore(options);
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        var pilot = new StoredCharacter(77, "Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), now);
+        store.Upsert(pilot);
+        sso.SeedAccessToken(pilot.CharacterId, "pilot", TimeSpan.FromMinutes(20));
+        var universe = new UniverseService(esi, data.Tables, data.Service);
+        var market = new MarketService(esi);
+        var me = new CharacterDataService(esi, sso, universe, new SearchService(esi), market);
+        if (tradingBoard) handler.QueueJsonResponse(Array.Empty<object>());
+        else handler.QueueJsonResponse(new { solar_system_id = 30000142L });
+        handler.QueueResponse(status).QueueResponse(status);
+
+        if (tradingBoard)
+        {
+            var result = await ContractFinder.OpportunitiesAsync(service, sde, me, market, TradeHubs.Resolve("jita"), region,
+                "", null, null, null, pilot, null, default);
+            Assert.Equal(2, result.Rows.Count);
+            Assert.All(result.Rows, row => Assert.Equal("Access unverified", row.PickupFlag));
+        }
+        else
+        {
+            var result = await ContractFinder.FindAsync(service, sde, universe, me, new FuzzworkClient(new Factory(http)),
+                new("Rifter", 0, "jita", 0, 0, null, false, "jita", 5), pilot.Name, default);
+            Assert.Equal(2, result.Known);
+            Assert.Empty(result.Deals);
+        }
+
+        var request = Assert.Single(handler.Requests, r => r.RequestUri!.AbsolutePath.TrimEnd('/') == $"/universe/structures/{pickup}");
+        Assert.Equal("pilot", request.Headers.Authorization!.Parameter);
+    }
+
     [Fact]
     public async Task StructureLookups_IsolatePilotsAndRetryFailures()
     {

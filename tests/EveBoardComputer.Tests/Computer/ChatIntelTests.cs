@@ -90,112 +90,35 @@ public sealed class ChatIntelTests
     }
 
     [Theory]
-    [InlineData("Tama +5", "Tama", true)]
-    [InlineData("Kedama +5", "Kedama", true)]
-    [InlineData("Okkamon +5", "Okkamon", false)]
-    [InlineData("Tama clear", "Tama", false)]
-    [InlineData("Tama no hostiles", "Tama", false)]
-    public void OnlyNearbyHostileIntelIsSpokenAndCuesThePhone(string report, string system, bool live)
+    [InlineData("Tama +5", "Tama", "intel.report")]
+    [InlineData("Kedama +5", "Kedama", "intel.report")]
+    [InlineData("Okkamon +5", "Okkamon", "intel.report")]
+    [InlineData("Anyone in Tama?", "Tama", "intel.report")]
+    [InlineData("Tama clear", "Tama", "intel.clear")]
+    [InlineData("Tama no hostiles", "Tama", "intel.raw")]
+    public void SystemIntelStaysInTheJournal(string report, string system, string rule)
     {
         using var replay = new ReplayEngine(Now, new ComputerConfig { Voice = true, IntelExpiryMinutes = 2 });
         var computer = replay.Get<BoardComputer>();
+        var bus = replay.Get<AlertBus>();
         const long pilotId = 90000001;
         replay.Pilot.SetWho(new(pilotId, "Test Pilot", "", [], Now));
         replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
         var offered = new List<Alert>();
-        replay.Get<AlertBus>().OfferPush += offered.Add;
+        bus.OfferPush += offered.Add;
 
         replay.Chat.HandleIntel("Tama Intel", $"[ 2026.11.29 18:59:45 ] Scout > {report}");
 
-        var alert = Assert.Single(replay.Alerts.All);
-        Assert.Equal(live, alert.Spoken);
-        var cues = WebUiEndpoints.PilotCues(computer, replay.Pilot.Now, null, null, null, []);
-        if (live)
-        {
-            var delivery = Assert.IsType<AlertDelivery>(alert.Delivery);
-            Assert.Equal((pilotId, "Test Pilot", system), (delivery.PilotId, delivery.Pilot, delivery.Place));
-            Assert.Equal(0, delivery.Stage);
-            Assert.Equal(Now.AddSeconds(15), delivery.Expires);
-            Assert.Equal(AwayAlerts.Gate, delivery.Away);
-            Assert.Same(alert, Assert.Single(offered));
-            Assert.Equal(alert.Speech, Assert.Single(replay.Speech.All).Text);
-            var cue = Assert.Single(cues);
-            Assert.Equal(("warning", system), (cue.Tone, cue.Place));
-        }
-        else
-        {
-            Assert.Null(alert.Delivery);
-            Assert.Empty(offered);
-            Assert.Empty(replay.Speech.All);
-            Assert.Empty(cues);
-        }
-    }
-
-    [Theory]
-    [InlineData("combat", "fight.under_fire", "Under fire", null)]
-    [InlineData("route", RouteFeature.AutopilotStopped, "Autopilot stopped", ReplayEngine.Kedama)]
-    public void NearbyHostileIntelKeepsTheExistingLiveAlert(string kind, string rule, string title, long? nextSystem)
-    {
-        using var replay = new ReplayEngine(Now, new ComputerConfig());
-        const long pilotId = 90000001;
-        replay.Pilot.SetWho(new(pilotId, "Test Pilot", "", [], Now));
-        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
-        var bus = replay.Get<AlertBus>();
-        Alert? RaiseWarning(DateTime at) => bus.Raise(2, kind, title, facts: new AlertFacts(rule),
-            delivery: new(rule, 1, title, pilotId, "Test Pilot", "Tama", at, at.AddSeconds(10), at.AddSeconds(10),
-                FromSystem: ReplayEngine.Tama, NextSystem: nextSystem));
-        var warning = RaiseWarning(Now);
-        Assert.NotNull(warning);
-        Assert.Same(warning, bus.Live);
-
-        replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:00 ] Scout > Tama +5");
-
-        Assert.Same(warning, bus.Live);
-        Assert.NotNull(Assert.Single(replay.Alerts.All, alert => alert.RuleId == ChatIntelFeature.HostileReport).Delivery);
-
-        replay.Time.Advance(TimeSpan.FromSeconds(11));
-        replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:11 ] Scout > Kedama +5");
-        Assert.Equal(ChatIntelFeature.HostileReport, bus.Live?.RuleId);
-
-        var nextWarning = RaiseWarning(replay.Time.GetUtcNow().UtcDateTime);
-        Assert.NotNull(nextWarning);
-        Assert.Same(nextWarning, bus.Live);
-    }
-
-    [Fact]
-    public void QueuedHostileIntelIsDroppedAfterThePilotLeaves()
-    {
-        using var replay = new ReplayEngine(Now, new ComputerConfig { Voice = true });
-        var computer = replay.Get<BoardComputer>();
-        replay.Pilot.SetWho(new(90000001, "Test Pilot", "", [], Now));
-        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
-        replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:00 ] Scout > Tama +5");
-        var alert = Assert.Single(replay.Alerts.All);
-        Assert.True(computer.CanInterrupt(alert));
-        var arbiter = new SpeechArbiter();
-        arbiter.Add(Assert.Single(replay.Speech.All), -1);
-
-        replay.Time.Advance(TimeSpan.FromSeconds(1));
-        replay.Pilot.MoveTo(ReplayEngine.Kedama, 5);
-
-        Assert.Empty(arbiter.Take(replay.Time.GetUtcNow().UtcDateTime, inCombat: false));
-    }
-
-    [Fact]
-    public void SlightlyFutureHostileIntelIsDeliveredAtTheCurrentTime()
-    {
-        using var replay = new ReplayEngine(Now, new ComputerConfig { Voice = true, IntelExpiryMinutes = 2 });
-        replay.Pilot.SetWho(new(90000001, "Test Pilot", "", [], Now));
-        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
-
-        replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:45 ] Scout > Tama +5");
-
-        var report = Assert.Single(replay.Alerts.All);
-        var delivery = Assert.IsType<AlertDelivery>(report.Delivery);
-        Assert.Equal(Now, delivery.Observed);
-        Assert.Equal(Now.AddSeconds(30), delivery.Expires);
-        Assert.Same(report, replay.Get<AlertBus>().Live);
-        Assert.Equal(Now, Assert.Single(replay.Speech.All).At);
+        var alert = Assert.Single(computer.Recent(10));
+        Assert.Equal(rule, alert.RuleId);
+        Assert.Equal(system, alert.Subject);
+        Assert.Equal(pilotId, alert.CharacterId);
+        Assert.False(alert.Spoken);
+        Assert.Null(alert.Delivery);
+        Assert.Empty(computer.LiveAlerts);
+        Assert.Empty(replay.Speech.All);
+        Assert.Empty(WebUiEndpoints.PilotCues(computer, replay.Pilot.Now, null, null, null, []));
+        Assert.Empty(offered);
     }
 
     [Fact]

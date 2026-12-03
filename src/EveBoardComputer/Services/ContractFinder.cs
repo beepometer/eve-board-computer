@@ -66,6 +66,7 @@ public static class ContractFinder
         // Place them (structures through ESI with the pilot's token), drop far or dangerous ones
         var deals = new List<Deal>();
         var needsItems = new List<Deal>();
+        var pickups = new Dictionary<long, (long System, string Name)?>();
         Dictionary<long, int>? far = null;
         foreach (var (c, a) in appraised)
         {
@@ -76,10 +77,14 @@ public static class ContractFinder
             string location;
             if (sde.StationSystem.TryGetValue(c.StartLocationId, out system))
                 location = (await universe.GetStationAsync(c.StartLocationId, ct))?.Name ?? sde.Systems.GetValueOrDefault(system)?.Name ?? "?";
-            else if (await StructureAsync(me, who, c.StartLocationId, ct) is { } st)
-                (system, location) = (st.System, st.Name);
             else
-                continue; // a structure we cannot see into (no docking access): skip rather than guess
+            {
+                var id = c.StartLocationId;
+                if (!pickups.TryGetValue(id, out var structure))
+                    pickups[id] = structure = await StructureAsync(me, who, id, ct);
+                if (structure is not { } pickup) continue;
+                (system, location) = pickup;
+            }
             if (!InArea(system)) continue;
             var sec = sde.Systems.GetValueOrDefault(system)?.Security ?? 0;
             var highSec = Galaxy.IsHighSec(sde, system);
@@ -117,6 +122,7 @@ public static class ContractFinder
         var quotes = await MarketQuotes.QuoteAsync(market, hub, shortlisted.SelectMany(c => c.Items)
             .Where(i => i.IsBlueprintCopy != true && !ContractAppraiser.IsMutated(sde, i.TypeId)).Select(i => i.TypeId), ct);
         var rows = new List<Opportunity>();
+        var pickups = new Dictionary<long, (long System, string Name)?>();
         foreach (var (contract, contents) in shortlisted)
         {
             var included = contents.Where(i => i.IsIncluded).ToList();
@@ -146,7 +152,8 @@ public static class ContractFinder
             }
             else
             {
-                var structure = await CharacterDataService.TryReadAsync(() => StructureAsync(me, pilot, location, ct), ct);
+                if (!pickups.TryGetValue(location, out var structure))
+                    pickups[location] = structure = await CharacterDataService.TryReadAsync(() => StructureAsync(me, pilot, location, ct), ct);
                 pickup = structure?.Name;
                 pickupFlag = pickup is null ? "Access unverified" : "Structure pickup";
             }

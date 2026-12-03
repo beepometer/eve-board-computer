@@ -937,16 +937,17 @@ public sealed class MainWindowTests
     }
 
     [Fact]
-    public void UnreleasedNotesUseCurrentNavigation()
+    public void ReleaseNotesUseCurrentNavigation()
     {
         var changelog = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md"));
-        var unreleased = changelog.Split("## Unreleased", 2)[1].Split("\n## ", 2)[0];
-        Assert.Contains("Timers holds deadlines, order exceptions, and contract matches", unreleased);
-        Assert.Contains("Route → Mission", unreleased);
-        Assert.Contains("Fights lists encounters", unreleased);
-        Assert.DoesNotContain("Alerts holds", unreleased);
-        Assert.DoesNotContain("Contracts holds", unreleased);
-        Assert.DoesNotContain("tank estimate", unreleased);
+        var releaseSection = changelog.Split("\n## ", 3)[1];
+        var releaseNotes = releaseSection.Split('\n', 2).ElementAtOrDefault(1) ?? string.Empty;
+        Assert.Contains("Timers holds deadlines, order exceptions, and contract matches", releaseNotes);
+        Assert.Contains("Route → Mission", releaseNotes);
+        Assert.Contains("Fights lists encounters", releaseNotes);
+        Assert.DoesNotContain("Alerts holds", releaseNotes);
+        Assert.DoesNotContain("Contracts holds", releaseNotes);
+        Assert.DoesNotContain("tank estimate", releaseNotes);
     }
 
     [Fact]

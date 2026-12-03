@@ -46,6 +46,42 @@ public sealed class ContractCoverageTests
         Assert.Equal(retryable, scan.RetryableContents);
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(61)]
+    public async Task PartialListingKeepsContentsFromPreviouslySeenPages(int pages)
+    {
+        using var data = new FakeSde();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        const long region = 10000002;
+        var now = DateTime.UtcNow;
+        var contracts = Enumerable.Range(1, 3).Select(id => new PublicContract { ContractId = id, Type = "item_exchange",
+            DateIssued = now.AddMinutes(-id), DateExpired = now.AddDays(1) }).ToArray();
+        var items = new[] { new ContractItem { RecordId = 1, TypeId = 34, Quantity = 1, IsIncluded = true } };
+        handler.QueueJsonResponse(contracts, expiresIn: TimeSpan.FromMinutes(-1))
+            .QueueJsonResponse(items).QueueJsonResponse(items).QueueJsonResponse(items, pages: 21);
+        var service = ContractSourcesTests.EsiService(esi, data.Folder, out var cache);
+        await cache.PrefetchAsync(region, _ => true, default);
+
+        handler.QueueJsonResponse(contracts[..1], pages: pages).Queue500();
+        await cache.PrefetchAsync(region, _ => true, default);
+
+        var partial = Assert.IsType<ContractRegion>(cache.Read(region));
+        Assert.True(partial.Items.ContainsKey(2));
+        Assert.Contains(3, partial.CappedContents);
+        Assert.False(partial.Complete);
+        Assert.False(partial.Capped);
+
+        handler.QueueJsonResponse(contracts[..2]);
+        await cache.PrefetchAsync(region, _ => true, default);
+
+        var recovered = await service.ScanAsync(new([region], null, true), _ => true, default);
+        Assert.True(recovered.Complete);
+        Assert.Equal(2, recovered.Known);
+        Assert.Empty(cache.Read(region)!.CappedContents);
+        Assert.Equal(3, handler.Requests.Count(r => r.RequestUri!.AbsolutePath.StartsWith("/contracts/public/items/")));
+    }
+
     [Fact]
     public async Task CappedListingsCanHaveCompleteContentsWithNothingToRetry()
     {

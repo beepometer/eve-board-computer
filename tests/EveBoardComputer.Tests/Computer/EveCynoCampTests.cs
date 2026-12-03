@@ -57,11 +57,38 @@ public sealed class EveCynoCampTests
         time.Advance(TimeSpan.FromMinutes(9));
         await client.RefreshAsync(["The Forge", "The Citadel"], default);
         Assert.Equal(3, handler.Requests.Count);
-        Assert.Equal(camp, Assert.Single(client.Current));
+        Assert.Empty(client.Current);
         time.Advance(TimeSpan.FromMinutes(1));
         await client.RefreshAsync(["The Forge", "The Citadel"], default);
         Assert.Equal(4, handler.Requests.Count);
-        AssertRegionRequest(handler.RequestBodies[3]!, "The Citadel");
+        AssertRegionRequest(handler.RequestBodies[3]!, "The Forge");
+        Assert.Empty(client.Current);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedRefreshesRotateRegionsAndOldCampsExpire(bool transportFailure)
+    {
+        string[] regions = ["The Citadel", "The Forge", "Lonetrek"];
+        var time = new FakeTimeProvider(Start);
+        var handler = new MockHttpMessageHandler()
+            .QueueJsonResponse(Reports("current", (ReplayEngine.Tama, ReplayEngine.Nourvukaiken)));
+        using var http = new HttpClient(handler);
+        var client = new EveCynoCamps(http, time);
+        await client.RefreshAsync(regions, default);
+        Assert.Single(client.Current);
+
+        if (transportFailure) handler.BeforeResponse = (_, _) => throw new HttpRequestException("Simulated transport failure");
+        for (var attempt = 1; attempt <= 6; attempt++)
+        {
+            time.Advance(TimeSpan.FromMinutes(1));
+            handler.Queue500();
+            if (transportFailure) await Assert.ThrowsAsync<HttpRequestException>(() => client.RefreshAsync(regions, default));
+            else await Assert.ThrowsAsync<UpstreamUnavailableException>(() => client.RefreshAsync(regions, default));
+            AssertRegionRequest(handler.RequestBodies[^1]!, regions[attempt % regions.Length]);
+            if (attempt == 1) Assert.Single(client.Current);
+        }
         Assert.Empty(client.Current);
     }
 
