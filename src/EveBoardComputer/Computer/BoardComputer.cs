@@ -217,6 +217,7 @@ public sealed class BoardComputer : BackgroundService
         {
             running = Active,
             note = Active ? null : "Another board computer (tray or --computer) is the active one, or startup failed; this one is passive.",
+            static_data_setup = _setup.Progress ?? _setup.DownloadProblem,
             since = _started,
             character = fix.Who?.Name,
             online = fix.Online,

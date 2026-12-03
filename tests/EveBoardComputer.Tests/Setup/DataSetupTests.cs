@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Net;
+using System.Text.Json;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Tests.Computer.Replay;
@@ -123,11 +124,24 @@ public sealed class DataSetupTests : IDisposable
             return Response(System.Text.Encoding.UTF8.GetBytes(tables.GetValueOrDefault(Path.GetFileName(uri.AbsolutePath), "MIT")));
         });
         var mcp = NewSetup(NewSde(), (_, _) => throw new InvalidOperationException("Duplicate download"));
+        using var replay = new ReplayEngine(DateTime.UtcNow, new ComputerConfig(),
+            configure: builder => builder.Services.AddSingleton(engine));
+        var view = replay.Get<IBoardComputerView>();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var engineWork = engine.EnsureRequiredAsync(stop.Token);
         await start.Task.WaitAsync(stop.Token);
-        var mcpWork = mcp.EnsureRequiredAsync(stop.Token);
-        release.TrySetResult();
+        Task mcpWork;
+        try
+        {
+            using var engineStatus = JsonDocument.Parse(await ComputerTools.Computer(view, ct: stop.Token, setup: mcp));
+            Assert.StartsWith("Downloading CCP static data", engineStatus.RootElement.GetProperty("static_data_setup").GetString());
+
+            mcpWork = mcp.EnsureRequiredAsync(stop.Token);
+            using var mcpStatus = JsonDocument.Parse(await ComputerTools.Computer(view, ct: stop.Token, setup: mcp));
+            var setupField = Assert.Single(mcpStatus.RootElement.EnumerateObject(), field => field.NameEquals("static_data_setup"));
+            Assert.StartsWith("Waiting for another", setupField.Value.GetString());
+        }
+        finally { release.TrySetResult(); }
         await Task.WhenAll(engineWork, mcpWork).WaitAsync(stop.Token);
 
         Assert.Equal(42, mcp.SdeBuild);
