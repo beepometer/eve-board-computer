@@ -147,8 +147,6 @@ public sealed class BoardComputer : BackgroundService
                 _gamelog.IsAbyssAlertCurrent(delivery);
         var fix = _pilot.FixFor(delivery.PilotId);
         if (delivery.PilotId != fix.Who?.CharacterId) return false;
-        if (alert.RuleId == ChatIntelFeature.HostileReport)
-            return Config.ChatIntel && Config.Events.GetValueOrDefault("intel")?.Enabled != false && delivery.FromSystem == fix.SystemId;
         if (alert.RuleId == RouteFeature.AutopilotStopped)
             return Feature<RouteFeature>()?.IsStopCurrent(delivery) == true;
         if (alert.RuleId is RouteFeature.CampBrakeStopped or RouteFeature.CampBrakeClear)

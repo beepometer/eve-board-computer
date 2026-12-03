@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — 2026-12-03
+
+EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (public ESI tools) into a desktop companion for EVE Online.
 
 ### Settings and assistants
 - Abyss check is alpha and off by default (`Abyss:Enabled`).
@@ -28,7 +30,6 @@
 - The phone shows a green NO KILLS cue only when every listed gate has coverage and no kills reported. Route checks show the time through which kills were checked.
 - A waypoint change can stop EVE's autopilot. The board reports stops on watched routes and reminds you to re-engage.
 - Camp brake is on by default and can stop autopilot before the next camped gate on a route the board set. The re-engage cue waits for killfeed coverage of both sides since the brake and for the camp warning to clear.
-- Hostile intel in your system or one jump away is spoken when speech is on and can reach your paired phone and away push without taking over another live alert.
 - System-entry reports still show available player-kill data during an ESI outage and leave NPC-only kills out of the player count.
 - Wormhole shortcuts show the signature you need to leave Thera or Turnur, as well as the signature on the arrival side.
 - Usually busy at this hour: zKillboard's kill heatmap per system (by weekday and hour) becomes a weekly-cached profile for the systems you frequent or route through. Camps in usually busy systems count as likelier, and `eve_route_danger` says which systems on the route are usually busy (or quiet) at this hour. At most one lookup per system a week and 40 a day; never a crawl. Kept in `hazard-prior.json` in the data folder.
@@ -54,10 +55,6 @@
 - Tank estimates apply logged remote repairs to the shield, armor, or hull layer they restored.
 - The mission planner keeps spawn ranges like "2-3" and uses each wave's own damage mix to estimate how long your tank will hold.
 - Mission sentries: the wiki's spellings "Tower Sentry Blood Raider II", "Tower Sentry Blood I" and "Tower Sentry III" (no faction) resolve to the static data's tower sentries.
-
-## 1.0.0 — first release
-
-EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (public ESI tools) into a desktop companion for EVE Online.
 
 ### Board computer (tray app)
 - Live kills nearby (zKillboard R2Z2), intel channel watching with system-name detection, tackle warnings from the combat log, jump reports with real player-kill activity.

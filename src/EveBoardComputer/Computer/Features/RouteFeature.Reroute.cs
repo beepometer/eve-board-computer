@@ -608,8 +608,9 @@ public sealed partial class RouteFeature
             var lockedExit = fix.ZarzakhLock?.ExitSystem;
             var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : Math.Min(4, route.JumpsLeft);
             var bySide = incidents.Keys.ToLookup(signal => (signal.System, signal.Other));
-            CheckCampBrakeClear(fix, route, now, alerts, bySide[(path[0], path[1])].Any() || bySide[(path[1], path[0])].Any());
             var chat = HostileGateIntel(pilot.CharacterId, now);
+            CheckCampBrakeClear(fix, route, now, alerts, bySide[(path[0], path[1])].Any() || bySide[(path[1], path[0])].Any()
+                || HasHostileGateIntel(chat, path[0], path[1]));
             for (var crossing = 1; crossing <= horizon; crossing++)
             {
                 var from = path[crossing - 1];
@@ -748,6 +749,9 @@ public sealed partial class RouteFeature
 
         private List<ChatIntelFeature.GateIntel> HostileGateIntel(long pilotId, DateTime now)
             => _owner._chat?.Gates(pilotId, now).Where(report => report.Hostile).ToList() ?? [];
+
+        private static bool HasHostileGateIntel(List<ChatIntelFeature.GateIntel> chat, long from, long to)
+            => chat.Any(report => (report.System, report.Other) == (from, to) || (report.System, report.Other) == (to, from));
 
         private static IEnumerable<long> RerouteSystems(RouteWatch.State route, RouteService.Diversion detour)
             => route.Systems.Skip(route.Index).Concat(detour.Path).Distinct();

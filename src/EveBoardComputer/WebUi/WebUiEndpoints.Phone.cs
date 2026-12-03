@@ -91,13 +91,6 @@ internal static partial class WebUiEndpoints
             AddWatchCue(watches?.CurrentAlert(pilot.CharacterId, phone: true), followed: false);
         }
 
-        foreach (var alert in computer.LiveAlerts.Where(alert => alert.RuleId == ChatIntelFeature.HostileReport))
-        {
-            var cue = alert.Delivery!;
-            var alt = cue.PilotId != followed.Who?.CharacterId;
-            cues.Add(new("warning", cue.Title, cue.Place, Pilot: alt ? cue.Pilot : null, PilotId: alt ? cue.PilotId : null));
-        }
-
         // Keep the followed pilot first among equally urgent cues.
         return cues.OrderByDescending(cue => cue.Tone switch
         {
