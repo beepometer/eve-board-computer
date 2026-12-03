@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1 — 2026-12-03
+
+### Assistant
+- Every tool has a title for Assistant clients and directories. (#415)
+- The tool list is about a quarter smaller: optional parameters no longer repeat null defaults, and shared paging and pilot guidance lives once in the server instructions. (#421)
+- Clients on MCP 2026-07-28 get spec error codes for malformed tool calls and list cursors. (#417)
+- Listed in the official MCP registry as `io.github.beepometer/eve-board-computer`. Releases attach `server.json`. (#418)
+
 ## 1.0.0 — 2026-12-03
 
 EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (public ESI tools) into a desktop companion for EVE Online.
