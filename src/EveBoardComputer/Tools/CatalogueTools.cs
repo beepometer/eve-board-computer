@@ -47,18 +47,22 @@ internal sealed class CatalogueTools(ToolCatalogue catalogue)
             tools.Add(McpServerTool.Create(Index, new McpServerToolCreateOptions
             {
                 Name = IndexName,
+                Title = "Tool Index",
                 Description = "Find EVE tools by category or query. Give an exact name for its schema and invocation.",
                 ReadOnly = true,
                 Destructive = false,
                 Idempotent = true,
                 OpenWorld = false
             }));
+            const string readTitle = "Read Catalogue Tool";
             tools.Add(new ForwardedTool(new Tool
             {
                 Name = ReadName,
+                Title = readTitle,
                 Description = "Run a deferred read using its eve_tool_index schema.",
                 Annotations = new ToolAnnotations
                 {
+                    Title = readTitle,
                     ReadOnlyHint = true,
                     DestructiveHint = false,
                     IdempotentHint = false,
@@ -78,6 +82,7 @@ internal sealed class CatalogueTools(ToolCatalogue catalogue)
                     tools.Add(new ForwardedTool(new Tool
                     {
                         Name = entry.Name,
+                        Title = entry.Tool.ProtocolTool.Title,
                         Description = entry.Description,
                         Annotations = entry.Tool.ProtocolTool.Annotations,
                         InputSchema = WriteSchema

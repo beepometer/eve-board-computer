@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.beepometer/eve-board-computer",
+  "title": "EVE Board Computer",
+  "description": "EVE Online tools for navigation, intel, fitting, markets, and linked pilots.",
+  "repository": {
+    "url": "https://github.com/beepometer/eve-board-computer",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/beepometer/eve-board-computer/releases/download/v1.0.0/eve-board-computer.mcpb",
+      "fileSha256": "9e8f3f9308c0a2f131333359a140e9aa2640e8d070b4abc95607c78c031b12e9",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

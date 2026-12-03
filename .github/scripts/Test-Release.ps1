@@ -1,4 +1,8 @@
-param([string] $WindowsZip = 'eve-board-computer-win-x64.zip', [string] $Bundle = 'eve-board-computer.mcpb')
+param(
+    [string] $WindowsZip = 'eve-board-computer-win-x64.zip',
+    [string] $Bundle = 'eve-board-computer.mcpb',
+    [string] $RegistryManifest
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -50,6 +54,19 @@ function Test-Launcher($Executable, $WorkingDirectory) {
 }
 
 Assert-ReleaseTagValidation
+if ($RegistryManifest) {
+    $server = Get-Content -LiteralPath $RegistryManifest -Raw | ConvertFrom-Json
+    $version = & "$PSScriptRoot/Get-ReleaseVersion.ps1"
+    $bundleName = Split-Path -Leaf $Bundle
+    $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/v$version/$bundleName"
+    $hash = (Get-FileHash -LiteralPath $Bundle -Algorithm SHA256).Hash.ToLowerInvariant()
+    $package = $server.packages[0]
+    if ($server.version -cne $version -or $package.registryType -cne 'mcpb' -or
+        $package.identifier -cne $url -or $package.fileSha256 -cne $hash -or $package.transport.type -cne 'stdio') {
+        throw 'MCP registry metadata does not match the release tag and bundle'
+    }
+}
+
 $temp = [IO.Directory]::CreateTempSubdirectory('evebc-release-')
 try {
     $cwd = $temp.CreateSubdirectory('working directory').FullName

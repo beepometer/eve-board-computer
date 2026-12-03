@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -34,7 +35,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     private static readonly string[] AbyssTools = ["eve_abyss_check", "eve_abyss_last_run", "eve_abyss_room_detail"];
 
     [Fact]
-    public async Task AllToolHintsAreExplicitAndPreservedByTheCatalogue()
+    public async Task AllToolAnnotationsAreExplicitAndPreservedByTheCatalogue()
     {
         var native = new Dictionary<string, ToolAnnotations>();
         await WithClient(Builder("native", abyssEnabled: true), async (client, ct) =>
@@ -43,6 +44,9 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
             {
                 var annotations = tool.ProtocolTool.Annotations;
                 Assert.NotNull(annotations);
+                Assert.True(Regex.IsMatch(annotations.Title ?? "", @"\A[A-Z][A-Za-z0-9]*(?: [A-Z][A-Za-z0-9]*){0,3}\z"),
+                    $"{tool.Name} needs a Title Case annotation of one to four words.");
+                Assert.Equal(annotations.Title, tool.ProtocolTool.Title);
                 Assert.True(annotations.ReadOnlyHint.HasValue, $"{tool.Name} is missing readOnlyHint.");
                 Assert.True(annotations.DestructiveHint.HasValue, $"{tool.Name} is missing destructiveHint.");
                 Assert.True(annotations.IdempotentHint.HasValue, $"{tool.Name} is missing idempotentHint.");
@@ -62,23 +66,24 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
             {
                 var expected = tool.Name switch
                 {
-                    CatalogueTools.IndexName => (true, false, true, false),
-                    CatalogueTools.ReadName => (true, false, false, true),
-                    _ => Hints(native[tool.Name])
+                    CatalogueTools.IndexName => ("Tool Index", true, false, true, false),
+                    CatalogueTools.ReadName => ("Read Catalogue Tool", true, false, false, true),
+                    _ => Annotations(native[tool.Name])
                 };
-                Assert.Equal(expected, Hints(tool.ProtocolTool.Annotations));
+                Assert.Equal(expected, Annotations(tool.ProtocolTool.Annotations));
+                Assert.Equal(expected.Item1, tool.ProtocolTool.Title);
             }
 
             foreach (var (name, annotations) in native)
             {
                 var entry = await CallIndex(client, ct, ("name", name));
                 var indexed = entry.GetProperty("annotations").Deserialize<ToolAnnotations>(McpJsonUtilities.DefaultOptions);
-                Assert.Equal(Hints(annotations), Hints(indexed));
+                Assert.Equal(Annotations(annotations), Annotations(indexed));
             }
         });
 
-        static (bool?, bool?, bool?, bool?) Hints(ToolAnnotations? annotations) =>
-            (annotations?.ReadOnlyHint, annotations?.DestructiveHint, annotations?.IdempotentHint, annotations?.OpenWorldHint);
+        static (string? Title, bool?, bool?, bool?, bool?) Annotations(ToolAnnotations? annotations) =>
+            (annotations?.Title, annotations?.ReadOnlyHint, annotations?.DestructiveHint, annotations?.IdempotentHint, annotations?.OpenWorldHint);
     }
 
     [Theory]
