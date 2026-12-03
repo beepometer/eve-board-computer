@@ -26,18 +26,32 @@ public static class ActionTools
     // ---- helpers ----
 
     private static async Task<string> Write(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, HttpMethod method,
-        string path, object? body, string scope, CancellationToken ct)
+        string path, object? body, string scope, CancellationToken ct, bool reportUnconfirmed = false)
     {
         RequireScope(who, scope);
         var auth = await sso.GetAuthAsync(who.CharacterId, ct, who.GrantId);
-        return await me.Client.WriteAsync(method, path, body, auth, ct, () =>
+        try
         {
-            var current = me.RequireCharacter(who.CharacterId);
-            if (current.GrantId != who.GrantId)
-                throw new NotLoggedInException("Pilot login changed.");
-            RequireScope(current, scope);
-        });
+            return await me.Client.WriteAsync(method, path, body, auth, ct, () =>
+            {
+                var current = me.RequireCharacter(who.CharacterId);
+                if (current.GrantId != who.GrantId)
+                    throw new NotLoggedInException("Pilot login changed.");
+                RequireScope(current, scope);
+            });
+        }
+        catch (Exception ex) when (reportUnconfirmed && !ct.IsCancellationRequested
+            && (ex is TimeoutException || WriteReceipts.Failed(ex) == "Outcome unconfirmed"))
+        {
+            throw new UnconfirmedWriteException(ex);
+        }
     }
+
+    private sealed class UnconfirmedWriteException(Exception cause)
+        : ToolUserException("EVE may have applied the change. Check the result in game before retrying.", cause);
+
+    private static object? UnconfirmedWritePayload(Exception ex)
+        => ex is UnconfirmedWriteException ? new { status = "outcome_unconfirmed", message = ex.Message } : null;
 
     private static void RequireScope(Auth.StoredCharacter who, string scope)
     {
@@ -304,10 +318,10 @@ public static class ActionTools
                 recipients = names.Select(n => new { recipient_id = hits[n].Id, recipient_type = hits[n].Category }).ToList()
             };
             var mailId = await Write(me, sso, who, HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload,
-                "esi-mail.send_mail.v1", ct);
+                "esi-mail.send_mail.v1", ct, reportUnconfirmed: true);
             return new { sent = true, mail_id = long.TryParse(mailId, out var id) ? id : (long?)null,
                 character_id = who.CharacterId, recipients = names.Length };
-        });
+        }, errorPayload: UnconfirmedWritePayload, cancellationToken: ct);
 
     // ---- contacts ----
 
@@ -315,7 +329,7 @@ public static class ActionTools
     public static Task<string> SetContact(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("Comma-separated names (max 25).")] string names,
-        [Description("Standing -10..10 (ignored with remove)")] double standing = -10,
+        [Description("Standing from -10 to 10. Required for add or update. Omit when remove is true.")] double? standing = null,
         [Description("Add to watch list (characters only)")] bool watched = false,
         [Description("Remove instead of add/update (max 20 resolved contacts)")] bool remove = false,
         [Description(CharacterParam)] string? character = null,
@@ -324,8 +338,8 @@ public static class ActionTools
         {
             var who = me.ResolveCharacter(character);
             var list = WriteTargets(names);
-            if (!remove && !double.IsFinite(standing))
-                throw new ArgumentException("standing must be a finite number.", nameof(standing));
+            if (!remove && (standing is not { } value || !double.IsFinite(value)))
+                throw new ArgumentException("standing is required and must be a finite number for add or update.", nameof(standing));
             var found = await search.ResolveExactAsync(null, list, ct);
             // Contacts are characters, corporations, alliances (and factions); anything else would fail the whole batch
             var hits = found.Where(kv => kv.Value.Category is "character" or "corporation" or "alliance" or "faction")
@@ -333,37 +347,38 @@ public static class ActionTools
             var ids = list.Where(n => hits.ContainsKey(n)).Select(n => hits[n].Id).Distinct().ToList();
             if (ids.Count == 0)
                 throw new ArgumentException("None of those names is a character, corporation, alliance or faction.");
-            var appliedStanding = Math.Round(Math.Clamp(standing, -10, 10), 1);
+            double? appliedStanding = null;
             if (remove)
             {
                 if (ids.Count > 20)
                     throw new ArgumentException("Remove up to 20 distinct contacts per call.", nameof(names));
-                await Write(me, sso, who, HttpMethod.Delete, $"/characters/{who.CharacterId}/contacts?contact_ids={string.Join(',', ids)}", null, "esi-characters.write_contacts.v1", ct);
+                await Write(me, sso, who, HttpMethod.Delete, $"/characters/{who.CharacterId}/contacts?contact_ids={string.Join(',', ids)}", null, "esi-characters.write_contacts.v1", ct, reportUnconfirmed: true);
             }
             else
             {
-                var s = appliedStanding.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                appliedStanding = Math.Round(Math.Clamp(standing!.Value, -10, 10), 1);
+                var s = appliedStanding.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
                 // POST adds new contacts; PUT updates existing ones. Try add, then update on conflict.
                 try
                 {
-                    await Write(me, sso, who, HttpMethod.Post, $"/characters/{who.CharacterId}/contacts?standing={s}&watched={(watched ? "true" : "false")}", ids, "esi-characters.write_contacts.v1", ct);
+                    await Write(me, sso, who, HttpMethod.Post, $"/characters/{who.CharacterId}/contacts?standing={s}&watched={(watched ? "true" : "false")}", ids, "esi-characters.write_contacts.v1", ct, reportUnconfirmed: true);
                 }
                 catch (EsiApiException ex) when (ex.StatusCode is 400 or 409 or 422)
                 {
-                    await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/contacts?standing={s}&watched={(watched ? "true" : "false")}", ids, "esi-characters.write_contacts.v1", ct);
+                    await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/contacts?standing={s}&watched={(watched ? "true" : "false")}", ids, "esi-characters.write_contacts.v1", ct, reportUnconfirmed: true);
                 }
             }
             return new
             {
                 done = remove ? "removed" : "standing set",
-                standing = remove ? (double?)null : appliedStanding,
+                standing = appliedStanding,
                 watched = remove ? (bool?)null : watched,
                 character_id = who.CharacterId,
                 affected = ids.Count,
                 contacts = list.Where(hits.ContainsKey).Select(name => new { name, id = hits[name].Id }).ToArray(),
                 not_found = list.Where(name => !hits.ContainsKey(name)).ToArray()
             };
-        });
+        }, errorPayload: UnconfirmedWritePayload, cancellationToken: ct);
 
     // ---- fleet ----
 
@@ -508,9 +523,9 @@ public static class ActionTools
             if (reply is not ("accepted" or "declined" or "tentative"))
                 throw new ArgumentException("response must be accepted, declined or tentative.", nameof(response));
             await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/calendar/{eventId}",
-                new { response = reply }, "esi-calendar.respond_calendar_events.v1", ct);
+                new { response = reply }, "esi-calendar.respond_calendar_events.v1", ct, reportUnconfirmed: true);
             return new { event_id = eventId, character_id = who.CharacterId, response = reply };
-        });
+        }, errorPayload: UnconfirmedWritePayload, cancellationToken: ct);
 
     // ---- models ----
 

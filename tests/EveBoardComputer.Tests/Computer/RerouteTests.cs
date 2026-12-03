@@ -1664,8 +1664,10 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal([Station, Bypass, Station, Station], test.Writes());
     }
 
-    [Fact]
-    public async Task AFailedPinnedDestinationRestoresThePreviousRouteAndWaypoints()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APartialPinnedDestinationWriteReportsAcknowledgedWaypointsAndRecovery(bool restored)
     {
         var map = Map();
         map.Systems[Camp] = map.Systems[Camp] with { Security = 0.4 };
@@ -1673,12 +1675,17 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Set(Next, Next);
         var before = test.Route.Watch.Current;
         test.Handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.Forbidden)
-            .QueueResponse(HttpStatusCode.NoContent);
+            .QueueResponse(restored ? HttpStatusCode.NoContent : HttpStatusCode.Forbidden);
 
-        await Assert.ThrowsAsync<EsiApiException>(() =>
-            test.Route.ApplyAsync(new RouteRequest(End, WaypointId: Station, AllowInsecureRoute: true), PilotId, default));
+        var view = test.Engine.Get<IBoardComputerView>();
+        var (result, failed) = await ToolRunner.WithErrorTrackingAsync(() => new ValueTask<string>(ToolRunner.RunAsync<object>(async () =>
+            await view.RouteAsync(new RouteRequest(End, WaypointId: Station, AllowInsecureRoute: true), default, PilotId))));
 
-        Assert.Same(before, test.Route.Watch.Current);
+        Assert.True(failed);
+        Assert.Contains("Partial waypoint write", result);
+        Assert.Contains($"EVE acknowledged waypoint IDs {Camp} during the update", result);
+        Assert.Contains(restored ? "Previous waypoints restored" : "Check the route in EVE before retrying", result);
+        Assert.Same(restored ? before : null, test.Route.Watch.Current);
         Assert.Equal([Next, Camp, Station, Next], test.Writes());
         Assert.Equal([true, true, false, true], test.Clears());
     }

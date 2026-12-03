@@ -8,6 +8,7 @@ using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.DependencyInjection;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Setup;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Setup;
@@ -19,6 +20,63 @@ public sealed class DataSetupTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_paths.Root)) Directory.Delete(_paths.Root, true);
+    }
+
+    [Fact]
+    public async Task McpStartupDownloadsMissingStaticDataWithoutStartingTheEngine()
+    {
+        var tables = WormholeTables();
+        var setup = NewSetup(NewSde(), (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            return Task.FromResult(Response(uri.Host == "developers.eveonline.com" ? SdeZip(42)
+                : System.Text.Encoding.UTF8.GetBytes(tables.GetValueOrDefault(Path.GetFileName(uri.AbsolutePath), "MIT"))));
+        });
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
+        builder.Configuration["DataPath"] = _paths.Root;
+        builder.AddEveCore().AddMcpSurface().AddRemoteBoardComputer();
+        builder.Services.AddSingleton(setup);
+        using var host = builder.Build();
+        var startup = Assert.Single(host.Services.GetServices<IHostedService>().OfType<McpDataSetup>());
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        await startup.StartAsync(stop.Token);
+        try { await startup.ExecuteTask!.WaitAsync(stop.Token); }
+        finally { await startup.StopAsync(CancellationToken.None); }
+
+        Assert.Null(host.Services.GetService<BoardComputer>());
+        Assert.Null(setup.DownloadProblem);
+        Assert.Equal(42, setup.SdeBuild);
+        Assert.True(setup.StaticsInstalled);
+    }
+
+    [Fact]
+    public async Task ConcurrentRequiredSetupsShareTheInstalledData()
+    {
+        var tables = WormholeTables();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = NewSetup(NewSde(), async (request, ct) =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.Host == "developers.eveonline.com")
+            {
+                start.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                return Response(SdeZip(42));
+            }
+            return Response(System.Text.Encoding.UTF8.GetBytes(tables.GetValueOrDefault(Path.GetFileName(uri.AbsolutePath), "MIT")));
+        });
+        var mcp = NewSetup(NewSde(), (_, _) => throw new InvalidOperationException("Duplicate download"));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var engineWork = engine.EnsureRequiredAsync(stop.Token);
+        await start.Task.WaitAsync(stop.Token);
+        var mcpWork = mcp.EnsureRequiredAsync(stop.Token);
+        release.TrySetResult();
+        await Task.WhenAll(engineWork, mcpWork).WaitAsync(stop.Token);
+
+        Assert.Equal(42, mcp.SdeBuild);
+        Assert.True(mcp.StaticsInstalled);
     }
 
     [Fact]

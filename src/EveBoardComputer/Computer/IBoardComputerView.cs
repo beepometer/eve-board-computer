@@ -22,7 +22,7 @@ public interface IBoardComputerView
     Task SayAsync(string text, int priority, DateTime raisedAt, CancellationToken ct);
     /// <summary>The settings with secrets hidden (<see cref="SettingsStore.Redacted"/>).</summary>
     Task<ComputerConfig> ConfigAsync(CancellationToken ct);
-    /// <summary>Apply an MCP settings patch (<see cref="SettingsScope.Claude"/>, strict): all of it or nothing.</summary>
+    /// <summary>Apply an MCP settings patch atomically using the MCP allowlist.</summary>
     Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant");
     Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct);
     Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null);
@@ -96,7 +96,7 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
     public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => Task.FromResult(SettingsStore.Redacted(computer.Config));
 
     public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant")
-        => Task.FromResult(SettingsStore.Redacted(computer.Settings.Apply(patch, SettingsScope.Claude, strict: true, actor: actor, source: WriteSource.Assistant)));
+        => Task.FromResult(SettingsStore.Redacted(computer.Settings.Apply(patch, actor, WriteSource.Assistant)));
 
     public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct)
     {

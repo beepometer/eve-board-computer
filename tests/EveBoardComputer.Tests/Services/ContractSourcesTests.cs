@@ -196,7 +196,7 @@ public sealed class ContractSourcesTests
             Assert.Null(r.Headers.IfModifiedSince);
         });
 
-        settings.Apply(ComputerTools.Patch(contractSource: "esi"), SettingsScope.Claude, true);
+        settings.Apply(ComputerTools.Patch(contractSource: "esi"));
         Assert.False((await reader.ScanAsync(area, _ => true, default)).ListingsComplete);
         Assert.Empty(esiHttp.Requests);
     }
