@@ -26,8 +26,8 @@ public static class InfrastructureTools
         [Description("Public facilities or system cost indices.")] IndustrySitesView view,
         [Description("Facilities only. Region ID.")] long? regionId = null,
         [Description("Comma-separated system IDs (max 100). Required for indices.")] string? systemIds = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -63,15 +63,15 @@ public static class InfrastructureTools
                 totalKnown: facilities is not null);
         }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_get_sovereignty"), Description("List alliance holdings or inspect ownership, claim, hub vulnerability and development for specified systems.")]
+    [McpServerTool(Name = "eve_get_sovereignty"), Description("List alliance holdings or system ownership, claim, hub vulnerability and development.")]
     public static Task<string> GetSovereignty(
         InfrastructureService svc,
         SearchService search,
-        [Description("Optional: comma-separated solar system IDs, max 200")] string? systemIds = null,
-        [Description("Optional: alliance ID, to list the systems it holds")] long? allianceId = null,
+        [Description("System IDs, comma-separated (max 200).")] string? systemIds = null,
+        [Description("Alliance ID for holdings.")] long? allianceId = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 200);

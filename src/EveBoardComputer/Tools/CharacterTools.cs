@@ -33,8 +33,8 @@ public static class CharacterTools
         [Description("Public profile or lore kind.")] EntityKind kind,
         [Description("Record ID. Omit to list factions, races, bloodlines or ancestries.")] long? id = null,
         [Description("bio for character, members for alliance, description for corporation or lore.")] string? detail = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -98,8 +98,8 @@ public static class CharacterTools
         CharacterService svc,
         [Description("Comma-separated character IDs (max 1000).")] string characterIds,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var ids = SearchTools.ParseIdBatch(characterIds, nameof(characterIds), MaxAffiliationIds, "character ID", "character IDs");

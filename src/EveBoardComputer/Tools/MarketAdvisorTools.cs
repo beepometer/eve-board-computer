@@ -41,9 +41,9 @@ public static class MarketAdvisorTools
         [Description("Quote hub: jita, amarr, dodixie, rens, hek.")] string? hub = null,
         CancellationToken ct = default,
         [Description("quote or compare_hubs.")] PriceView view = PriceView.Quote,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (!Enum.IsDefined(view) || view == PriceView.CompareHubs && hub is not null)
@@ -194,11 +194,11 @@ public static class MarketAdvisorTools
         CharacterDataService me,
         [Description("EFT fit text (as exported by the game or Pyfa)")] string eft,
         [Description("Hub for prices: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
-        [Description("Optional: character name or ID")] string? character = null,
+        string? character = null,
         CancellationToken ct = default, DogmaService? dogmaService = null,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (!FitEft.HasHeader(eft))
@@ -305,9 +305,9 @@ public static class MarketAdvisorTools
         CancellationToken ct = default,
         [Description("Ranked only. Redemptions per offer (default 1).")] int? redemptions = null,
         [Description("ranked or catalog.")] LpView view = LpView.Ranked,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (!Enum.IsDefined(view))

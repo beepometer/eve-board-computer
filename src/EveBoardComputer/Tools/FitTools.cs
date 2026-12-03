@@ -11,25 +11,25 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class FitTools
 {
-    [McpServerTool(Name = "eve_fit_stats"), Description("Simulate an EFT or current fit for damage, tank, capacitor, mobility and fitting limits.")]
+    [McpServerTool(Name = "eve_fit_stats"), Description("Simulate EFT or current fit damage, tank, capacitor, mobility and fitting limits.")]
     public static Task<string> FitStatsTool(
         DogmaService dogmaService,
         SdeService sdeService,
         CharacterDataService me,
-        [Description("EFT fit text, or 'current' for the ship being flown")] string fit,
-        [Description("'mine', 'trained', or 'all5'. If omitted, use active skills with a login, or all V for EFT without a login.")] string? skills = null,
-        [Description("Optional: enemy faction for EHP (e.g. 'Guristas', 'Blood Raiders') or weights 'em,th,kin,exp' like '0,0.4,0.6,0'")] string? enemy = null,
-        [Description("Optional: a second EFT fit to compare against")] string? compareWith = null,
-        [Description("Tactical destroyers: 'defense', 'sharpshooter' or 'propulsion'. Default: full stats in Defense plus a per-mode summary.")] string? tacticalMode = null,
-        [Description("Optional: character name or ID")] string? character = null,
-        [Description("Overheat every active module (damage, rep, hardener, prop bonuses while heated)")] bool overheat = false,
-        [Description("Optional environment: a wormhole effect like 'Wolf-Rayet C4' or 'Pulsar C2', a J-system name (its effect is looked up), or a system effect name like 'Triglavian Invasion Strong System Effects'")] string? environment = null,
-        [Description("Optional: comma-separated boosters, e.g. 'Synth Drop Booster, Standard Exile Booster'")] string? boosters = null,
-        [Description("Include booster side effects (they happen by chance in game; off by default)")] bool boosterSideEffects = false,
+        [Description("EFT or 'current' for active ship.")] string fit,
+        [Description("mine, trained or all5. Defaults to active skills with login, all V for EFT without.")] string? skills = null,
+        [Description("EHP faction (e.g. Guristas) or EM/thermal/kinetic/explosive weights, e.g. '0,0.4,0.6,0'.")] string? enemy = null,
+        [Description("Second EFT fit.")] string? compareWith = null,
+        [Description("Tactical destroyer: defense, sharpshooter or propulsion. Default: Defense stats plus mode summaries.")] string? tacticalMode = null,
+        string? character = null,
+        [Description("Heat all active modules (damage, reps, hardeners, prop).")] bool overheat = false,
+        [Description("Wormhole effect (e.g. Wolf-Rayet C4), J-system name or system effect (e.g. Triglavian Invasion Strong System Effects).")] string? environment = null,
+        [Description("Booster names, comma-separated.")] string? boosters = null,
+        [Description("Include chance-based booster side effects.")] bool boosterSideEffects = false,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var request = new FitAnalysisRequest(fit, skills, ParseProfile(enemy), compareWith, tacticalMode, character, overheat, environment,

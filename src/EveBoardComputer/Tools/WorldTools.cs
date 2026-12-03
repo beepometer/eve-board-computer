@@ -14,19 +14,17 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class WorldTools
 {
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
     // ---- faction warfare ----
 
     [McpServerTool(Name = "eve_fw_status"), Description("Read faction occupancy, yesterday’s stats and nearby contested systems.")]
     public static Task<string> FwStatus(
         SdeService sdeService, CharacterDataService me, SearchService search, FuzzworkClient fuzzwork, Esi.EsiClient esi,
         [Description("Jumps around the character to list contested systems (default 10)")] int maxJumps = 10,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -98,10 +96,10 @@ public static class WorldTools
     [McpServerTool(Name = "eve_epic_arcs"), Description("List epic arcs, starting agents, restart intervals and distance from the pilot.")]
     public static Task<string> EpicArcs(
         SdeService sdeService, EpicArcStore epicArcs, CharacterDataService me, SearchService search,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -152,11 +150,11 @@ public static class WorldTools
         [Description("Budget in ISK (default 100,000,000)")] double budget = 100_000_000,
         [Description("Minimum margin % after tax (default 8)")] double minMargin = 8,
         [Description("Minimum profit per deal in ISK (default 1,000,000)")] double minProfit = 1_000_000,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
         [Description("Refresh the identical load from this returned quote_id")] string? quoteId = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (!string.IsNullOrWhiteSpace(quoteId))

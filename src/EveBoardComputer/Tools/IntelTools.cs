@@ -16,7 +16,7 @@ public static class IntelTools
 {
     // ---- pilot threat assessment ----
 
-    [McpServerTool(Name = "eve_intel_pilots"), Description("Assess a Local roster using affiliations, standings, the red list and kill evidence.")]
+    [McpServerTool(Name = "eve_intel_pilots"), Description("Assess Local pilots by affiliation, standings, red list and kills.")]
     public static Task<string> Pilots(
         SearchService search,
         CharacterService chars,
@@ -26,12 +26,12 @@ public static class IntelTools
         Esi.EsiClient esi,
         Computer.IBoardComputerView computer,
         IHttpClientFactory httpFactory,
-        [Description("Pilot names, one per line (Local copy-paste) or comma-separated")] string pilots,
+        [Description("Local paste or comma-separated pilot names.")] string pilots,
         [Description("Pilot for contacts and standings.")] string? character = null,
         CancellationToken ct = default,
-        [Description("pilots for full evidence or alliances for group totals.")] string? detail = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null)
+        [Description("pilots for full evidence, alliances for totals.")] string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (detail is not (null or "pilots" or "alliances"))
@@ -109,8 +109,8 @@ public static class IntelTools
         [Description("list | add | remove")] string action = "list",
         [Description("Add/remove: comma-separated names.")] string? names = null,
         CancellationToken ct = default, McpServer? server = null,
-        [Description("List only. Rows per page (max 100).")] int? limit = null,
-        [Description("List only. next_cursor from the same request.")] string? cursor = null)
+        [Description("List only, max 100.")] int? limit = null,
+        [Description("List only. Reuse next_cursor.")] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var op = action.Trim().ToLowerInvariant();
@@ -141,14 +141,14 @@ public static class IntelTools
     // ---- d-scan ----
 
     [McpServerTool(Name = "eve_dscan"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
-        Description("Analyze pasted d-scan results. Nearby ships are estimated from distances under 1,000,000 km.")]
+        Description("Analyze pasted d-scan. Estimate nearby ships under 1,000,000 km.")]
     public static Task<string> DScan(
         SdeService sdeService,
-        [Description("D-scan copy-paste.")] string scan,
+        string scan,
         CancellationToken ct = default,
-        [Description("JSON Pointer from detail_fields.")] string? detail = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var r = DScanAnalyzer.Analyze(scan, await sdeService.GetAsync(ct));

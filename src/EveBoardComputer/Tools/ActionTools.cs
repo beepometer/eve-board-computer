@@ -21,8 +21,6 @@ public static class ActionTools
 {
     internal const string OpenWindowScope = "esi-ui.open_window.v1";
 
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
     // ---- helpers ----
 
     private static async Task<string> Write(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, HttpMethod method,
@@ -77,19 +75,19 @@ public static class ActionTools
         [property: JsonPropertyName("destination_id")] long DestinationId,
         [property: JsonPropertyName("systems")] List<long> Systems);
 
-    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set a checked route, add a managed waypoint, or set one unwatched waypoint. Confirm the online pilot, path and security exposure.")]
+    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set a checked route or waypoint. Confirm online pilot, path and security exposure.")]
     public static Task<string> SetDestination(
         CharacterDataService me, SearchService search, SdeService sdeService,
-        [Description("System or station name, or a structure/station/system ID")] string destination,
-        [Description("Add as a waypoint instead of replacing the route (default false)")] bool addWaypoint = false,
-        [Description("With addWaypoint: put it first instead of last")] bool first = false,
-        [Description(CharacterParam)] string? character = null,
-        [Description("Allow low-sec or null-sec on the pinned route only after the pilot explicitly accepts that route's security exposure")] bool allowInsecureRoute = false,
-        [Description("Use checked_route from eve_route_danger, or pass checkedRouteRef.")] CheckedRoute? checkedRoute = null,
-        [Description("Write one unverified waypoint and clear any route watch. Confirm that choice with the pilot.")] bool waypointOnly = false,
+        [Description("System or station name, or system/station/structure ID.")] string destination,
+        [Description("Add to route instead of replacing it.")] bool addWaypoint = false,
+        [Description("Put the added waypoint first.")] bool first = false,
+        string? character = null,
+        [Description("Allow low/null-sec only after explicit pilot approval of this route.")] bool allowInsecureRoute = false,
+        [Description("checked_route from eve_route_danger. Or pass checkedRouteRef.")] CheckedRoute? checkedRoute = null,
+        [Description("Confirm with pilot. Set one unchecked waypoint and clear watch.")] bool waypointOnly = false,
         Computer.IBoardComputerView? computer = null,
         CancellationToken ct = default, McpServer? server = null,
-        [Description("Use checked_route_ref from eve_route_danger in place of checkedRoute.")] Guid? checkedRouteRef = null)
+        [Description("checked_route_ref from eve_route_danger.")] Guid? checkedRouteRef = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -121,12 +119,12 @@ public static class ActionTools
         return route.Systems;
     }
 
-    [McpServerTool(Name = "eve_open_window"), Description("Open a market, character, corporation, alliance or contract window in the pilot’s running EVE client.")]
+    [McpServerTool(Name = "eve_open_window"), Description("Open market, pilot, corp, alliance or contract in the running EVE client.")]
     public static Task<string> OpenWindow(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
         [Description("'market', 'info' or 'contract'")] string window,
         [Description("Item / entity name, or an ID (contract ID for 'contract')")] string target,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -167,12 +165,12 @@ public static class ActionTools
 
     // ---- fittings ----
 
-    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT to in-game fittings with slot positions preserved. Unresolved items prevent saving.")]
+    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT in-game with slot positions. Requires all items resolved.")]
     public static Task<string> SaveFitting(
         CharacterDataService me, Auth.EveSsoService sso, SdeService sdeService, DogmaService dogmaService,
         [Description("EFT fit text")] string eft,
-        [Description("Optional: fitting name (default: the name in the EFT header)")] string? name = null,
-        [Description(CharacterParam)] string? character = null,
+        [Description("Defaults to EFT header name.")] string? name = null,
+        string? character = null,
         CancellationToken ct = default, McpServer? server = null, WriteReceipts? receipts = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -296,7 +294,7 @@ public static class ActionTools
         [Description("Comma-separated recipient names (characters, corporations, alliances)")] string recipients,
         [Description("Subject (max 1000 chars)")] string subject,
         [Description("Body text")] string body,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -325,14 +323,14 @@ public static class ActionTools
 
     // ---- contacts ----
 
-    [McpServerTool(Name = "eve_set_contact"), ToolSafety(ToolSafety.Blocked), Description("Add, update or remove EVE contacts and set standings or watch-list membership.")]
+    [McpServerTool(Name = "eve_set_contact"), ToolSafety(ToolSafety.Blocked), Description("Add, edit or remove EVE contacts, standings or watch-list entries.")]
     public static Task<string> SetContact(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("Comma-separated names (max 25).")] string names,
-        [Description("Standing from -10 to 10. Required for add or update. Omit when remove is true.")] double? standing = null,
+        [Description("Add/update only, required (-10 to 10).")] double? standing = null,
         [Description("Add to watch list (characters only)")] bool watched = false,
         [Description("Remove instead of add/update (max 20 resolved contacts)")] bool remove = false,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -385,10 +383,10 @@ public static class ActionTools
     [McpServerTool(Name = "eve_fleet"), ToolSafety(ToolSafety.ReadOnly), Description("Read fleet ID, role and available roster.")]
     public static Task<string> Fleet(
         CharacterDataService me, SearchService search, SdeService sdeService,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -420,7 +418,7 @@ public static class ActionTools
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("'invite', 'kick', 'motd' or 'clear_motd'")] string action,
         [Description("Invite/kick: up to 25 comma-separated pilots. MOTD: text.")] string? value = null,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -514,7 +512,7 @@ public static class ActionTools
         CharacterDataService me, Auth.EveSsoService sso,
         [Description("Event ID")] long eventId,
         [Description("accepted, declined or tentative")] string response,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {

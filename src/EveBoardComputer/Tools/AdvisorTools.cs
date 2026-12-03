@@ -18,8 +18,6 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AdvisorTools
 {
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
     // ---- daily briefing ----
 
     [JsonConverter(typeof(JsonStringEnumConverter<BriefingView>))]
@@ -36,11 +34,11 @@ public static class AdvisorTools
         SdeService sdeService,
         TradingOrderService trading,
         CharacterService chars,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         [Description("Daily alerts or pilot overview.")] BriefingView view = BriefingView.Daily,
         [Description("wallet_sources or notifications for daily, implants for overview.")] string? detail = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -353,12 +351,12 @@ public static class AdvisorTools
     public static Task<string> RemapPlan(
         SdeService sdeService,
         CharacterDataService me,
-        [Description("Optional: comma-separated targets (like eve_skill_plan). Default: the current skill queue.")] string? targets = null,
-        [Description(CharacterParam)] string? character = null,
+        [Description("Comma-separated targets as in eve_skill_plan. Defaults to skill queue.")] string? targets = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -475,11 +473,11 @@ public static class AdvisorTools
         SdeService sdeService,
         CharacterDataService me,
         [Description("Ship name, e.g. 'Gnosis', 'Confessor', 'Retriever'")] string ship,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -585,16 +583,16 @@ public static class AdvisorTools
         => NpcDamageNames.Where(n => words.Any(w => w.StartsWith(n.Key, StringComparison.OrdinalIgnoreCase)))
             .Select(n => (n.Value.Name, NpcDamage[n.Value.Id].Deals, NpcDamage[n.Value.Id].Weak));
 
-    [McpServerTool(Name = "eve_mission_info"), Description("Find CCP mission variants, rewards, ship restrictions, cargo and faction damage.")]
+    [McpServerTool(Name = "eve_mission_info"), Description("Find CCP mission variants, rewards, ship limits, cargo and damage.")]
     public static Task<string> MissionInfo(
         SdeService sdeService,
         SearchService search,
         [Description("Mission name, e.g. 'The Blockade', 'Gone Berserk', 'Recon'")] string name,
-        [Description("Optional: the enemy shown in your mission offer (e.g. 'Guristas', 'Blood Raiders', 'Angel Cartel') for tank/damage advice")] string? enemy = null,
+        [Description("Mission offer faction (e.g. Guristas) for tank and damage advice.")] string? enemy = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -689,10 +687,10 @@ public static class AdvisorTools
         CharacterDataService me,
         GameplayService gameplay,
         SdeService sdeService,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(CharacterParam)] string? character = null,
+        int? limit = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -762,11 +760,11 @@ public static class AdvisorTools
     public static Task<string> Notifications(
         CharacterDataService me,
         [Description("Days back (default 7, max 30)")] int days = 7,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(CharacterParam)] string? character = null,
+        int? limit = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -813,8 +811,8 @@ public static class AdvisorTools
         [Description("status | changes")] StaticDataView view = StaticDataView.Status,
         [Description("Changes only. Defaults to the installed build.")] int? build = null,
         [Description("Changes only. Use /types_changed or /dogma_changed.")] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {

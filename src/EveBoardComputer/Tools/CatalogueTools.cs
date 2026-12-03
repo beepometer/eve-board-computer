@@ -15,8 +15,8 @@ internal sealed class CatalogueTools(ToolCatalogue catalogue)
         {
           "type": "object",
           "properties": {
-            "name": { "type": "string", "description": "Deferred read name." },
-            "arguments": { "type": "object", "description": "Use the schema from eve_tool_index." }
+            "name": { "type": "string" },
+            "arguments": { "type": "object" }
           },
           "required": ["name", "arguments"],
           "additionalProperties": false
@@ -27,7 +27,7 @@ internal sealed class CatalogueTools(ToolCatalogue catalogue)
         {
           "type": "object",
           "properties": {
-            "arguments": { "type": "object", "description": "Use the schema from eve_tool_index." }
+            "arguments": { "type": "object" }
           },
           "required": ["arguments"],
           "additionalProperties": false
@@ -44,22 +44,23 @@ internal sealed class CatalogueTools(ToolCatalogue catalogue)
         }
         if (compact)
         {
-            tools.Add(McpServerTool.Create(Index, new McpServerToolCreateOptions
+            var index = McpServerTool.Create(Index, new McpServerToolCreateOptions
             {
                 Name = IndexName,
                 Title = "Tool Index",
-                Description = "Find EVE tools by category or query. Give an exact name for its schema and invocation.",
+                Description = "Search by category or query. Exact name alone returns schema and invocation.",
                 ReadOnly = true,
                 Destructive = false,
                 Idempotent = true,
                 OpenWorld = false
-            }));
+            });
+            tools.Add(Composition.TrimToolInputSchema(index));
             const string readTitle = "Read Catalogue Tool";
             tools.Add(new ForwardedTool(new Tool
             {
                 Name = ReadName,
                 Title = readTitle,
-                Description = "Run a deferred read using its eve_tool_index schema.",
+                Description = "Run a deferred read with its eve_tool_index schema.",
                 Annotations = new ToolAnnotations
                 {
                     Title = readTitle,
@@ -94,11 +95,11 @@ internal sealed class CatalogueTools(ToolCatalogue catalogue)
     }
 
     private Task<string> Index(
-        [Description("Exact canonical tool name.")] string? name = null,
-        [Description("Category from the index.")] string? category = null,
-        [Description("Words to match in names, descriptions and categories.")] string? query = null,
+        string? name = null,
+        string? category = null,
+        [Description("Match names, descriptions and categories.")] string? query = null,
         [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {

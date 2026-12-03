@@ -17,8 +17,6 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class StrategyTools
 {
-    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
     // ---- ships the character can use ----
 
     internal static async Task<ToolOutput.PagePayload> ShipEligibilityAsync(SdeService sdeService, CharacterDataService me,
@@ -101,15 +99,15 @@ public static class StrategyTools
     public static Task<string> FindAgents(
         SdeService sdeService,
         CharacterDataService me,
-        [Description("Division: 'Security' (combat, default), 'Distribution' (hauling), 'Mining', or any division name")] string division = "Security",
-        [Description("Optional: only this agent level (1-5); default: the highest level the character can use")] int? level = null,
+        [Description("Security (combat, default), Distribution (hauling), Mining or another division.")] string division = "Security",
+        [Description("Agent level (1–5), defaults to highest usable.")] int? level = null,
         [Description("Max jumps from the character's current system (default 10, max 30)")] int maxJumps = 10,
         [Description("Only routes through high-sec (default true)")] bool highSecOnly = true,
-        [Description(CharacterParam)] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (level is < 1 or > 5)
@@ -193,7 +191,7 @@ public static class StrategyTools
         [JsonStringEnumMemberName("path")] Path
     }
 
-    [McpServerTool(Name = "eve_route_danger"), Description("Plan a gate path or assess gate risk and coverage. Name the pilot in risk view for a checked route.")]
+    [McpServerTool(Name = "eve_route_danger"), Description("Plan a gate path or assess gate risk and coverage.")]
     public static Task<string> RouteDanger(
         SdeService sdeService,
         InfrastructureService infra,
@@ -203,14 +201,14 @@ public static class StrategyTools
         HazardPriorService hazard,
         CharacterDataService me,
         [Description("Origin system name or ID.")] string origin,
-        [Description("System or NPC station name or ID, or structure ID in risk view.")] string destination,
-        [Description("shortest (default), secure or insecure.")] string flag = "shortest",
-        [Description("Risk: hours of kill history (default 3, max 24).")] int? hours = null,
-        [Description("Risk: pilot name or ID for a checked route.")] string? character = null,
-        [Description("risk (default) or path.")] RouteView view = RouteView.Risk,
+        [Description("System or NPC station name/ID. Risk allows structure ID.")] string destination,
+        [Description("shortest, secure or insecure.")] string flag = "shortest",
+        [Description("Risk: kill history hours (default 3, max 24).")] int? hours = null,
+        [Description("Risk: pilot name/ID for a checked route.")] string? character = null,
+        RouteView view = RouteView.Risk,
         [Description("Comma-separated system IDs to avoid (max 100).")] string? avoid = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        int? limit = null,
+        string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {

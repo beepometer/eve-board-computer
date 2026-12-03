@@ -10,13 +10,13 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 internal static class LookupTools
 {
-    [McpServerTool(Name = "eve_lookup"), Description("Find citable excerpts from CCP patch history, EVE University, item attributes, missions, exploration and Abyss/fitting rules. Search and read EVE University wiki articles.")]
+    [McpServerTool(Name = "eve_lookup"), Description("Cite CCP patches, EVE University, item stats, missions, exploration or Abyss/fitting rules.")]
     public static Task<string> Lookup(IHttpClientFactory httpFactory, PatchNotesArchive archive, SdeService sdeService,
         DogmaService dogmaService, WormholeStore wormholes,
-        [Description("Player's question, or search terms or a page title for wiki_results and wiki_text.")] string question,
-        [Description("Source filter: patches, wiki, items, missions, exploration or abyss. Use wiki_results for titles or wiki_text for the full top article extract.")] string? detail = null,
+        [Description("Question, wiki terms or title.")] string question,
+        [Description("patches, wiki, items, missions, exploration, abyss, wiki_results (titles), wiki_text (top article).")] string? detail = null,
         [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null, CancellationToken ct = default)
+        string? cursor = null, CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (string.IsNullOrWhiteSpace(question) || question.Length > 2000)

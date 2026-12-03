@@ -11,13 +11,13 @@ public static class MissionTools
     public static Task<string> PlanMission(
         MissionService missions,
         [Description("Mission name, e.g. 'The Blockade'")] string name,
-        [Description("Optional mission level 1–5")] int? level = null,
-        [Description("Optional: enemy faction for missions with several, e.g. 'Blood Raiders'")] string? faction = null,
-        [Description("Optional: character name or ID")] string? character = null,
+        [Description("Mission level 1–5.")] int? level = null,
+        [Description("Enemy variant (e.g. Blood Raiders).")] string? faction = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description(ToolProjection.DetailParam)] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (level is < 1 or > 5)

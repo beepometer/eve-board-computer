@@ -16,19 +16,19 @@ namespace EveBoardComputer.Tools;
 public static class ComputerTools
 {
     [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.ReadOnly),
-        Description("Read board status, alerts, watched route, encounter or shared evidence, trust, and linked-pilot records.")]
+        Description("Read status, alerts, Route Watch, fight evidence, trust or linked pilots.")]
     public static Task<string> Computer(
         IBoardComputerView computer,
-        [Description("status | alerts | route | fight | fight_share | debrief | autopsy | intel | trust | board | receipts | watches")] string action = "status",
+        [Description("status, alerts, route, fight, fight_share, debrief, autopsy, intel, trust, board, receipts, watches")] string action = "status",
         CancellationToken ct = default,
-        [Description("Encounter, fight share, board item, receipt object, or watch ID.")] string? id = null,
-        [Description("Pilot ID for board, receipts, watches, or route.")] long? characterId = null,
-        [Description("Board item or receipt kind.")] string? kind = null,
-        [Description("Board or receipt object reference.")] string? objectRef = null,
-        [Description("Trip ID for watches.")] Guid? tripId = null,
-        [Description("JSON Pointer from detail_fields.")] string? detail = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null,
+        [Description("Encounter, fight share, board item, receipt or watch ID.")] string? id = null,
+        [Description("Pilot ID for board, receipts, watches or route.")] long? characterId = null,
+        [Description("For board or receipts.")] string? kind = null,
+        [Description("Board or receipt object.")] string? objectRef = null,
+        [Description("Watches only.")] Guid? tripId = null,
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null,
         DataSetup? setup = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -148,27 +148,27 @@ public static class ComputerTools
         };
     }
 
-    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change settings, speak, manage Route Watch, stop rerouting or accept a trust proposal.")]
+    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Configure, speak, manage Route Watch, stop rerouting or accept a trust proposal.")]
     public static Task<string> ComputerWrite(
         IBoardComputerView computer,
         Sde.SdeService sdeService,
         [Description("configure | say | route_set | route_clear | reroute_stop | accept")] string action,
-        [Description("say: text to speak; accept: proposal ID; route_set: destination system name or ID; reroute_stop: route ID")] string? text = null,
-        [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
-        [Description("configure: comma-separated intel channel names/substrings")] string? intelChannels = null,
-        [Description("configure: killfeed on/off")] bool? killfeed = null,
-        [Description("configure: Camp brake on/off")] bool? campBrake = null,
-        [Description("configure: chat intel on/off")] bool? chatIntel = null,
-        [Description("configure: tackle/combat alerts on/off")] bool? combatAlerts = null,
-        [Description("configure: system entry reports on/off")] bool? systemReports = null,
-        [Description("configure: skill/industry/market/PI watchers on/off")] bool? watchers = null,
+        [Description("say: speech, accept: proposal ID, route_set: system name/ID, reroute_stop: route ID.")] string? text = null,
+        [Description("configure: nearby radius (0–30 jumps).")] int? radius = null,
+        [Description("configure: intel channels or substrings, comma-separated.")] string? intelChannels = null,
+        [Description("configure: killfeed.")] bool? killfeed = null,
+        [Description("configure: Camp brake.")] bool? campBrake = null,
+        [Description("configure: chat intel.")] bool? chatIntel = null,
+        [Description("configure: tackle/combat alerts.")] bool? combatAlerts = null,
+        [Description("configure: system entry reports.")] bool? systemReports = null,
+        [Description("configure: skill/industry/market/PI watchers.")] bool? watchers = null,
         [Description("configure: character to follow")] string? character = null,
-        [Description("configure: per alert type, e.g. 'kill=urgent, planets=off'. Modes: default, urgent, notable, off")] string? events = null,
-        [Description("configure: public contracts source (EveRef or Esi)")] string? contractSource = null,
-        [Description("configure: contract watch list, comma-separated ships/items (announced when one is up cheaply near you or at Jita/Amarr); 'none' clears it")] string? contractWatch = null,
-        [Description("configure: contract watch minimum discount against the parts, %")] double? contractMinDiscount = null,
-        [Description("configure: contract watch: also announce any watched contract at or under this price (ISK; 0 clears)")] double? contractMaxPrice = null,
-        [Description("route_set and route_clear: optional character ID. reroute_stop: character ID (required)")] long? characterId = null,
+        [Description("configure: 'kill=urgent, planets=off'. Modes: default, urgent, notable, off.")] string? events = null,
+        [Description("configure: public contracts source, EveRef or Esi.")] string? contractSource = null,
+        [Description("configure: comma-separated ships/items for cheap contracts nearby or at Jita/Amarr. 'none' clears.")] string? contractWatch = null,
+        [Description("configure: contract watch min discount vs. parts (%).")] double? contractMinDiscount = null,
+        [Description("configure: alert on watched contracts at or below this ISK (0 clears).")] double? contractMaxPrice = null,
+        [Description("Pilot ID for route_set/route_clear. Required for reroute_stop.")] long? characterId = null,
         CancellationToken ct = default, McpServer? server = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -272,11 +272,11 @@ public static class ComputerTools
         HistoryStore history,
         CharacterDataService me,
         EveLogService logs,
-        [Description("Optional: character name or ID (needed only when several are logged in)")] string? character = null,
+        string? character = null,
         CancellationToken ct = default,
-        [Description("JSON Pointer from detail_fields.")] string? detail = null,
-        [Description("Rows per page (max 100).")] int? limit = null,
-        [Description("next_cursor from the same request.")] string? cursor = null)
+        string? detail = null,
+        int? limit = null,
+        string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
