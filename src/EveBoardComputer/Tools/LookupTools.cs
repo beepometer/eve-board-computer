@@ -10,20 +10,23 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 internal static class LookupTools
 {
-    [McpServerTool(Name = "eve_lookup"), Description("Check a player question against CCP patch history, EVE University, item attributes, missions, exploration and Abyss/fitting rules. Returns citable excerpts.")]
+    [McpServerTool(Name = "eve_lookup"), Description("Find citable excerpts from CCP patch history, EVE University, item attributes, missions, exploration and Abyss/fitting rules. Search and read EVE University wiki articles.")]
     public static Task<string> Lookup(IHttpClientFactory httpFactory, PatchNotesArchive archive, SdeService sdeService,
         DogmaService dogmaService, WormholeStore wormholes,
-        [Description("Player's question, including item, site or mission names when known.")] string question,
-        [Description("Optional source filter: patches, wiki, items, missions, exploration or abyss.")] string? detail = null,
+        [Description("Player's question, or search terms or a page title for wiki_results and wiki_text.")] string question,
+        [Description("Source filter: patches, wiki, items, missions, exploration or abyss. Use wiki_results for titles or wiki_text for the full top article extract.")] string? detail = null,
         [Description(ToolProjection.LimitParam)] int? limit = null,
         [Description(ToolProjection.CursorParam)] string? cursor = null, CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (string.IsNullOrWhiteSpace(question) || question.Length > 2000)
                 throw new ArgumentException("Give a question of 1–2000 characters.", nameof(question));
-            if (detail is not (null or "patches" or "wiki" or "items" or "missions" or "exploration" or "abyss"))
-                throw new ArgumentException("Use patches, wiki, items, missions, exploration or abyss.", nameof(detail));
+            if (detail is not (null or "patches" or "wiki" or "wiki_results" or "wiki_text" or "items" or "missions" or "exploration" or "abyss"))
+                throw new ArgumentException("Use patches, wiki, wiki_results, wiki_text, items, missions, exploration or abyss.", nameof(detail));
             var page = new ReferencePage(new { tool = "eve_lookup", question, detail }, limit, cursor, ct);
+            if (detail is "wiki_results" or "wiki_text")
+                return await ReadWiki(httpFactory, question, detail == "wiki_text", page, ct);
+
             var query = new LookupQuery(question);
             var jobs = new List<Task<LookupExcerpt[]>>();
             var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -104,6 +107,23 @@ internal static class LookupTools
     private static bool Recoverable(Exception ex, CancellationToken ct) => !ct.IsCancellationRequested
         && ex is HttpRequestException or IOException or OperationCanceledException or JsonException or InvalidDataException
             or ArgumentException or UnauthorizedAccessException;
+
+    private static async Task<ToolOutput.PagePayload> ReadWiki(IHttpClientFactory factory, string question,
+        bool fullText, ReferencePage page, CancellationToken ct)
+    {
+        using var http = ThirdPartyHttp.Create(factory);
+        var titles = await UniversityWiki.Search(http, question, ct);
+        const string note = "EVE University wiki (CC BY-SA).";
+        if (!fullText)
+            return page.Rows(titles.Select(title => new { title, url = UniversityWiki.Url(title) }).ToArray(),
+                new { note }, defaultLimit: 8, untrusted: true, field: "results");
+
+        var article = titles.Length > 0 ? (await UniversityWiki.Read(http, titles[0], ct)).FirstOrDefault() : null;
+        if (article is null)
+            throw new ArgumentException("No extract is available.");
+        return page.Text(article.Text, new { title = article.Title, url = UniversityWiki.Url(article.Title), date = article.Revised, note },
+            untrusted: true);
+    }
 
     private static async Task<LookupExcerpt[]> Wiki(IHttpClientFactory factory, LookupQuery query,
         IReadOnlyList<FitItemResolver.Match> items, string? mission, CancellationToken ct)

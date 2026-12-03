@@ -963,7 +963,7 @@ public sealed class RouteWatchTests
         var arbiter = new SpeechArbiter();
         arbiter.Add(new("Demo alert", 2, "combat", computer.UtcNow), -1);
         arbiter.Add(queued, -1);
-        var batch = arbiter.TakeForPlayback(computer.UtcNow.AddSeconds(1), false);
+        var batch = arbiter.TakeForPlayback(computer.UtcNow.AddSeconds(1));
         Assert.Equal(2, batch.Count);
 
         replay.Time.Advance(TimeSpan.FromSeconds(46));

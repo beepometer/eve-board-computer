@@ -142,17 +142,12 @@ const marks = {
 
 const combatCue = tone => ["scram", "point", "fire", "hull", "cap"].includes(tone);
 
-function mark(kind, label) {
+function mark(kind) {
   if (!marks[kind]) return null;
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 36 36");
-  if (label) {
-    svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", label);
-  } else {
-    svg.setAttribute("aria-hidden", "true");
-  }
+  svg.setAttribute("aria-hidden", "true");
   for (const [tag, attrs] of marks[kind]) {
     const shape = document.createElementNS(ns, tag);
     for (const [name, value] of Object.entries(attrs)) shape.setAttribute(name, value);

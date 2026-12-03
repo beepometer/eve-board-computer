@@ -5,8 +5,8 @@ using System.Text.Json.Serialization;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// The structured event journal: every alert as one JSON line in events.jsonl, next to the
-/// human-readable alerts.log. The recent list the tools, the tray, the web page and the MCP
+/// The structured event journal stores every alert as one JSON line in events.jsonl.
+/// The recent list the tools, the tray, the web page and the MCP
 /// resource read comes from here (the last <see cref="Keep"/> entries, loaded from the file at
 /// start, so a restart does not forget them). <see cref="AlertBus"/> is the one writer and tells
 /// the listeners (web stream, tray) about each entry once it is in.

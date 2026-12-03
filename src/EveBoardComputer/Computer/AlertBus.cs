@@ -7,10 +7,8 @@ namespace EveBoardComputer.Computer;
 public sealed class AlertBus
 {
     private readonly SettingsStore _settings;
-    private readonly string _folder;
     private readonly ISpeechOutput _speech;
     private readonly AlertJournal _journal;
-    private readonly IAlertSink[] _sinks;
     private readonly ILogger<AlertBus>? _logger;
     private readonly IPilotContext? _pilot;
     private readonly object _lock = new();
@@ -24,21 +22,16 @@ public sealed class AlertBus
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    /// <param name="sinks">Written after the journal, in order (alerts.log in the app).</param>
-    public AlertBus(SettingsStore settings, ComputerOptions options, ISpeechOutput speech, AlertJournal journal,
-        IEnumerable<IAlertSink> sinks, TimeProvider? time = null, ILogger<AlertBus>? logger = null, IPilotContext? pilot = null)
+    public AlertBus(SettingsStore settings, ISpeechOutput speech, AlertJournal journal,
+        TimeProvider? time = null, ILogger<AlertBus>? logger = null, IPilotContext? pilot = null)
     {
         _pilot = pilot;
-        _sinks = sinks.ToArray();
         _logger = logger;
         _time = time ?? TimeProvider.System;
         _settings = settings;
-        _folder = options.Folder;
         _speech = speech;
         _journal = journal;
     }
-
-    public string LogPath => Path.Combine(_folder, AlertTextLog.FileName);
 
     /// <summary>The structured journal (events.jsonl) the recent list is read from.</summary>
     public AlertJournal Journal => _journal;
@@ -153,8 +146,6 @@ public sealed class AlertBus
             if (!_speech.AlertsMuted) Publish(OfferPush, alert);
             return null;
         }
-        foreach (var sink in _sinks)
-            Deliver(sink.GetType().Name, kind, () => sink.Write(alert));
         if (alert.Spoken)
             Deliver("speech", kind, () => _speech.Enqueue(new SpeechArbiter.Item(alert.Speech ?? text, 2, kind, alert.Delivery!.Observed)
             {
@@ -188,6 +179,4 @@ public sealed class AlertBus
 
     /// <summary>Screenshots only: replace the recent list (nothing logged, spoken or sent).</summary>
     internal void ReplaceRecent(IEnumerable<Alert> alerts) => _journal.ReplaceRecent(alerts);
-
-    internal static string PriorityName(int p) => p switch { >= 2 => "URGENT", 1 => "notable", _ => "info" };
 }

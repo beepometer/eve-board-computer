@@ -62,9 +62,6 @@ public sealed class DataPathOptions
     /// <summary>Board computer settings that are secrets or grant trust (push URL and approved modules).</summary>
     public string PrivateConfig => Path.Combine(Root, Computer.SettingsStore.PrivateFileName);
 
-    /// <summary>Every alert, one per line.</summary>
-    public string AlertLog => Path.Combine(Root, "alerts.log");
-
     /// <summary>The monthly danger baseline built from CCP's economic report.</summary>
     public string DangerBaseline => Path.Combine(Root, "danger-baseline.json");
 
@@ -111,7 +108,4 @@ public static class DataPaths
 
     /// <inheritdoc cref="DataPathOptions.Config"/>
     public static string Config => Current.Config;
-
-    /// <inheritdoc cref="DataPathOptions.AlertLog"/>
-    public static string AlertLog => Current.AlertLog;
 }

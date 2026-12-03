@@ -217,45 +217,6 @@ public sealed partial class EveLogService
             yield return current;
     }
 
-    /// <summary>Read a market export (CSV written by the in-game market window's Export button).</summary>
-    public List<MarketExportRow> ReadMarketExport(FileInfo file)
-    {
-        var rows = new List<MarketExportRow>();
-        string[]? header = null;
-        foreach (var line in ReadLines(file))
-        {
-            if (string.IsNullOrWhiteSpace(line))
-                continue;
-            var cells = line.TrimEnd(',').Split(',');
-            if (header is null)
-            {
-                header = cells.Select(c => c.Trim()).ToArray();
-                continue;
-            }
-            string Cell(string name)
-            {
-                var i = Array.FindIndex(header, h => h.Equals(name, StringComparison.OrdinalIgnoreCase));
-                return i >= 0 && i < cells.Length ? cells[i].Trim() : "";
-            }
-            bool Int(string name, out long value) => long.TryParse(Cell(name),
-                NumberStyles.Integer | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
-            if (!double.TryParse(Cell("price"), NumberStyles.Float, CultureInfo.InvariantCulture, out var price)
-                || !double.IsFinite(price) || price <= 0
-                || !bool.TryParse(Cell("bid"), out var isBuy)
-                || !Int("volRemaining", out var volume) || volume <= 0
-                || !Int("minVolume", out var minimum) || minimum <= 0
-                || !Int("range", out var range) || range is < int.MinValue or > int.MaxValue
-                || !Int("stationID", out var station) || station <= 0
-                || !Int("solarSystemID", out var system) || system <= 0
-                || !Int("jumps", out var jumps) || jumps is < int.MinValue or > int.MaxValue
-                || !Int("typeID", out var type) || type <= 0)
-                continue;
-
-            rows.Add(new MarketExportRow(price, volume, minimum, isBuy, (int)range, station, system, (int)jumps, type));
-        }
-        return rows;
-    }
-
     // ---- low-level helpers ----
 
     private static IEnumerable<string> ReadLines(FileInfo file, bool skipMissing = false)
@@ -357,7 +318,3 @@ public sealed partial class EveLogService
             .Select(line => new SourcedLine(line, file.File, file.Listener));
     }
 }
-
-public sealed record MarketExportRow(
-    double Price, long VolumeRemaining, long MinVolume, bool IsBuy, int Range,
-    long StationId, long SystemId, int Jumps, long TypeId);

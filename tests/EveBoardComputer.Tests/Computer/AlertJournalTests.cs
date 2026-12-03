@@ -5,7 +5,7 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.Computer;
 
-/// <summary>The structured event journal (events.jsonl) and the alert bus writing it next to alerts.log.</summary>
+/// <summary>The structured event journal (events.jsonl) and its alert bus.</summary>
 public sealed class AlertJournalTests : IDisposable
 {
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "evebc-journal-" + Guid.NewGuid().ToString("N"));
@@ -23,18 +23,18 @@ public sealed class AlertJournalTests : IDisposable
         if (config is not null) settings.Freeze(config);
         var options = new ComputerOptions { DataPath = _folder };
         journal = new AlertJournal(_folder);
-        return new AlertBus(settings, options, new SpeechService(settings, options, NullLogger<SpeechService>.Instance), journal, [new AlertTextLog(options)]);
+        return new AlertBus(settings, new SpeechService(settings, options, NullLogger<SpeechService>.Instance), journal);
     }
 
     [Fact]
-    public void Raise_WritesTheTextLogAndOneStructuredLine()
+    public void Raise_WritesOneStructuredLineInTheOnlyLog()
     {
         var bus = Bus(out var journal, new ComputerConfig { Voice = true });
         bus.Raise(2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots.", "Kill in your system, Amamake.",
             key: "kill:30002537", url: "https://zkillboard.com/kill/1/",
             facts: new AlertFacts("killfeed.kill", null, 30002537, "Vexor", new { killmail_id = 1, jumps = 0, attackers = 6 }));
 
-        Assert.Contains("[URGENT] kill: Kill in your system in Amamake", File.ReadAllText(Path.Combine(_folder, "alerts.log")));
+        Assert.Equal(journal.Path, Assert.Single(Directory.GetFiles(_folder)));
         var line = Assert.Single(File.ReadAllLines(journal.Path!));
         using var doc = JsonDocument.Parse(line);
         var root = doc.RootElement;
@@ -56,15 +56,13 @@ public sealed class AlertJournalTests : IDisposable
     }
 
     [Fact]
-    public void UrgentAlert_ReachesEveryWorkingDestinationWhenTheLogAndListenersThrow()
+    public void UrgentAlert_ReachesEveryWorkingDestinationWhenListenersThrow()
     {
-        var options = new ComputerOptions { DataPath = _folder };
-        Directory.CreateDirectory(Path.Combine(_folder, AlertTextLog.FileName));
         using var settings = new SettingsStore(null);
         settings.Update(c => c.Voice = true);
         var journal = new AlertJournal(_folder);
         var speech = new RecordingSpeech();
-        var bus = new AlertBus(settings, options, speech, journal, [new AlertTextLog(options)]);
+        var bus = new AlertBus(settings, speech, journal);
         var live = new List<Alert>();
         var push = new List<Alert>();
         var interruptions = new List<Alert>();
@@ -146,7 +144,7 @@ public sealed class AlertJournalTests : IDisposable
         var at = DateTime.UtcNow;
         var clock = new FakeTimeProvider(at);
         var journal = new AlertJournal(_folder);
-        var bus = new AlertBus(settings, new ComputerOptions { DataPath = _folder }, speech, journal, [], clock);
+        var bus = new AlertBus(settings, speech, journal, clock);
         var interruptions = new List<Alert>();
         var offers = new List<Alert>();
         bus.Interrupt += interruptions.Add;
@@ -248,20 +246,6 @@ public sealed class AlertJournalTests : IDisposable
         new AlertJournal(_folder).Append(new(now.AddSeconds(1), 1, "status", "After"));
 
         Assert.Equal(["Before", "After"], new AlertJournal(_folder).Recent(10).Select(a => a.Text));
-    }
-
-    [Fact]
-    public void TextLogKeepsOnlyOneRotatedGeneration()
-    {
-        var log = new AlertTextLog(new ComputerOptions { DataPath = _folder });
-        var previous = log.Path + ".1";
-        File.WriteAllText(previous, "old generation");
-        using (var stream = File.Create(log.Path)) stream.SetLength(AlertTextLog.RotateAt);
-        log.Write(new(DateTime.UtcNow, 1, "status", "Demo alert"));
-
-        Assert.Equal(AlertTextLog.RotateAt, new FileInfo(previous).Length);
-        Assert.Contains("Demo alert", Assert.Single(File.ReadAllLines(log.Path)));
-        Assert.Equal(2, Directory.GetFiles(_folder, "alerts.log*").Length);
     }
 
     [Fact]

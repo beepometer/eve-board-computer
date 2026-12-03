@@ -60,7 +60,7 @@ claude mcp get eve-board-computer
 ~/.dotnet/dotnet "$APP" --pair-phone
 ```
 
-Open a printed LAN URL on a phone on the same network and enter the PIN. On the Mac, the default local URL is `http://127.0.0.1:8790/`. A PIN lasts 15 minutes and pairs one device. Run the command again for another device. Set `"WebUi": false` in `computer.json` to stop sharing.
+Open a printed LAN URL on a phone on the same trusted network and enter the PIN. LAN mode uses plain HTTP. Prefer Tailscale when connecting from outside your own network. On the Mac, the default local URL is `http://127.0.0.1:8790/`. A PIN lasts 15 minutes and pairs one device. Run the command again for another device. Set `"WebUi": false` in `computer.json` to stop sharing.
 
 For userspace Tailscale, set `"WebUiTailscale": true` in `computer.json` and forward the web UI port to loopback in Tailscale. If `tailscaled` uses a custom socket, set `TS_SOCKET` to its path in the environment that starts `--computer`. Run `--pair-phone` and open the printed Tailscale URL from a phone on the same tailnet. Set `"WebUiTailscale": false` to switch back to LAN sharing.
 
@@ -144,7 +144,8 @@ The three sampled fits have 26–30k EHP against the Confessor’s damage mix. O
 
 - See **Scrambled**, **Pointed**, or **Under fire** from your combat log alongside upcoming gates. **Hull** appears when the estimate drops under 30 seconds. **Cap** appears when modules inferred active from the fit and combat log are projected to run the capacitor dry within 45 seconds.
 - Check route progress, camp evidence and reroute decisions.
-- Choose **LAN** or **Tailscale** under **Settings → Phone**, then select **Pair phone**. Scan the QR code or open the address and enter the four-digit PIN.
+- Choose **LAN** or **Tailscale** under **Settings → Phone**, then select **Pair phone**. Scan the QR code or open the address and enter the four-digit PIN. LAN mode uses plain HTTP on your local network. Prefer Tailscale when connecting from outside your own network.
+- Automatic away push is Windows-only.
 
 <img src="docs/images/phone-tackle.png" width="400" alt="Paired phone showing a logged scram attempt, the hostile ship and the watched route">
 
@@ -176,13 +177,13 @@ In ESI mode, the board prefetches contracts around Jita and Amarr in the backgro
 
 - Add characters and mark your trading alts in **Settings → Characters**.
 - See skill queue, industry, PI and contract deadlines across signed-in characters.
-- Important war, attack, kill and structure notifications also alert for watched alts with notification access. The alert includes the alt's name.
+- Important war, attack, kill and structure notifications for watched alts appear in **Inbox** and **History** with the alt's name. They require notification access for the alt.
 - Open an undercut or outbid in **Timers** to jump to that order in **Trading**.
 
 ## Assistant on the board
 
 - Use **Copy question** on a fight, scan, order or haul, then paste it into your Assistant.
-- The default MCP profile lists flight tools and actions. Use `eve_lookup` for sourced answers to player questions and `eve_tool_index` to find other tools and get their call syntax.
+- The default MCP profile lists flight tools and actions. Use `eve_lookup` for sourced answers, with `detail="wiki_results"` to find EVE University articles or `detail="wiki_text"` to read the top article's extract. Use `eve_tool_index` to find other tools and get their call syntax.
 - Use `eve_build_cost` to estimate a blueprint's materials and job cost, or `eve_get_sovereignty` to check who holds a system.
 - Read saved debriefs in **Fights** and haul plans in **Trading**. Receipts show who set a destination or changed a watch and what happened.
 - Arm an assistant’s camp watch in **Route**. The board sends matches to the PC, phone, or both while your assistant is closed.
@@ -191,7 +192,7 @@ Set `EVEBC_MCP_CATALOGUE=native` in the MCP server environment at startup to lis
 
 ## Is it allowed?
 
-The app reads EVE’s own log files and uses CCP’s official ESI for waypoints. [Project scope](CONTRIBUTING.md#game-client) · [CCP’s ESI waypoint example](https://developers.eveonline.com/blog/explore-eves-data-using-the-esi-ui) · [CCP third-party policies](https://support.eveonline.com/hc/en-us/articles/8564030965660-Third-Party-Policies)
+Log-driven features such as tackle cues, fight reviews and autopilot detection require the EVE client language to be set to English. The app reads EVE’s own log files and uses CCP’s official ESI for waypoints. [Project scope](CONTRIBUTING.md#game-client) · [CCP’s ESI waypoint example](https://developers.eveonline.com/blog/explore-eves-data-using-the-esi-ui) · [CCP third-party policies](https://support.eveonline.com/hc/en-us/articles/8564030965660-Third-Party-Policies)
 
 ## Privacy
 

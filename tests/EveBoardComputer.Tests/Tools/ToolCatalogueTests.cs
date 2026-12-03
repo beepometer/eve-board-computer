@@ -84,7 +84,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     [Theory]
     [InlineData(null, 25)]
     [InlineData("compact", 25)]
-    [InlineData("native", 85)]
+    [InlineData("native", 83)]
     public async Task ProfileListsOnlyItsPublicToolsWithFlightFirst(string? profile, int expected)
     {
         var b = Builder(profile);
@@ -174,8 +174,8 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
         {
             await client.ListToolsAsync(cancellationToken: ct);
             var overview = Payload(await client.CallToolAsync(CatalogueTools.IndexName, cancellationToken: ct));
-            Assert.Equal(88, overview.GetProperty("total").GetInt32());
-            Assert.Equal(88, overview.GetProperty("categories").EnumerateArray().Sum(category => category.GetProperty("count").GetInt32()));
+            Assert.Equal(86, overview.GetProperty("total").GetInt32());
+            Assert.Equal(86, overview.GetProperty("categories").EnumerateArray().Sum(category => category.GetProperty("count").GetInt32()));
 
             var matches = await Index(("category", "ABYSS"), ("query", "room"), ("limit", 1));
             Assert.Equal(2, matches.GetProperty("total").GetInt32());
@@ -198,9 +198,9 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
                 cursor = page.TryGetProperty("next_cursor", out var n) ? n.GetString() : null;
             } while (cursor is not null);
 
-            Assert.Equal(88, entries.Count);
-            Assert.Equal(88, entries.Select(entry => entry.GetProperty("name").GetString()).Distinct().Count());
-            Assert.Equal([12, 38, 38], entries.GroupBy(entry => entry.GetProperty("tier").GetString()).Select(group => group.Count()));
+            Assert.Equal(86, entries.Count);
+            Assert.Equal(86, entries.Select(entry => entry.GetProperty("name").GetString()).Distinct().Count());
+            Assert.Equal([12, 37, 37], entries.GroupBy(entry => entry.GetProperty("tier").GetString()).Select(group => group.Count()));
             int deferredReads = 0;
             foreach (var entry in entries)
             {
@@ -244,7 +244,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
                 else
                     Assert.Contains("Unknown argument 'unrecognized_argument'", error);
             }
-            Assert.Equal(65, deferredReads);
+            Assert.Equal(63, deferredReads);
 
             Task<JsonElement> Index(params (string Key, object? Value)[] args)
                 => CallIndex(client, ct, args);
@@ -263,6 +263,9 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
 
             var all = await CallIndex(client, ct, ("query", "activities agents nearby"));
             Assert.Equal(["eve_find_agents"], Names(all));
+
+            var wiki = await CallIndex(client, ct, ("query", "EVE University wiki"), ("category", "reference"));
+            Assert.Equal(["eve_lookup"], Names(wiki));
 
             var ranked = await CallIndex(client, ct, ("query", "abyss room unmatched"), ("category", "abyss"));
             Assert.Equal(["eve_abyss_room_detail", "eve_abyss_check", "eve_abyss_last_run"], Names(ranked));

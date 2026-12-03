@@ -22,9 +22,6 @@ public sealed class CharacterService
     public Task<CorporationPublicInfo?> GetCorporationAsync(long corporationId, CancellationToken ct = default)
         => _client.GetAsync<CorporationPublicInfo>($"/corporations/{corporationId}/", ct);
 
-    public Task<List<long>?> GetAlliancesAsync(CancellationToken ct = default)
-        => _client.GetAsync<List<long>>("/alliances/", ct);
-
     public Task<AlliancePublicInfo?> GetAllianceAsync(long allianceId, CancellationToken ct = default)
         => _client.GetAsync<AlliancePublicInfo>($"/alliances/{allianceId}/", ct);
 

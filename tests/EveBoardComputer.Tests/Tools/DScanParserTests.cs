@@ -1,3 +1,4 @@
+using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -6,6 +7,41 @@ namespace EveBoardComputer.Tests.Tools;
 
 public sealed class DScanParserTests
 {
+    [Fact]
+    public async Task DScan_CountsUnrecognisedRowsWithoutClaimingTheScanIsEmpty()
+    {
+        using var sde = new FakeSde();
+        using var output = JsonDocument.Parse(await IntelTools.DScan(sde.Service,
+            "99999\tUnidentified\tNew type\t1 AU\n99999\tAnother\tNew type\t2 AU"));
+
+        Assert.Equal("2 rows unrecognised.", output.RootElement.GetProperty("read").GetString());
+        Assert.Equal("New type", Assert.Single(output.RootElement.GetProperty("unknown_types").EnumerateArray()).GetString());
+    }
+
+    [Theory]
+    [InlineData("587\tShip\tLocalized name\t1 AU")]
+    [InlineData("587\tShip\tTritanium\t1 AU")]
+    [InlineData("99999\tShip\tRifter\t1 AU")]
+    public async Task DScan_UsesTypeIdFirstWithNameFallback(string scan)
+    {
+        using var sde = new FakeSde();
+        using var output = JsonDocument.Parse(await IntelTools.DScan(sde.Service, scan));
+
+        Assert.Equal(1, output.RootElement.GetProperty("ships").GetInt32());
+        Assert.False(output.RootElement.TryGetProperty("unknown_types", out _));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("/unknown_types")]
+    public async Task DScan_MarksPastedDataAsUntrusted(string? detail)
+    {
+        using var sde = new FakeSde();
+        using var output = JsonDocument.Parse(await IntelTools.DScan(sde.Service, "Scanner\tNew type\t1 AU", detail: detail));
+
+        Assert.True(output.RootElement.GetProperty("untrusted").GetBoolean());
+    }
+
     [Fact]
     public void Parse_ReadsBothColumnLayouts_AndSkipsJunk()
     {
@@ -17,7 +53,8 @@ public sealed class DScanParserTests
         var entries = DScanParser.Parse(text);
 
         Assert.Equal(3, entries.Count);
-        Assert.Equal(new DScanParser.Entry("Bob's Rifter", "Rifter", 1234), entries[0]);
+        Assert.Equal(new DScanParser.Entry("Bob's Rifter", "Rifter", 1234, 12345), entries[0]);
+        Assert.Null(entries[1].TypeId);
         Assert.Equal("Customs Office", entries[1].Type);
         Assert.Equal(2.5 * DScanParser.KmPerAu, entries[1].Km!.Value, 1);
         Assert.Null(entries[2].Km);

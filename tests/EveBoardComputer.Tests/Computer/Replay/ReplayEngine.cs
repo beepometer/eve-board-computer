@@ -29,7 +29,7 @@ internal sealed class ReplayEngine : IDisposable
     private readonly List<(DateTime At, int Order, Func<Task> Deliver)> _script = [];
 
     public FakeTimeProvider Time { get; }
-    public RecordingSink Alerts { get; } = new();
+    public RecordingAlerts Alerts { get; } = new();
     public RecordingSpeech Speech { get; } = new();
     public ScriptedKillFeed Feed { get; }
     public ScriptedEveKillFeed EveKill { get; }
@@ -77,11 +77,11 @@ internal sealed class ReplayEngine : IDisposable
         b.Services.RemoveAll<IEveCynoCamps>();
         b.Services.Replace(ServiceDescriptor.Singleton<IKillHistory>(History));
         b.Services.Replace(ServiceDescriptor.Singleton<ISpeechOutput>(Speech));
-        b.Services.AddSingleton<IAlertSink>(Alerts);
         b.Services.Replace(ServiceDescriptor.Singleton<IPilotKillmails>(PilotKillmails));
         configure?.Invoke(b);
         _services = b.Services.BuildServiceProvider();
         _services.GetRequiredService<SettingsStore>().Freeze(config);
+        _services.GetRequiredService<AlertBus>().Raised += Alerts.Record;
         Pilot.SetSde(Sde());
     }
 
@@ -222,10 +222,10 @@ internal sealed class ReplayEngine : IDisposable
     }
 }
 
-internal sealed class RecordingSink : IAlertSink
+internal sealed class RecordingAlerts
 {
     private readonly List<Alert> _alerts = [];
-    public void Write(Alert alert) { lock (_alerts) _alerts.Add(alert); }
+    public void Record(Alert alert) { lock (_alerts) _alerts.Add(alert); }
     public List<Alert> All { get { lock (_alerts) return _alerts.ToList(); } }
 }
 

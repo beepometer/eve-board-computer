@@ -84,17 +84,6 @@ public class InfrastructureServiceTests
     }
 
     [Fact]
-    public async Task GetDogmaAttributesAsync_ReturnsAttributeIds()
-    {
-        _handler.QueueJsonResponse(new[] { 1L, 2L, 3L, 4L, 5L });
-
-        var result = await _svc.GetDogmaAttributesAsync();
-
-        Assert.NotNull(result);
-        Assert.Equal(5, result.Count);
-    }
-
-    [Fact]
     public async Task GetDogmaAttributeAsync_ReturnsDetails()
     {
         var attr = new

@@ -99,9 +99,6 @@ public sealed class TradingOrderService(CharacterDataService me, EveSsoService s
 
     internal sealed record PilotOrders(StoredCharacter Pilot, List<CharOrder>? Orders, RestingOrderHistory? Resting = null);
 
-    public IReadOnlyList<StoredCharacter> TradingCharacters =>
-        sso.Characters.Where(c => c.Scopes.Contains(OrdersScope)).ToArray();
-
     internal IReadOnlyList<StoredCharacter> OwnershipRoster
         => sso.Characters.Where(c => c.Scopes.Contains(OrdersScope)
             || settings?.Current.TradingAlts.Contains(c.CharacterId) == true).ToArray();

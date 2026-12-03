@@ -224,7 +224,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         var alert = Assert.Single(replay.Alerts.All, a => a.RuleId == "fight.hull_soon");
         var arbiter = new SpeechArbiter();
         arbiter.Add(Assert.Single(replay.Speech.All), -1);
-        var batch = arbiter.TakeForPlayback(replay.Time.GetUtcNow().UtcDateTime.AddMilliseconds(100), inCombat: true);
+        var batch = arbiter.TakeForPlayback(replay.Time.GetUtcNow().UtcDateTime.AddMilliseconds(100));
         if (!samePoll)
         {
             Assert.True(board.CanInterrupt(alert));
@@ -296,7 +296,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         var queued = Assert.Single(replay.Speech.All);
         var arbiter = new SpeechArbiter();
         arbiter.Add(queued, -1);
-        Assert.Matches($@"^{prefix} \d+ seconds\.$", Assert.Single(arbiter.Take(queued.At.AddMilliseconds(100), inCombat: true)).Text);
+        Assert.Matches($@"^{prefix} \d+ seconds\.$", Assert.Single(arbiter.Take(queued.At.AddMilliseconds(100))).Text);
         Assert.Matches($@"^{prefix} \d+ s$", alert.Delivery!.Title);
 
         replay.Time.Advance(TimeSpan.FromSeconds(56));

@@ -21,7 +21,6 @@ public sealed partial class GameLogFeature : IBoardFeature
     private readonly PositionFeature _position;
     private readonly BriefingFeature _briefing;
     private readonly HistoryStore _history;
-    private readonly SpeechService _speech;
     private readonly EveClientProbe _client;
     private readonly SdeService _sdeService;
     private readonly CharacterDataService _me;
@@ -44,7 +43,7 @@ public sealed partial class GameLogFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public GameLogFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, PositionFeature position,
-        BriefingFeature briefing, HistoryStore history, SpeechService speech, EveClientProbe client, SdeService sdeService,
+        BriefingFeature briefing, HistoryStore history, EveClientProbe client, SdeService sdeService,
         CharacterDataService me, ZkillClient zkill, ILogger<GameLogFeature> logger, Dogma.DogmaService? dogma = null, NpcCatalogStore? npcs = null, TimeProvider? time = null,
         ScanMemory? scans = null, AbyssHistory? abyss = null, RouteFeature? routes = null)
     {
@@ -59,7 +58,6 @@ public sealed partial class GameLogFeature : IBoardFeature
         _position = position;
         _briefing = briefing;
         _history = history;
-        _speech = speech;
         _client = client;
         _sdeService = sdeService;
         _me = me;
@@ -127,9 +125,6 @@ public sealed partial class GameLogFeature : IBoardFeature
             idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(Now))).ToList();
         foreach (var (id, events) in idle)
             HandleSessionEvents(id, events, stop);
-        foreach (var live in FightPilots())
-            if (SessionFor(live.Id) is { } session && session.InCombat(Now))
-                _speech.NoteCombat(session.LastCombat);
         return Task.CompletedTask;
     }
 

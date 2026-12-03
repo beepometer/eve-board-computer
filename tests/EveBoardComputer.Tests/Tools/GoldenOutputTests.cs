@@ -97,8 +97,8 @@ public sealed class GoldenOutputTests
         Golden("fit-error-enemy", await Fit(Punisher, enemy: "Nobody Faction"));
     }
 
-    private const string Scan = "1001\tGila\tGila\t1,234 km\n1002\tBob's Sabre\tSabre\t2.1 AU\n1003\tScanner Probe\tCombat Scanner Probe\t5.3 AU\n1004\tTengu\tTengu\t-\n1005\tKestrel\tKestrel\t800 m\n1006\tSomething\tNot A Real Type\t1 AU\n1007\tLarge Mobile Warp Disruptor\tMobile Large Warp Disruptor I\t12 km";
-    private const string CapitalScan = "1\tNaglfar\tNaglfar\t3.4 AU\n2\tThanatos\tThanatos\t3.4 AU\n3\tRifter\tRifter\t15 km";
+    private const string Scan = "17715\tGila\tGila\t1,234 km\n22456\tBob's Sabre\tSabre\t2.1 AU\n30028\tScanner Probe\tCombat Scanner Probe\t5.3 AU\n29984\tTengu\tTengu\t-\n602\tKestrel\tKestrel\t800 m\n999999999\tSomething\tNot A Real Type\t1 AU\n12200\tLarge Mobile Warp Disruptor\tMobile Large Warp Disruptor I\t12 km";
+    private const string CapitalScan = "19722\tNaglfar\tNaglfar\t3.4 AU\n23911\tThanatos\tThanatos\t3.4 AU\n587\tRifter\tRifter\t15 km";
 
     [SdeFact]
     public async Task DScan_ShipsThreatsStructuresAndUnknowns() => Golden("dscan-mixed", await IntelTools.DScan(Services.Value.Sde, Scan, CancellationToken.None));
@@ -109,7 +109,7 @@ public sealed class GoldenOutputTests
     [SdeFact]
     public async Task DScan_NoShipsAndUnreadable()
     {
-        Golden("dscan-noships", await IntelTools.DScan(Services.Value.Sde, "1\tMoon\tMoon\t2 AU", CancellationToken.None));
+        Golden("dscan-noships", await IntelTools.DScan(Services.Value.Sde, "14\tMoon\tMoon\t2 AU", CancellationToken.None));
         Golden("dscan-error", await IntelTools.DScan(Services.Value.Sde, "nothing here", CancellationToken.None));
     }
 

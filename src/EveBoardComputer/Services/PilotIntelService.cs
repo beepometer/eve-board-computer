@@ -10,13 +10,7 @@ public sealed record PilotGroup(string Group, int Pilots, int Kills7d);
 
 /// <summary>A pilot list assessed: counts, groups, and every pilot ranked by threat (most dangerous first).</summary>
 public sealed record PilotAssessment(int Pilots, int NotFound, int Friendly, int HostileByStanding, int Dangerous,
-    List<PilotGroup> ByAlliance, List<PilotIntel> Ranked, int ZkillChecked)
-{
-    /// <summary>How many of the ranked pilots are shown in detail.</summary>
-    public const int DetailCount = 40;
-
-    public IEnumerable<PilotIntel> Detail => Ranked.Take(DetailCount);
-}
+    List<PilotGroup> ByAlliance, List<PilotIntel> Ranked, int ZkillChecked);
 
 /// <summary>
 /// Threat assessment of pilots (a pasted Local list): affiliation, the pilot's contacts and red
@@ -120,13 +114,10 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
             var history = await CharacterDataService.TryReadAsync(
                 () => esi.GetAsync<List<CorpHistoryRow>>($"/characters/{r.Id}/corporationhistory", ct), ct);
             if (history is not null)
-            {
                 r.CorpsLast90d = history.Count(h => h.StartDate > DateTime.UtcNow.AddDays(-90));
-                r.CorpsTotal = history.Count;
-            }
         }
 
-        var ordered = rows.OrderByDescending(r => r.ThreatScore).ThenBy(r => r.Name).ToList();
+        var ordered = rows.OrderByDescending(r => r.Score).ThenBy(r => r.Name).ToList();
         return new PilotAssessment(
             Pilots: rows.Count,
             NotFound: names.Count - ids.Count,
@@ -199,12 +190,10 @@ public sealed class PilotIntel(long id, string name, long? corp, long? alliance,
     public double? SecStatus { get; set; }
     public string? Timezone { get; private set; }
     public List<string>? RecentShips { get; private set; }
-    public List<string> Tags { get; } = [];
 
     public bool RedListed { get; set; }
     public int? AgeDays { get; set; }
     public int? CorpsLast90d { get; set; }
-    public int? CorpsTotal { get; set; }
     public List<string> RecentGroups { get; } = [];
     /// <summary>EVE-KILL's behaviour profile (second source): cyno deaths, bait, awox, FC, capitals.</summary>
     public List<string> Behaviour { get; } = [];
@@ -250,8 +239,6 @@ public sealed class PilotIntel(long id, string name, long? corp, long? alliance,
             return (int)Math.Clamp(Math.Round(s), 1, 10);
         }
     }
-
-    public double ThreatScore => Score;
 
     public string Threat => Score switch
     {

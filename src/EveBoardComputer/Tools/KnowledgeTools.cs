@@ -8,7 +8,7 @@ using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
 
-/// <summary>Outside knowledge: CCP news and patch notes, SDE changes per build, and the EVE University wiki.</summary>
+/// <summary>CCP news, patch notes and SDE changes.</summary>
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static partial class KnowledgeTools
 {
@@ -116,36 +116,6 @@ public static partial class KnowledgeTools
         return page.Rows(changes, summary, field: "changes");
     }
 
-    [McpServerTool(Name = "eve_wiki"), Description("Search EVE University and optionally read the top match.")]
-    public static Task<string> Wiki(
-        IHttpClientFactory httpFactory,
-        [Description("Search terms or an exact page title")] string query,
-        [Description("Read the top match (default true).")] bool read = true,
-        [Description("Use /results for matches or /page/text for the extract.")] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
-        {
-            if (detail is not (null or "/results" or "/page/text") || !read && detail == "/page/text")
-                throw new ArgumentException("Use /results, or enable read for /page/text.", nameof(detail));
-            var page = new ReferencePage(new { tool = "eve_wiki", query, read, detail }, limit, cursor, ct);
-            using var http = ThirdPartyHttp.Create(httpFactory);
-            var titles = await UniversityWiki.Search(http, query, ct);
-            var article = read && detail != "/results" && titles.Length > 0
-                ? (await UniversityWiki.Read(http, titles[0], ct)).FirstOrDefault() : null;
-            var text = article?.Text;
-            var result = new
-            {
-                results = titles.Select(t => new { title = t, url = UniversityWiki.Url(t) }).ToArray(),
-                page = article is null ? null : new { title = article.Title, text },
-                note = "EVE University wiki (CC BY-SA)."
-            };
-            if (detail == "/page/text" && text is null)
-                throw new ArgumentException("No extract is available.", nameof(detail));
-            return ToolProjection.Decision(result, page, text is null ? null : "/page/text", "results",
-                defaultLimit: 8, untrusted: true, preview: text is null ? null : ["/results"], detailOnly: ["/page/text"]);
-        }, cancellationToken: ct);
 }
 
 /// <summary>Ready-made workflows the user can pick in an MCP client's prompt menu.</summary>

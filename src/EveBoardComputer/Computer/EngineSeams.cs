@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.RegularExpressions;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Models;
 using EveBoardComputer.Services;
@@ -14,12 +13,6 @@ public interface ISpeechOutput
 {
     bool AlertsMuted => false;
     void Enqueue(SpeechArbiter.Item item);
-}
-
-/// <summary>Where every raised alert is written besides the journal (alerts.log in the app).</summary>
-public interface IAlertSink
-{
-    void Write(Alert alert);
 }
 
 /// <summary>zKillboard's live feed (R2Z2): one kill per sequence number.</summary>
@@ -89,32 +82,6 @@ public interface ILogSource
 public interface ILogSources
 {
     ILogSource Open(LogKind kind);
-}
-
-/// <summary>Local, human-readable alert history.</summary>
-public sealed class AlertTextLog(ComputerOptions options) : IAlertSink
-{
-    public const string FileName = "alerts.log";
-
-    internal const int RotateAt = 2_000_000;
-    private readonly object _gate = new();
-
-    public string Path => System.IO.Path.Combine(options.Folder, FileName);
-
-    public void Write(Alert alert)
-    {
-        Directory.CreateDirectory(options.Folder);
-        // Control characters (from chat, names, modules) must not forge extra log lines
-        var line = Regex.Replace($"{alert.Kind}: {alert.Text}{(alert.Url is null ? "" : " " + alert.Url)}", @"\p{Cc}", " ");
-        var entry = $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{AlertBus.PriorityName(alert.Priority)}] {line}{Environment.NewLine}";
-        lock (_gate)
-        {
-            var file = new FileInfo(Path);
-            if (file.Exists && file.Length + Encoding.UTF8.GetByteCount(entry) > RotateAt)
-                File.Move(Path, Path + ".1", overwrite: true);
-            File.AppendAllText(Path, entry);
-        }
-    }
 }
 
 /// <summary>The live feed from zKillboard.</summary>

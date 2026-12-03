@@ -47,14 +47,8 @@ public sealed class InfrastructureService
     public async Task<List<SovereigntySystem>?> GetSovereigntySystemsAsync(CancellationToken ct = default)
         => (await _client.GetAsync<SovereigntySystemsResponse>("/sovereignty/systems", ct))?.SolarSystems;
 
-    public Task<List<long>?> GetDogmaAttributesAsync(CancellationToken ct = default)
-        => _client.GetAsync<List<long>>("/dogma/attributes/", ct);
-
     public Task<DogmaAttributeDetail?> GetDogmaAttributeAsync(long attributeId, CancellationToken ct = default)
         => _client.GetAsync<DogmaAttributeDetail>($"/dogma/attributes/{attributeId}/", ct);
-
-    public Task<List<long>?> GetDogmaEffectsAsync(CancellationToken ct = default)
-        => _client.GetAsync<List<long>>("/dogma/effects/", ct);
 
     public Task<DogmaEffectDetail?> GetDogmaEffectAsync(long effectId, CancellationToken ct = default)
         => _client.GetAsync<DogmaEffectDetail>($"/dogma/effects/{effectId}/", ct);

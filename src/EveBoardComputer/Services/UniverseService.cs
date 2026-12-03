@@ -47,8 +47,6 @@ public sealed class UniverseService
             }
             : null);
 
-    public Task<List<long>?> GetConstellationsAsync(CancellationToken ct = default) => Done<List<long>>(Keys("mapConstellations"));
-
     public Task<Constellation?> GetConstellationAsync(long constellationId, CancellationToken ct = default)
         => Done(Tables.Find("mapConstellations", constellationId) is { } c
             ? new Constellation
@@ -60,8 +58,6 @@ public sealed class UniverseService
                 Position = Pos(c)
             }
             : null);
-
-    public Task<List<long>?> GetSystemsAsync(CancellationToken ct = default) => Done<List<long>>(Keys("mapSolarSystems"));
 
     /// <param name="details">Planets, belts, moons and stations too (reads the large planet table).</param>
     public Task<SolarSystem?> GetSystemAsync(long systemId, CancellationToken ct = default, bool details = true)
@@ -305,9 +301,6 @@ public sealed class UniverseService
         }).OrderBy(a => a.Id).ToList());
 
     // ---- live (ESI) ----
-
-    public async Task<List<SystemJumps>?> GetSystemJumpsAsync(CancellationToken ct = default)
-        => (await GetSystemJumpsPageAsync(ct)).Data;
 
     internal Task<EsiPage<List<SystemJumps>>> GetSystemJumpsPageAsync(CancellationToken ct)
         => _client.GetPageAsync<List<SystemJumps>>("/universe/system_jumps/", ct);

@@ -8,17 +8,21 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Abyss check is alpha and off by default (`Abyss:Enabled`).
 - On macOS, start the engine and connect an Assistant from the command line. Pair the phone board over LAN or Tailscale.
 - Settings → Alerts → Intel channels supports channel name matches, system aliases, report expiry, last matching lines, and a paste test.
-- Away push lists deadlines first and previews the exact test message before sending.
+- On Windows, away push lists deadlines first and previews the exact test message before sending.
 - Settings → Alerts offers optional speech with volume and a sample. Kokoro's George voice is the default, with Nicole and System as alternatives; the system voice speaks while the model downloads.
 - `eve_computer` reads status, alerts, Route Watch, and reviews. `eve_computer_write` handles settings changes, speech, route changes, and accepting proposals.
 - The default Assistant catalogue lists flight tools and actions. Use `eve_lookup` for answers with sources, including CCP patch notes, and `eve_tool_index` to find other tools. The native profile lists every enabled tool directly.
 - Mail, contact, fleet, and calendar tools require EVE permission and advertise destructive writes to the Assistant client for per-call approval. Read fleet details with `eve_fleet` and calendar events with `eve_me_esi`.
+- Assistant-only first runs start the static data download when needed. (#411)
+- Adding or updating a contact requires an explicit standing. Mail, contact and calendar writes report when the outcome could not be confirmed. Interrupted waypoint writes report which waypoints EVE acknowledged and whether the previous queue was restored. (#411)
+- `eve_lookup` searches EVE University by title or keywords and can page through the top article's extract. Removed saved market export summaries from the Assistant. (#412)
 
 ### Visual workflows
 - The desktop rail opens Ship, Route, Scans, Fights, Trading, Timers, and Settings. Ship shows the pilot, ship, location, and live cue. Readiness moved to Settings → Diagnostics.
 - Route → Mission tracks the mission and Ship shows the next trigger. Fights lists encounters with logged damage graphs and timelines.
 - Timers holds deadlines, order exceptions, and contract matches across linked characters. Use History for past events.
-- Important war, attack, kill, and structure notifications also alert for watched alts and name the character they belong to.
+- Important war, attack, kill and structure notifications appear in Inbox and History and name the watched alt they belong to. (#412)
+- Phone pairing prioritizes regular LAN adapters over virtual adapters such as WSL and Docker. (#410)
 - The phone board reconnects when a slot for live updates becomes available again.
 - Opening a contract shows ESI errors inline and confirms when EVE acknowledges the request.
 - Trading hides a haul's executable prices when a supporting order expires. Executable quotes skip expired orders and can suggest a smaller load when a bid's minimum is too high.
@@ -28,8 +32,10 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Choose Watch only or Set destination & watch in Route to get warnings about camps and recent kills on the next three gates. `eve_computer action=route` shows what the board is watching.
 - Faster reports from killmail.stream and EVE-KILL can warn you sooner, and a single kill with a strong camp pattern can raise a warning. EVE-CYNO cross-checks ask for a region and match watched gates on your computer.
 - The phone shows a green NO KILLS cue only when every listed gate has coverage and no kills reported. Route checks show the time through which kills were checked.
+- Recent gate kills and lone pod kills stay visible in route and phone gate reports. Intel keeps questions such as “Anyone in Tama?” out of hostile reports. (#410)
 - A waypoint change can stop EVE's autopilot. The board reports stops on watched routes and reminds you to re-engage.
-- Camp brake is on by default and can stop autopilot before the next camped gate on a route the board set. The re-engage cue waits for killfeed coverage of both sides since the brake and for the camp warning to clear.
+- Camp brake is on by default and can stop autopilot before the next camped gate on a route the board set. The re-engage cue waits for killfeed coverage of both sides since the brake and for the camp warning to clear. (#410)
+- D-scan uses type IDs when present, reports unrecognised rows when it cannot identify any ships, and marks all scan results as untrusted pasted data. (#412)
 - System-entry reports still show available player-kill data during an ESI outage and leave NPC-only kills out of the player count.
 - Wormhole shortcuts show the signature you need to leave Thera or Turnur, as well as the signature on the arrival side.
 - Usually busy at this hour: zKillboard's kill heatmap per system (by weekday and hour) becomes a weekly-cached profile for the systems you frequent or route through. Camps in usually busy systems count as likelier, and `eve_route_danger` says which systems on the route are usually busy (or quiet) at this hour. At most one lookup per system a week and 40 a day; never a crawl. Kept in `hazard-prior.json` in the data folder.
@@ -38,10 +44,13 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 ### One engine, one settings path
 - The Assistant and the board share one engine, hosted by the Windows tray or `--computer`. `eve_session`, `eve_computer status/alerts`, `eve://pilot/now` and `eve://alerts/recent` show the live state from that engine.
 - When no board computer answers, the Assistant's MCP process starts the engine in the background. On Windows, the tray takes over when it starts.
-- Spoken lines keep the time they were raised; lines that waited too long (urgent 30 s, notable 2 min, `say` 1 min) are dropped instead of spoken late.
+- Spoken lines keep the time they were raised. Urgent alerts normally expire after 30 seconds, and explicit `say` lines have one minute to reach the speech queue.
 - The board and Assistant share settings. A failed update leaves the previous settings intact, and settings shown to the Assistant omit the push URL and module approval hashes.
+- Settings with malformed JSON are protected from being overwritten by a later update. (#411)
 
 ### Data files and caches
+- Alert history uses the local `events.jsonl` journal. The Alerts button in Diagnostics opens that journal. (#412)
+- The setup docs now explain the English-client requirement for log-driven features, plain HTTP in LAN phone mode, and Windows-only away push. (#412)
 - Public contract searches and watches use EVE Ref snapshots by default. Results from `eve_contract_deals` show the snapshot age. Choose ESI with `ContractSource` to use a cache that fills in the background and reports its coverage.
 - Build-cost lookups return faster; repeated sovereignty lookups reuse cached names.
 - The push URL and optional-module approvals are stored in `computer-private.json`.

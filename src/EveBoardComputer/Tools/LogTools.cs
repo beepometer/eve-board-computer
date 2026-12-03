@@ -3,16 +3,13 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EveBoardComputer.Logs;
-using EveBoardComputer.Services;
 using Microsoft.Extensions.Caching.Memory;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
 
 /// <summary>
-/// MCP tools over the EVE client's local log files (Documents\EVE\logs):
-/// game logs (combat, bounties, mining, notifications), chat logs, and
-/// market exports. Read-only; nothing here talks to the game or to ESI.
+/// Lists the EVE client's local log files and reads game and chat logs.
 /// </summary>
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly, OpenWorld = false)]
 public static class LogTools
@@ -247,69 +244,6 @@ public static class LogTools
                 .Select(m => new { time = m.Time, speaker = m.Speaker, untrusted_chat_text = m.Text }).ToArray();
             return Task.FromResult<object?>(page.Rows(rows, summary, untrusted: true, field: "messages",
                 project: slice => slice.Reverse().ToArray()));
-        }, cancellationToken: ct);
-
-    [McpServerTool(Name = "eve_logs_market_export"), Description("Read a client market snapshot with prices, volume, spread, orders and recorded jumps.")]
-    public static Task<string> ReadMarketExport(
-        EveLogService logs,
-        [Description("Market export file from eve_logs_list. Defaults to the latest.")] string? file = null,
-        [Description("Use /buy or /sell for one side.")] string? detail = null,
-        [Description(ToolProjection.LimitParam)] int? limit = null,
-        [Description(ToolProjection.CursorParam)] string? cursor = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(() =>
-        {
-            if (detail is not (null or "/buy" or "/sell"))
-                throw new ArgumentException("Use /buy or /sell.", nameof(detail));
-            EnsureFolder(logs);
-            var name = file ?? logs.ListFiles([LogKind.Market], 1).FirstOrDefault()?.File
-                ?? throw new ArgumentException("No market exports yet. In game, select Export to File in the market window.");
-            var target = logs.Resolve(LogKind.Market, name);
-            var page = new ReferencePage(new { tool = "eve_logs_market_export", file, detail,
-                target.FullName, target.Length, target.LastWriteTimeUtc }, limit, cursor, ct);
-            var info = logs.Describe(target, LogKind.Market);
-            var rows = logs.ReadMarketExport(target);
-            var sells = rows.Where(r => !r.IsBuy).OrderBy(r => r.Price).ToList();
-            var buys = rows.Where(r => r.IsBuy).OrderByDescending(r => r.Price).ToList();
-
-            object Side(List<MarketExportRow> side) => new
-            {
-                orders = side.Count,
-                total_volume = side.Sum(r => r.VolumeRemaining),
-                best_price = Format.IskAmount(side.FirstOrDefault()?.Price),
-                best_jumps = side.FirstOrDefault()?.Jumps
-            };
-
-            var spread = sells.Count > 0 && buys.Count > 0 ? (1 - buys[0].Price / sells[0].Price) * 100 : double.NaN;
-            var summary = new
-            {
-                file = info.File,
-                market = info.Channel,
-                exported = info.SessionStarted,
-                type_id = rows.FirstOrDefault()?.TypeId,
-                spread_pct = double.IsFinite(spread) ? Math.Round(spread, 2) : (double?)null,
-                sell = Side(sells),
-                buy = Side(buys),
-                detail_fields = new Dictionary<string, int> { ["/sell"] = sells.Count, ["/buy"] = buys.Count }
-            };
-            var selected = detail switch
-            {
-                "/sell" => sells,
-                "/buy" => buys,
-                _ => sells.Select((order, index) => (order, index)).Concat(buys.Select((order, index) => (order, index)))
-                    .OrderBy(row => row.index).Select(row => row.order).ToList()
-            };
-            var orders = selected.Select(r => new
-            {
-                side = r.IsBuy ? "buy" : "sell",
-                price = Format.IskAmount(r.Price),
-                volume = r.VolumeRemaining,
-                min_volume = r.MinVolume > 1 ? r.MinVolume : (long?)null,
-                jumps = r.Jumps,
-                station_id = r.StationId,
-                system_id = r.SystemId
-            }).ToArray();
-            return Task.FromResult<object?>(page.Rows(orders, summary, field: "orders"));
         }, cancellationToken: ct);
 
     // ---- helpers ----

@@ -206,7 +206,6 @@ public static class Composition
         services.TryAddSingleton(sp => new SpeechService(sp.GetRequiredService<SettingsStore>(),
             sp.GetRequiredService<ComputerOptions>(), sp.GetRequiredService<ILogger<SpeechService>>(),
             sp.GetService<TimeProvider>(), sp.GetService<Ambient>(), sp.GetRequiredService<IKokoroSynthesizer>()));
-        services.AddSingleton<IAlertSink, AlertTextLog>();
         services.AddSingleton<AlertBus>();
         services.AddSingleton<PilotTracker>();
         services.AddSingleton<IPilotContext>(sp => sp.GetRequiredService<PilotTracker>());

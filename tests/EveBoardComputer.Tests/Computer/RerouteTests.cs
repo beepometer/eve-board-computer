@@ -1976,7 +1976,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 return current;
             } }, -1);
             var due = cue.At.AddSeconds(1);
-            var take = Task.Run(() => session.Arbiter.Take(due, false));
+            var take = Task.Run(() => session.Arbiter.Take(due));
             try
             {
                 await checking.Task.WaitAsync(timeout);
@@ -2000,7 +2000,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             }
 
             Assert.Equal(mute ? [] : new[] { cue.Text }, (await take).Select(line => line.Text));
-            Assert.Equal(mute ? [] : new[] { "Test." }, session.Arbiter.Take(due, false).Select(line => line.Text));
+            Assert.Equal(mute ? [] : new[] { "Test." }, session.Arbiter.Take(due).Select(line => line.Text));
         }
     }
 

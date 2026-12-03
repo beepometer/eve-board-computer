@@ -11,11 +11,11 @@ public sealed class IntelServiceTests
         new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) }, NullLogger<SdeService>.Instance).GetAsync().GetAwaiter().GetResult());
 
     [SdeTheory]
-    [InlineData("1\tNaglfar\tNaglfar\t3.4 AU\n2\tSabre\tSabre\t1 AU", DScanVerdict.Capitals, true)]
-    [InlineData("1\tSabre\tSabre\t1 AU\n2\tRifter\tRifter\t20 km", DScanVerdict.Bubbles, true)]
-    [InlineData("1\tArazu\tArazu\t2 AU\n2\tRifter\tRifter\t20 km", DScanVerdict.Cloaky, true)]
-    [InlineData("1\tRifter\tRifter\t20 km\n2\tKestrel\tKestrel\t2 AU", DScanVerdict.Quiet, false)]
-    [InlineData("1\tMoon\tMoon\t2 AU", DScanVerdict.NoShips, false)]
+    [InlineData("19722\tNaglfar\tNaglfar\t3.4 AU\n22456\tSabre\tSabre\t1 AU", DScanVerdict.Capitals, true)]
+    [InlineData("22456\tSabre\tSabre\t1 AU\n587\tRifter\tRifter\t20 km", DScanVerdict.Bubbles, true)]
+    [InlineData("11969\tArazu\tArazu\t2 AU\n587\tRifter\tRifter\t20 km", DScanVerdict.Cloaky, true)]
+    [InlineData("587\tRifter\tRifter\t20 km\n602\tKestrel\tKestrel\t2 AU", DScanVerdict.Quiet, false)]
+    [InlineData("14\tMoon\tMoon\t2 AU", DScanVerdict.NoShips, false)]
     public void DScan_VerdictAndUrgency_AreTyped(string scan, DScanVerdict verdict, bool urgent)
     {
         var r = DScanAnalyzer.Analyze(scan, Sde.Value);
@@ -26,7 +26,7 @@ public sealed class IntelServiceTests
     [SdeFact]
     public void DScan_FifteenShips_IsAFleet()
     {
-        var scan = string.Join("\n", Enumerable.Range(1, 15).Select(i => $"{i}\tRifter\tRifter\t{i} AU"));
+        var scan = string.Join("\n", Enumerable.Range(1, 15).Select(i => $"587\tRifter\tRifter\t{i} AU"));
         var r = DScanAnalyzer.Analyze(scan, Sde.Value);
         Assert.Equal(DScanVerdict.FleetSized, r.Verdict);
         Assert.StartsWith("Fleet-sized presence (15 ships)", r.Read);
