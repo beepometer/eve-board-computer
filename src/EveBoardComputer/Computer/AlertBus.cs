@@ -142,8 +142,9 @@ public sealed class AlertBus
                 if (delivery is not null)
                     _incidents[delivery.Incident] = (alert, delivery.IncidentUntil);
                 if (interrupt && delivery is { } live
-                    && (_live.GetValueOrDefault(live.PilotId)?.Delivery is not { NextSystem: null } combat || !combat.Fresh(now)
-                        || live.NextSystem is null && live.Stage >= combat.Stage))
+                    && (_live.GetValueOrDefault(live.PilotId) is not { Delivery: { } current } existing || !current.Fresh(now)
+                        || alert.RuleId != ChatIntelFeature.HostileReport && (existing.RuleId == ChatIntelFeature.HostileReport
+                            || current.NextSystem is not null || live.NextSystem is null && live.Stage >= current.Stage)))
                     _live[live.PilotId] = alert;
             }
         }
@@ -160,7 +161,7 @@ public sealed class AlertBus
             {
                 Expires = alert.Delivery.Expires,
                 IsCurrent = (alert.Delivery.NextSystem is not null || alert.RuleId == RouteFeature.AutopilotStopped
-                    || GameLogFeature.IsAbyssAlert(alert.RuleId))
+                    || alert.RuleId == ChatIntelFeature.HostileReport || GameLogFeature.IsAbyssAlert(alert.RuleId))
                     && CanDispatchAlert is { } check ? () => check(alert) : null,
                 IsCurrentAtPlayback = kind == "combat" && CanDispatchAlert is { } checkCombat ? () => checkCombat(alert) : null
             }));

@@ -296,11 +296,12 @@ public sealed partial class ChatIntelFeature : IBoardFeature
             _reporters?.Report(line.Speaker, systemId, now, config.Killfeed);
         var key = IntelKey(trigger);
         var cooldown = TimeSpan.FromSeconds(45);
-        var expires = line.Observed.AddMinutes(config.IntelExpiryMinutes);
-        var liveUntil = now.AddSeconds(30);
+        var observed = line.Observed < now ? line.Observed : now;
+        var expires = observed.AddMinutes(config.IntelExpiryMinutes);
+        var liveUntil = observed.AddSeconds(30);
         AlertDelivery? delivery = status == IntelStatus.Hostile && jumps <= 1 && fix.Who is { } pilot
-            ? new($"{key}:{pilot.CharacterId}", 1, "Hostiles reported", pilot.CharacterId, pilot.Name, name,
-                line.Observed, expires < liveUntil ? expires : liveUntil, now + cooldown, AwayAlerts.Gate,
+            ? new($"{key}:{pilot.CharacterId}", 0, "Hostiles reported", pilot.CharacterId, pilot.Name, name,
+                observed, expires < liveUntil ? expires : liveUntil, now + cooldown, AwayAlerts.Gate,
                 FromSystem: fix.SystemId, Source: line.Channel)
             : null;
         return _alerts.Raise(trigger.Priority, "intel", text, speech, key: key, cooldown: cooldown,
