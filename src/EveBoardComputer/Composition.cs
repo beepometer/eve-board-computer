@@ -311,7 +311,8 @@ public static class Composition
         builder.Services
             .AddMcpServer(options => options.ServerInstructions = McpInstructions(abyssEnabled))
             .WithStdioServerTransport()
-            .WithMessageFilters(f => f.AddIncomingFilter(McpAssistant.TrackUse))
+            .WithMessageFilters(f => f.AddIncomingFilter(McpProtocolValidation.ValidateRequest)
+                .AddIncomingFilter(McpAssistant.TrackUse))
             .WithRequestFilters(f => f.AddCallToolFilter(ToolErrorFilter.MarkErrors)) // failed tool runs → isError
             .WithPromptsFromAssembly()
             .WithResourcesFromAssembly();
