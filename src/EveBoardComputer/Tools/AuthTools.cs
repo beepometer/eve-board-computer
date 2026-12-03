@@ -57,7 +57,8 @@ public static class AuthTools
             };
         });
 
-    [McpServerTool(Name = "eve_auth_status"), Description("Check SSO configuration, linked pilots, scopes and token-store recovery.")]
+    [McpServerTool(Name = "eve_auth_status"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
+        Description("Check SSO configuration, linked pilots, scopes and token-store recovery.")]
     public static Task<string> Status(
         EveSsoService sso,
         [Description("Pilot name or ID.")] string? character = null,
@@ -95,7 +96,8 @@ public static class AuthTools
             }, defaultLimit: 5, field: "characters"));
         }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_auth_logout"), ToolSafety(ToolSafety.Blocked), Description("Remove a pilot's stored EVE login from this PC.")]
+    [McpServerTool(Name = "eve_auth_logout"), ToolSafety(ToolSafety.Blocked, OpenWorld = false),
+        Description("Remove a pilot's stored EVE login from this PC.")]
     public static Task<string> Logout(
         EveSsoService sso,
         [Description("Character name or ID")] string character)

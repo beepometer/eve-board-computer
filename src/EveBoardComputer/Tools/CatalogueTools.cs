@@ -49,13 +49,21 @@ internal sealed class CatalogueTools(ToolCatalogue catalogue)
                 Name = IndexName,
                 Description = "Find EVE tools by category or query. Give an exact name for its schema and invocation.",
                 ReadOnly = true,
-                Destructive = false
+                Destructive = false,
+                Idempotent = true,
+                OpenWorld = false
             }));
             tools.Add(new ForwardedTool(new Tool
             {
                 Name = ReadName,
                 Description = "Run a deferred read using its eve_tool_index schema.",
-                Annotations = new ToolAnnotations { ReadOnlyHint = true, DestructiveHint = false },
+                Annotations = new ToolAnnotations
+                {
+                    ReadOnlyHint = true,
+                    DestructiveHint = false,
+                    IdempotentHint = false,
+                    OpenWorldHint = true
+                },
                 InputSchema = ReadSchema
             }, request =>
             {

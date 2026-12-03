@@ -37,6 +37,9 @@ public sealed class ToolSafetyAttribute(ToolSafety safety) : Attribute
 
     public bool Idempotent { get; set; }
 
+    /// <summary>The MCP open-world hint; false for tools that only use local data or state.</summary>
+    public bool OpenWorld { get; set; } = true;
+
     private bool? _destructive;
 
     /// <summary>The MCP destructive hint; by default true only for <see cref="ToolSafety.Blocked"/>.</summary>
@@ -65,7 +68,8 @@ public sealed class ToolSafetyAttribute(ToolSafety safety) : Attribute
     {
         var hints = tool.Annotations ??= new ToolAnnotations();
         hints.ReadOnlyHint = Safety == ToolSafety.ReadOnly;
-        if (Idempotent) hints.IdempotentHint = true;
         hints.DestructiveHint = Safety != ToolSafety.ReadOnly && Destructive;
+        hints.IdempotentHint = Idempotent;
+        hints.OpenWorldHint = OpenWorld;
     }
 }

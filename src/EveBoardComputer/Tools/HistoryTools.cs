@@ -7,7 +7,7 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>Long-term trends from the board computer's history store.</summary>
-[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly, OpenWorld = false)]
 public static class HistoryTools
 {
     [McpServerTool(Name = "eve_history"), Description("Read stored pilot net worth, skill points, wallet flows and system snapshot counts.")]

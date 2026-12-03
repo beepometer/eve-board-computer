@@ -421,7 +421,8 @@ public static class EconomyTools
 
     // ---- trading P&L ----
 
-    [McpServerTool(Name = "eve_me_trading"), Description("Read realized FIFO trading profit, posted fees and cost-basis coverage.")]
+    [McpServerTool(Name = "eve_me_trading"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
+        Description("Read realized FIFO trading profit, posted fees and cost-basis coverage.")]
     public static Task<string> Trading(
         CharacterDataService me, TradingLedger ledger, SdeService sdeService,
         [Description(CharacterParam)] string? character = null,

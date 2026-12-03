@@ -33,6 +33,54 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
 
     private static readonly string[] AbyssTools = ["eve_abyss_check", "eve_abyss_last_run", "eve_abyss_room_detail"];
 
+    [Fact]
+    public async Task AllToolHintsAreExplicitAndPreservedByTheCatalogue()
+    {
+        var native = new Dictionary<string, ToolAnnotations>();
+        await WithClient(Builder("native", abyssEnabled: true), async (client, ct) =>
+        {
+            foreach (var tool in await client.ListToolsAsync(cancellationToken: ct))
+            {
+                var annotations = tool.ProtocolTool.Annotations;
+                Assert.NotNull(annotations);
+                Assert.True(annotations.ReadOnlyHint.HasValue, $"{tool.Name} is missing readOnlyHint.");
+                Assert.True(annotations.DestructiveHint.HasValue, $"{tool.Name} is missing destructiveHint.");
+                Assert.True(annotations.IdempotentHint.HasValue, $"{tool.Name} is missing idempotentHint.");
+                Assert.True(annotations.OpenWorldHint.HasValue, $"{tool.Name} is missing openWorldHint.");
+                native.Add(tool.Name, annotations);
+            }
+        });
+
+        Assert.Equal(ToolSafetyAttribute.ToolMethods.Keys.Order(), native.Keys.Order());
+        Assert.False(native["eve_logs_chat"].OpenWorldHint);
+        Assert.True(native["eve_contract_deals"].OpenWorldHint);
+        Assert.True(native["eve_send_mail"].DestructiveHint);
+
+        await WithClient(Builder("compact", abyssEnabled: true), async (client, ct) =>
+        {
+            foreach (var tool in await client.ListToolsAsync(cancellationToken: ct))
+            {
+                var expected = tool.Name switch
+                {
+                    CatalogueTools.IndexName => (true, false, true, false),
+                    CatalogueTools.ReadName => (true, false, false, true),
+                    _ => Hints(native[tool.Name])
+                };
+                Assert.Equal(expected, Hints(tool.ProtocolTool.Annotations));
+            }
+
+            foreach (var (name, annotations) in native)
+            {
+                var entry = await CallIndex(client, ct, ("name", name));
+                var indexed = entry.GetProperty("annotations").Deserialize<ToolAnnotations>(McpJsonUtilities.DefaultOptions);
+                Assert.Equal(Hints(annotations), Hints(indexed));
+            }
+        });
+
+        static (bool?, bool?, bool?, bool?) Hints(ToolAnnotations? annotations) =>
+            (annotations?.ReadOnlyHint, annotations?.DestructiveHint, annotations?.IdempotentHint, annotations?.OpenWorldHint);
+    }
+
     [Theory]
     [InlineData(null, 25)]
     [InlineData("compact", 25)]
