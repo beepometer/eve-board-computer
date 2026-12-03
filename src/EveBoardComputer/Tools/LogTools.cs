@@ -14,7 +14,7 @@ namespace EveBoardComputer.Tools;
 /// game logs (combat, bounties, mining, notifications), chat logs, and
 /// market exports. Read-only; nothing here talks to the game or to ESI.
 /// </summary>
-[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly, OpenWorld = false)]
 public static class LogTools
 {
     [McpServerTool(Name = "eve_logs_list"), Description("List local game, chat, market-export and fleet files, newest first.")]

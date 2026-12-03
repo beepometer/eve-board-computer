@@ -102,7 +102,8 @@ public static class IntelTools
             }).ToArray(), summary, defaultLimit: 5);
         });
 
-    [McpServerTool(Name = "eve_redlist"), ToolSafety(ToolSafety.LocalChange, Destructive = true), Description("List, add or remove entries in the local red list.")]
+    [McpServerTool(Name = "eve_redlist"), ToolSafety(ToolSafety.LocalChange, Destructive = true, OpenWorld = false),
+        Description("List, add or remove entries in the local red list.")]
     public static Task<string> RedList(
         Computer.IBoardComputerView computer,
         [Description("list | add | remove")] string action = "list",
@@ -139,7 +140,8 @@ public static class IntelTools
 
     // ---- d-scan ----
 
-    [McpServerTool(Name = "eve_dscan"), Description("Analyze pasted d-scan results. Nearby ships are estimated from distances under 1,000,000 km.")]
+    [McpServerTool(Name = "eve_dscan"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
+        Description("Analyze pasted d-scan results. Nearby ships are estimated from distances under 1,000,000 km.")]
     public static Task<string> DScan(
         SdeService sdeService,
         [Description("D-scan copy-paste.")] string scan,

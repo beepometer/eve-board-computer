@@ -25,7 +25,8 @@ public static class UniverseTools
         [JsonStringEnumMemberName("moon")] Moon
     }
 
-    [McpServerTool(Name = "eve_map"), Description("List regions or look up a map object.")]
+    [McpServerTool(Name = "eve_map"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
+        Description("List regions or look up a map object.")]
     public static Task<string> Map(
         UniverseService universe,
         [Description("Map object kind.")] MapKind kind,

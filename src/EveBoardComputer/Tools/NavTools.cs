@@ -38,7 +38,8 @@ public static class NavTools
         [JsonStringEnumMemberName("signature")] Signature
     }
 
-    [McpServerTool(Name = "eve_exploration"), Description("Look up a wormhole code, J-space system, site name, or probe scan.")]
+    [McpServerTool(Name = "eve_exploration"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
+        Description("Look up a wormhole code, J-space system, site name, or probe scan.")]
     public static Task<string> Exploration(
         SdeService sdeService,
         WormholeStore wormholes,

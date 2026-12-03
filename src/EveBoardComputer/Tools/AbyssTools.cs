@@ -281,7 +281,8 @@ public static class AbyssTools
             "/lethal_evidence", "/resolutions"
         ], previewBudget: 4800, detailOnly: ["/your_runs/first_room_families"]);
 
-    [McpServerTool(Name = "eve_abyss_room_detail"), Description("Alpha: Page diagnostics for a cached Abyss prediction, room and case.")]
+    [McpServerTool(Name = "eve_abyss_room_detail"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
+        Description("Alpha: Page diagnostics for a cached Abyss prediction, room and case.")]
     public static Task<string> RoomDetail(AbyssPredictions predictions,
         [Description("Prediction ID from eve_abyss_check")] string predictionId,
         [Description("Failing room ID from eve_abyss_check")] string roomId,
@@ -314,7 +315,8 @@ public static class AbyssTools
             return Task.FromResult<object?>(output);
         }, "No modeled failure matches this room and case.", cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_abyss_last_run"), Description("Alpha: Read an Abyss run report, combat evidence and model comparison.")]
+    [McpServerTool(Name = "eve_abyss_last_run"), ToolSafety(ToolSafety.ReadOnly, OpenWorld = false),
+        Description("Alpha: Read an Abyss run report, combat evidence and model comparison.")]
     public static Task<string> LastRun(AbyssHistory history, CharacterDataService me,
         [Description("Optional character name or ID, required when several are logged in")] string? character = null,
         [Description("Zero-based index from newest to oldest. Defaults to 0.")] int runIndex = 0,

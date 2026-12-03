@@ -7,7 +7,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType]
 public static class WatchTools
 {
-    [McpServerTool(Name = "eve_watch_propose"), ToolSafety(ToolSafety.LocalChange, Idempotent = true),
+    [McpServerTool(Name = "eve_watch_propose"), ToolSafety(ToolSafety.LocalChange, Idempotent = true, OpenWorld = false),
         Description("Propose an alert-only Assistant watch for the current trip. Read eve_computer route first. The pilot arms the proposal on Route. The watch ends with the trip or at the expiry, whichever comes first.")]
     public static Task<string> Propose(IBoardComputerView computer,
         [Description("pilot_id from eve_computer route; confirm it is the pilot the user asked for")] long pilotId,
