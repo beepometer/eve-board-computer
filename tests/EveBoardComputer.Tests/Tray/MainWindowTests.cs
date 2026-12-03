@@ -940,7 +940,9 @@ public sealed class MainWindowTests
     public void ReleaseNotesUseCurrentNavigation()
     {
         var changelog = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md"));
-        var releaseSection = changelog.Split("\n## ", 3)[1];
+        var releaseSection = changelog.Replace("\r\n", "\n")
+            .Split("\n## ")
+            .Single(section => section.StartsWith("1.0.0 ", StringComparison.Ordinal));
         var releaseNotes = releaseSection.Split('\n', 2).ElementAtOrDefault(1) ?? string.Empty;
         Assert.Contains("Timers holds deadlines, order exceptions, and contract matches", releaseNotes);
         Assert.Contains("Route → Mission", releaseNotes);
