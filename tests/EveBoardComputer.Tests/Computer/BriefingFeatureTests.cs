@@ -62,7 +62,7 @@ public sealed class BriefingFeatureTests
             var options = new ComputerOptions { DataPath = folder.FullName };
             using var settings = new SettingsStore(null);
             var speech = new SpeechService(settings, options, NullLogger<SpeechService>.Instance);
-            var alerts = new AlertBus(settings, options, speech, new AlertJournal(options.Folder), []);
+            var alerts = new AlertBus(settings, speech, new AlertJournal(options.Folder));
             var tables = new SdeTables(new SdeService(new SdeOptions { Path = folder.FullName }, NullLogger<SdeService>.Instance));
             var briefing = new BriefingFeature(sso, me, new HistoryStore(options), alerts, new PilotTracker(), NullLogger<BriefingFeature>.Instance, tables);
 

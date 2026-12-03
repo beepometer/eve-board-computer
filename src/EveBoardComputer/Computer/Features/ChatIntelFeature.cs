@@ -235,9 +235,10 @@ public sealed partial class ChatIntelFeature : IBoardFeature
             var hasClear = ClearWords().IsMatch(clause);
             var affirmative = NegatedHostileWords().Replace(clause, " ");
             var hasHostiles = HostileWords().IsMatch(affirmative);
-            var status = hasHostiles ? IntelStatus.Hostile
+            var status = clause.EndsWith('?') ? IntelStatus.Raw
+                : hasHostiles ? IntelStatus.Hostile
                 : hasClear && !UncertainClear().IsMatch(clause) ? IntelStatus.Clear
-                : !hasClear && affirmative == clause && mentions.Count == 1 ? IntelStatus.Hostile
+                : !hasClear && affirmative == clause && mentions.Count == 1 && !clause.Contains('?') ? IntelStatus.Hostile
                 : IntelStatus.Raw;
             var id = systems[0];
             if (other is { } destination && status != IntelStatus.Raw)

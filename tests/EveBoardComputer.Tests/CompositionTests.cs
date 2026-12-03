@@ -87,7 +87,7 @@ public sealed class CompositionTests
                 Assert.Same(sp.GetRequiredService<GameLogFeature>(), features.OfType<GameLogFeature>().Single());
                 Assert.Same(sp.GetRequiredService<PilotTracker>(), sp.GetRequiredService<IPilotContext>());
                 Assert.Same(computer.Settings, sp.GetRequiredService<SettingsStore>());
-                Assert.Equal(Path.Combine(folder, "alerts.log"), computer.AlertLogPath);
+                Assert.Equal(Path.Combine(folder, "events.jsonl"), computer.Journal.Path);
             }
         }
         finally

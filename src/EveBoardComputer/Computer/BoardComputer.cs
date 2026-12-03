@@ -229,7 +229,7 @@ public sealed class BoardComputer : BackgroundService
             chat_intel = config.ChatIntel ? string.Join(", ", config.IntelChannels) : "off",
             combat_alerts = config.CombatAlerts,
             watchers = config.Watchers,
-            alert_log = AlertLogPath,
+            alert_log = Journal.Path,
             esi = new
             {
                 compatibility_date = _me.Client.CompatibilityDate,
@@ -275,7 +275,7 @@ public sealed class BoardComputer : BackgroundService
     }
     internal void ResumeAlerts() => _voice.ResumeAlerts();
 
-    public string AlertLogPath => _bus.LogPath;
+    internal string DataFolder => _options.Folder;
 
     internal Ambient Ambient => _voice.Ambient;
 

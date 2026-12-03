@@ -77,17 +77,6 @@ public class CharacterServiceTests
     }
 
     [Fact]
-    public async Task GetAlliancesAsync_ReturnsAllianceIds()
-    {
-        _handler.QueueJsonResponse(new[] { 99000001L, 99000002L });
-
-        var result = await _svc.GetAlliancesAsync();
-
-        Assert.NotNull(result);
-        Assert.Equal(2, result.Count);
-    }
-
-    [Fact]
     public async Task GetAllianceAsync_ReturnsAllianceInfo()
     {
         var alliance = new

@@ -109,21 +109,26 @@ public sealed class SpeechServiceTests
     public async Task PlaybackSkipsDeferredSpeechAfterItExpires()
     {
         var now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        var playbackAt = now.AddSeconds(1);
+        var expires = now.AddSeconds(5);
         var arbiter = new SpeechArbiter();
         arbiter.Add(new("Tackled.", 2, "combat", now), -1);
-        arbiter.Add(new("Skill done.", 1, "skills", now), -1);
+        arbiter.Add(new("Under fire.", 2, "combat", now)
+        {
+            Expires = expires,
+            IsCurrentAtPlayback = () => playbackAt < expires
+        }, -1);
         var played = new List<string>();
 
-        await SpeechService.PlayBatchAsync(arbiter.TakeForPlayback(now.AddSeconds(1), inCombat: true), Play);
-        Assert.Equal(1, arbiter.Pending);
-
-        await SpeechService.PlayBatchAsync(arbiter.TakeForPlayback(now.AddMinutes(3), inCombat: true), Play);
-        Assert.Equal(0, arbiter.Pending);
+        var batch = arbiter.TakeForPlayback(playbackAt);
+        Assert.Equal(2, batch.Count);
+        await SpeechService.PlayBatchAsync(batch, Play);
         Assert.Equal(["Tackled."], played);
 
         Task<bool> Play(string text, int _)
         {
             played.Add(text);
+            playbackAt = expires;
             return Task.FromResult(true);
         }
     }

@@ -448,10 +448,5 @@
     "Id": "16700000-0000-0000-0000-000000000004", "CharacterId": 1,
     "Time": "@-2100", "Kind": "debrief", "RuleId": "autopsy.loss", "Text": "Vexor lost in Auga.",
     "Payload": { "killmail_id": 131000999 }
-  },
-  "contract-event": {
-    "Id": "16700000-0000-0000-0000-000000000005", "CharacterId": 1,
-    "Time": "@-360", "Kind": "market", "RuleId": "contract.find", "Text": "Confessor · 82M ISK · Amarr",
-    "Payload": { "contract_id": 710001 }
   }
 }

@@ -16,7 +16,7 @@ public sealed class EveLogOptions
         : Path;
 }
 
-public enum LogKind { Game, Chat, Market, Fleet }
+public enum LogKind { Game, Chat, Fleet = 3 }
 
 /// <summary>One log file: who wrote it, when, and (for chat) which channel.</summary>
 public sealed record LogFileInfo(
@@ -43,7 +43,6 @@ public sealed partial class EveLogService
     {
         LogKind.Game => "Gamelogs",
         LogKind.Chat => "Chatlogs",
-        LogKind.Market => "Marketlogs",
         LogKind.Fleet => "Fleetlogs",
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
@@ -159,17 +158,6 @@ public sealed partial class EveLogService
                 }
             }
         }
-        else if (kind is LogKind.Market)
-        {
-            // "<Region>-<Item>-<yyyy.MM.dd HHmmss>.txt"
-            var m = MarketFileName().Match(file.Name);
-            if (m.Success)
-            {
-                channel = $"{m.Groups[1].Value} / {m.Groups[2].Value}";
-                started = DateTime.TryParseExact(m.Groups[3].Value, "yyyy.MM.dd HHmmss", CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var t) ? t : null;
-            }
-        }
 
         var idMatch = CharacterIdSuffix().Match(file.Name);
         long? charId = idMatch.Success && long.TryParse(idMatch.Groups[1].Value, NumberStyles.None,
@@ -215,45 +203,6 @@ public sealed partial class EveLogService
         }
         if (current is not null)
             yield return current;
-    }
-
-    /// <summary>Read a market export (CSV written by the in-game market window's Export button).</summary>
-    public List<MarketExportRow> ReadMarketExport(FileInfo file)
-    {
-        var rows = new List<MarketExportRow>();
-        string[]? header = null;
-        foreach (var line in ReadLines(file))
-        {
-            if (string.IsNullOrWhiteSpace(line))
-                continue;
-            var cells = line.TrimEnd(',').Split(',');
-            if (header is null)
-            {
-                header = cells.Select(c => c.Trim()).ToArray();
-                continue;
-            }
-            string Cell(string name)
-            {
-                var i = Array.FindIndex(header, h => h.Equals(name, StringComparison.OrdinalIgnoreCase));
-                return i >= 0 && i < cells.Length ? cells[i].Trim() : "";
-            }
-            bool Int(string name, out long value) => long.TryParse(Cell(name),
-                NumberStyles.Integer | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
-            if (!double.TryParse(Cell("price"), NumberStyles.Float, CultureInfo.InvariantCulture, out var price)
-                || !double.IsFinite(price) || price <= 0
-                || !bool.TryParse(Cell("bid"), out var isBuy)
-                || !Int("volRemaining", out var volume) || volume <= 0
-                || !Int("minVolume", out var minimum) || minimum <= 0
-                || !Int("range", out var range) || range is < int.MinValue or > int.MaxValue
-                || !Int("stationID", out var station) || station <= 0
-                || !Int("solarSystemID", out var system) || system <= 0
-                || !Int("jumps", out var jumps) || jumps is < int.MinValue or > int.MaxValue
-                || !Int("typeID", out var type) || type <= 0)
-                continue;
-
-            rows.Add(new MarketExportRow(price, volume, minimum, isBuy, (int)range, station, system, (int)jumps, type));
-        }
-        return rows;
     }
 
     // ---- low-level helpers ----
@@ -310,9 +259,6 @@ public sealed partial class EveLogService
     [GeneratedRegex(@"(?:^|_)\d{8}_\d{6}_(\d{6,})\.txt$")]
     private static partial Regex CharacterIdSuffix();
 
-    [GeneratedRegex(@"^(.+?)-(.+)-(\d{4}\.\d\d\.\d\d \d{6})\.txt$")]
-    private static partial Regex MarketFileName();
-
     internal const int GameFileScanLimit = 1000;
 
     internal sealed record SourcedLine(LogLine Line, string File, string? Listener);
@@ -357,7 +303,3 @@ public sealed partial class EveLogService
             .Select(line => new SourcedLine(line, file.File, file.Listener));
     }
 }
-
-public sealed record MarketExportRow(
-    double Price, long VolumeRemaining, long MinVolume, bool IsBuy, int Range,
-    long StationId, long SystemId, int Jumps, long TypeId);

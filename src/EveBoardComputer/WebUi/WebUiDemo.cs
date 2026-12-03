@@ -8,7 +8,6 @@ using EveBoardComputer.Computer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -199,10 +198,8 @@ internal static class WebUiDemo
         return node;
     }
 
-    private static WebApplication Start(IServiceProvider services)
+    private static WebApplication Start()
     {
-        var computer = services.GetRequiredService<BoardComputer>();
-        computer.UseDemoData();
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0)); // a free port, this PC only
@@ -213,9 +210,9 @@ internal static class WebUiDemo
     }
 
     /// <summary><c>--serve-web [minutes]</c>: the demo page for a browser on this PC (working on the page); prints its address.</summary>
-    internal static int Serve(IServiceProvider services, int minutes)
+    internal static int Serve(int minutes)
     {
-        var app = Start(services);
+        var app = Start();
         Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive&scenario=tackle");
         Console.Out.Flush();
         Thread.Sleep(TimeSpan.FromMinutes(Math.Clamp(minutes, 1, 240)));
@@ -227,7 +224,7 @@ internal static class WebUiDemo
     private const int WindowWidth = 640, WindowHeight = 1000;
 
     /// <summary>Render every shot into <paramref name="dir"/>; 0 when all were written.</summary>
-    internal static int Render(IServiceProvider services, string dir)
+    internal static int Render(string dir)
     {
         if (FindBrowser() is not { } browser)
         {
@@ -236,7 +233,7 @@ internal static class WebUiDemo
         }
         Directory.CreateDirectory(dir);
         var failed = 0;
-        var app = Start(services);
+        var app = Start();
         try
         {
             var origin = app.Urls.First().TrimEnd('/');

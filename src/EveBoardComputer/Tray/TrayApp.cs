@@ -23,7 +23,7 @@ public static class TrayApp
         if (renderWeb >= 0)
         {
             // The phone pages with sample data, photographed by headless Chrome (docs/images)
-            var code = WebUi.WebUiDemo.Render(host.Services, renderWeb + 1 < args.Length ? args[renderWeb + 1] : Environment.CurrentDirectory);
+            var code = WebUi.WebUiDemo.Render(renderWeb + 1 < args.Length ? args[renderWeb + 1] : Environment.CurrentDirectory);
             host.Dispose();
             return code;
         }
@@ -31,7 +31,7 @@ public static class TrayApp
         if (serveWeb >= 0)
         {
             // The same sample page for a browser on this PC, for a while (default 10 minutes)
-            var code = WebUi.WebUiDemo.Serve(host.Services, serveWeb + 1 < args.Length && int.TryParse(args[serveWeb + 1], out var m) ? m : 10);
+            var code = WebUi.WebUiDemo.Serve(serveWeb + 1 < args.Length && int.TryParse(args[serveWeb + 1], out var m) ? m : 10);
             host.Dispose();
             return code;
         }

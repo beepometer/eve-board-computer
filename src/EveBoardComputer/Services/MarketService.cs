@@ -36,9 +36,6 @@ public sealed class MarketService
 
     public static bool TradesGlobally(long typeId) => GlobalMarketTypes.Contains(typeId);
 
-    public async Task<List<MarketOrder>?> GetOrdersAsync(long regionId, string orderType = "all", long? typeId = null, int page = 1, CancellationToken ct = default)
-        => (await GetOrdersPageAsync(regionId, orderType, typeId, page, ct)).Data;
-
     /// <summary>One page of orders plus the total page count.</summary>
     public Task<EsiPage<List<MarketOrder>>> GetOrdersPageAsync(long regionId, string orderType = "all", long? typeId = null, int page = 1, CancellationToken ct = default)
     {
@@ -55,21 +52,11 @@ public sealed class MarketService
         return _client.GetPageAsync<List<MarketOrder>>(url, ct);
     }
 
-    /// <summary>
-    /// All orders for one type in a region, following pagination up to maxPages.
-    /// </summary>
-    public async Task<(List<MarketOrder> Orders, int TotalPages, bool Truncated)> GetAllOrdersForTypeAsync(
-        long regionId, long typeId, int maxPages = 5, CancellationToken ct = default, bool keepPartial = false)
-    {
-        var book = await GetOrderBookAsync(regionId, typeId, maxPages, ct, keepPartial);
-        return (book.Orders, book.TotalPages, book.Partial);
-    }
-
     internal sealed record OrderBook(List<MarketOrder> Orders, int TotalPages, bool Partial,
         DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil);
 
     internal async Task<OrderBook> GetOrderBookAsync(
-        long regionId, long typeId, int maxPages, CancellationToken ct, bool keepPartial = true)
+        long regionId, long typeId, int maxPages, CancellationToken ct)
     {
         var first = await GetOrdersPageAsync(regionId, "all", typeId, 1, ct);
         if (first.Data is not { } initial) return new([], 0, false, null, null);
@@ -95,8 +82,8 @@ public sealed class MarketService
                 if ((next.ModifiedAt ?? next.ObservedAt) is { } at && (observed is null || at < observed))
                     observed = at;
             }
-            catch (Exception ex) when (keepPartial && (ex is EsiApiException or JsonException or HttpRequestException or IOException
-                || ex is OperationCanceledException && !ct.IsCancellationRequested))
+            catch (Exception ex) when (ex is EsiApiException or JsonException or HttpRequestException or IOException
+                || ex is OperationCanceledException && !ct.IsCancellationRequested)
             {
                 partial = true;
                 break;
@@ -142,9 +129,6 @@ public sealed class MarketService
             : null;
     }
 
-    public Task<List<long>?> GetMarketGroupsAsync(CancellationToken ct = default)
-        => _client.GetAsync<List<long>>("/markets/groups/", ct);
-
     public Task<MarketGroup?> GetMarketGroupAsync(long marketGroupId, CancellationToken ct = default)
         => _client.GetAsync<MarketGroup>($"/markets/groups/{marketGroupId}/", ct);
 
@@ -152,12 +136,5 @@ public sealed class MarketService
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
         return _client.GetPageAsync<List<long>>($"/markets/{regionId}/types/?page={page}", ct);
-    }
-
-    /// <summary>Type IDs that have active market orders in the region.</summary>
-    public Task<List<long>?> GetTypesInRegionAsync(long regionId, int page = 1, CancellationToken ct = default)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
-        return _client.GetAsync<List<long>>($"/markets/{regionId}/types/?page={page}", ct);
     }
 }

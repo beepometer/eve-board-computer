@@ -10,8 +10,7 @@ public sealed class ContractWatchTests
     [Fact]
     public void WatchAnnouncesOverflowOnTheNextRound()
     {
-        var options = new ComputerOptions();
-        var bus = new AlertBus(new SettingsStore(null), options, new RecordingSpeech(), new AlertJournal(null), []);
+        var bus = new AlertBus(new SettingsStore(null), new RecordingSpeech(), new AlertJournal(null));
         var seen = new HashSet<long>();
         var sde = new SdeLite();
         var prime = Deal(1);
@@ -44,7 +43,7 @@ public sealed class ContractWatchTests
     [Fact]
     public void AContractAlertKeepsTheExactListingAndPilot()
     {
-        var bus = new AlertBus(new SettingsStore(null), new ComputerOptions(), new RecordingSpeech(), new AlertJournal(null), []);
+        var bus = new AlertBus(new SettingsStore(null), new RecordingSpeech(), new AlertJournal(null));
         var at = DateTime.UtcNow;
         ContractWatchFeature.PublishMatches(bus, new SdeLite(), "Rifter", [Deal(41), Deal(42)], [], firstCheck: false,
             characterId: 77, checkedAt: at);

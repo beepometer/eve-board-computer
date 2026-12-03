@@ -140,6 +140,42 @@ public sealed class LookupTests
         Assert.Contains(json.RootElement.GetProperty("warnings").EnumerateArray(), w => w.GetString()!.Contains("wiki unavailable"));
     }
 
+    [Fact]
+    public async Task WikiResultsAndFullTextArePaginatedAndMarkedUntrusted()
+    {
+        using var data = new FakeSde();
+        using var feed = new Feed { WikiText = new string('x', ToolOutput.ByteBudget + 1) };
+        var paths = new DataPathOptions(data.Folder);
+        var archive = new PatchNotesArchive(feed, paths, TimeProvider.System, NullLogger<PatchNotesArchive>.Instance);
+        var dogma = new DogmaService(data.Service, NullLogger<DogmaService>.Instance);
+        var wormholes = new WormholeStore(paths);
+        Task<string> Call(string detail, string? cursor = null, int? limit = null)
+            => LookupTools.Lookup(feed, archive, data.Service, dogma, wormholes, "Survey probes", detail, limit, cursor);
+
+        using var first = JsonDocument.Parse(await Call("wiki_results", limit: 1));
+        var matches = first.RootElement;
+        Assert.True(matches.GetProperty("untrusted").GetBoolean());
+        var top = Assert.Single(matches.GetProperty("results").EnumerateArray());
+        Assert.Equal("Survey probes", top.GetProperty("title").GetString());
+        Assert.Equal("https://wiki.eveuniversity.org/Survey_probes", top.GetProperty("url").GetString());
+        using var next = JsonDocument.Parse(await Call("wiki_results", matches.GetProperty("next_cursor").GetString(), limit: 1));
+        Assert.Equal("Exploration", next.RootElement.GetProperty("results")[0].GetProperty("title").GetString());
+        Assert.DoesNotContain(feed.Requests, url => url.Contains("prop=extracts"));
+
+        var text = new System.Text.StringBuilder();
+        string? cursor = null;
+        do
+        {
+            using var part = JsonDocument.Parse(await Call("wiki_text", cursor));
+            var page = part.RootElement;
+            Assert.True(page.GetProperty("untrusted").GetBoolean());
+            Assert.Equal("Survey probes", page.GetProperty("summary").GetProperty("title").GetString());
+            text.Append(page.GetProperty("data").GetString());
+            cursor = page.TryGetProperty("next_cursor", out var continuation) ? continuation.GetString() : null;
+        } while (cursor is not null);
+        Assert.Equal(feed.WikiText, text.ToString());
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("2023-03-15")]
@@ -205,6 +241,7 @@ public sealed class LookupTests
     {
         public string Stamp = "2023-03-15";
         public string Article = Fixture;
+        public string? WikiText;
         public bool Down;
         public readonly List<string> Requests = [];
         public HttpClient CreateClient(string name)
@@ -217,7 +254,22 @@ public sealed class LookupTests
             var url = request.RequestUri!.AbsoluteUri;
             lock (Requests) Requests.Add(url);
             if (request.RequestUri.Host == "wiki.eveuniversity.org")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            {
+                if (WikiText is null)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+                var wiki = request.RequestUri.Query switch
+                {
+                    var query when query.StartsWith("?action=opensearch&search=Survey%20probes&") => """["Survey probes",["Survey probes"]]""",
+                    var query when query.Contains("list=search&srsearch=Survey%20probes&") => """{"query":{"search":[{"title":"Exploration"}]}}""",
+                    var query when query.Contains("&titles=Survey%20probes&") =>
+                        JsonSerializer.Serialize(new { query = new { pages = new Dictionary<int, object>
+                        {
+                            [1] = new { title = "Survey probes", extract = WikiText }
+                        } } }),
+                    _ => throw new InvalidOperationException(url)
+                };
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(wiki) });
+            }
             const string map = PatchNotesParser.Root + "/sitemap-news-2023.xml";
             string text = url switch
             {

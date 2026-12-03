@@ -1,15 +1,8 @@
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// Decides what the board computer says and when, so it speaks only when it matters
-/// (the top complaint about Elite Dangerous voice companions is chatter and a backed-up queue):
-/// <list type="bullet">
-/// <item>Urgent (2): spoken at once and may cut off a lesser line; expires after 30 s.</item>
-/// <item>Notable (1): waits for a quiet moment (no urgent line for a few seconds, not in combat),
-/// expires after 2 minutes, and a pile of them becomes one summary sentence.</item>
-/// <item>Test phrases ("say") are spoken as written.</item>
-/// </list>
-/// Pure logic (no audio, no clock of its own) so it can be tested.
+/// Batches urgent alerts and explicit "say" lines for playback. Priority 2 or higher can
+/// interrupt lower-priority speech. Alerts normally expire after 30 seconds.
 /// </summary>
 public sealed class SpeechArbiter
 {
@@ -24,34 +17,31 @@ public sealed class SpeechArbiter
     internal sealed record Line(string Text, int Priority, Func<bool>? IsCurrent = null);
 
     public static readonly TimeSpan UrgentLife = TimeSpan.FromSeconds(30);
-    public static readonly TimeSpan NotableLife = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan BurstWindow = TimeSpan.FromMilliseconds(400);
     /// <summary>Urgent lines of one event arrive together (one combat-log pass): a short window keeps them fast.</summary>
     public static readonly TimeSpan UrgentBurstWindow = TimeSpan.FromMilliseconds(60);
-    public static readonly TimeSpan QuietAfterUrgent = TimeSpan.FromSeconds(6);
     /// <summary>A "say" line (MCP or tests) that could not be spoken within this is dropped.</summary>
     public static readonly TimeSpan SayLife = TimeSpan.FromMinutes(1);
 
     /// <summary>
-    /// Too old to speak, judged by when it was raised (not when it reached the speech loop):
-    /// an urgent line after 30 s, a notable one after 2 minutes, a "say" line after a minute.
+    /// Expiry is measured from when a line was raised. Alerts get 30 seconds by default,
+    /// and "say" lines have one minute to reach the queue.
     /// </summary>
     public static bool Stale(Item item, DateTime now)
     {
         if (item.Expires is { } expires) return now >= expires || item.IsCurrent?.Invoke() == false;
-        var life = item.Kind == "say" ? SayLife : item.Priority >= 2 ? UrgentLife : NotableLife;
+        var life = item.Kind == "say" ? SayLife : UrgentLife;
         return now - item.At > life;
     }
 
     private readonly List<Item> _queue = [];
     private readonly object _lock = new();
     private long _headVersion;
-    private DateTime _lastUrgent = DateTime.MinValue;
 
     /// <summary>Queue a line. Returns true when it should interrupt whatever is playing.</summary>
     public bool Add(Item item, int playingPriority)
     {
-        if (item.Priority <= 0 && item.Kind != "say") return false;
+        if (item.Priority < 2 && item.Kind != "say") return false;
         lock (_lock)
         {
             _queue.Add(item);
@@ -60,10 +50,10 @@ public sealed class SpeechArbiter
     }
 
     /// <summary>Lines to speak now, in order (empty when nothing is due).</summary>
-    public List<(string Text, int Priority)> Take(DateTime now, bool inCombat)
-        => TakeForPlayback(now, inCombat).Select(line => (line.Text, line.Priority)).ToList();
+    public List<(string Text, int Priority)> Take(DateTime now)
+        => TakeForPlayback(now).Select(line => (line.Text, line.Priority)).ToList();
 
-    internal List<Line> TakeForPlayback(DateTime now, bool inCombat)
+    internal List<Line> TakeForPlayback(DateTime now)
     {
         List<Item> pending;
         long version;
@@ -83,14 +73,8 @@ public sealed class SpeechArbiter
             if (version != _headVersion) return []; // Cleared or consumed by another Take.
             if (pending.Count > 0 && now - pending.Max(i => i.At) >= Window(pending))
             {
-                due = pending.FindAll(IsUrgent);
-                if (due.Count > 0)
-                    pending.RemoveAll(IsUrgent);
-                else if (!inCombat && now - _lastUrgent >= QuietAfterUrgent && !_queue.Skip(snapshotCount).Any(IsUrgent))
-                {
-                    due = pending;
-                    pending = [];
-                }
+                due = pending;
+                pending = [];
             }
 
             if (pending.Count != snapshotCount)
@@ -99,11 +83,8 @@ public sealed class SpeechArbiter
                 _queue.InsertRange(0, pending);
                 _headVersion++;
             }
-            if (due.Any(i => i.Priority >= 2)) _lastUrgent = now;
         }
         return Compose(due);
-
-        static bool IsUrgent(Item i) => i.Priority >= 2 || i.Kind == "say";
     }
 
     /// <summary>How long the speaker should wait before asking again: until the current burst settles, else a second.</summary>
@@ -141,11 +122,10 @@ public sealed class SpeechArbiter
     {
         var lines = new List<Line>();
         lines.AddRange(batch.Where(b => b.Kind == "say").Select(ToLine));
-        lines.AddRange(batch.Where(b => b.Kind == "combat" && b.Priority >= 2).Select(ToLine));
-        var alerts = batch.Where(b => b.Kind != "say" && (b.Kind != "combat" || b.Priority < 2)).ToList();
-        var urgent = alerts.Where(b => b.Priority >= 2).ToList();
-        lines.AddRange(urgent.Take(3).Select(ToLine));
-        var rest = alerts.Where(b => b.Priority < 2).Concat(urgent.Skip(3)).ToList();
+        lines.AddRange(batch.Where(b => b.Kind == "combat").Select(ToLine));
+        var alerts = batch.Where(b => b.Kind is not ("say" or "combat")).ToList();
+        lines.AddRange(alerts.Take(3).Select(ToLine));
+        var rest = alerts.Skip(3).ToList();
         if (rest.Count <= 2)
             lines.AddRange(rest.Select(ToLine));
         else

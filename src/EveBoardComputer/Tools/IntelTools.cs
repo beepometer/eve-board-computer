@@ -67,7 +67,7 @@ public static class IntelTools
                 return page.Rows(a.ByAlliance.OrderByDescending(g => g.Pilots).ThenBy(g => g.Group, StringComparer.Ordinal)
                     .Select(g => new { group = g.Group, pilots = g.Pilots, kills_7d = g.Kills7d }).ToArray(), summary);
 
-            var ranked = a.Ranked.OrderByDescending(r => r.ThreatScore).ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Id);
+            var ranked = a.Ranked.OrderByDescending(r => r.Score).ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Id);
             if (detail is null)
                 return page.Rows(ranked.Select(r => new
                 {
@@ -166,7 +166,7 @@ public static class IntelTools
                 unknown_types = r.UnknownTypes
             };
             if (detail is null && ToolOutput.ByteCount(ToolOutput.Serialize(result)) <= ToolOutput.ByteBudget)
-                return page.Record(result);
+                return page.Record(result, untrusted: true);
             return ToolProjection.Read(result, page, detail, untrusted: true);
         });
 }

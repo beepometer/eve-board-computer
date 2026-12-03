@@ -3,7 +3,7 @@ using EveBoardComputer.Sde;
 namespace EveBoardComputer.Services;
 
 /// <summary>The overall read of a scan, most urgent first.</summary>
-public enum DScanVerdict { NoShips, Capitals, Bubbles, FleetSized, Cloaky, Tackle, Quiet }
+public enum DScanVerdict { NoShips, Capitals, Bubbles, FleetSized, Cloaky, Tackle, Quiet, Incomplete }
 
 public sealed record DScanThreat(string Threat, int Count, List<string> Types);
 
@@ -49,14 +49,15 @@ public static class DScanAnalyzer
     {
         var entries = DScanParser.Parse(scan).Select(e =>
         {
-            long? typeId = sde.TypeByName.TryGetValue(e.Type, out var tid) ? tid : null;
-            var group = typeId is { } t && sde.Types.TryGetValue(t, out var ty) ? sde.Groups.GetValueOrDefault(ty.GroupId) : null;
-            return (e.Name, e.Type, TypeId: typeId, Group: group?.Name ?? "", Category: group?.CategoryId ?? 0, DistanceKm: e.Km);
+            var type = ResolveType(e, sde);
+            var group = type is not null ? sde.Groups.GetValueOrDefault(type.GroupId) : null;
+            return (e.Name, e.Type, Group: group?.Name ?? "", Category: group?.CategoryId, DistanceKm: e.Km);
         }).ToList();
         if (entries.Count == 0)
             throw new ArgumentException("Could not read any d-scan lines (expected tab-separated columns).");
 
         var ships = entries.Where(e => e.Category == 6).ToList();
+        var unknown = entries.Where(e => e.Category is null).ToList();
         const double au = DScanParser.KmPerAu;
         var nearby = ships.Count(e => e.DistanceKm is < NearbyDistanceKm);
         var threats = entries.Where(e => ThreatGroups.ContainsKey(e.Group))
@@ -68,11 +69,13 @@ public static class DScanAnalyzer
             : ships.Count >= 15 ? DScanVerdict.FleetSized
             : threats.Any(t => t.Threat.Contains("cloaky") || t.Threat.Contains("black ops")) ? DScanVerdict.Cloaky
             : threats.Any(t => t.Threat == FastTackle) ? DScanVerdict.Tackle
-            : ships.Count == 0 ? DScanVerdict.NoShips
-            : DScanVerdict.Quiet;
+            : ships.Count > 0 ? DScanVerdict.Quiet
+            : unknown.Count > 0 ? DScanVerdict.Incomplete
+            : DScanVerdict.NoShips;
         var read = verdict switch
         {
             DScanVerdict.NoShips => "No ships on scan.",
+            DScanVerdict.Incomplete => $"{unknown.Count} {(unknown.Count == 1 ? "row" : "rows")} unrecognised.",
             DScanVerdict.Capitals => "Capitals on scan.",
             DScanVerdict.Bubbles when threats.Any(t => t.Threat == DeployedBubble) => "Warp bubble deployed.",
             DScanVerdict.Bubbles => "Bubble-capable ships on scan.",
@@ -93,6 +96,12 @@ public static class DScanAnalyzer
             ships.Count(s => !s.Name.Equals(s.Type, StringComparison.OrdinalIgnoreCase)),
             entries.Where(e => e.Category is 65 or 23 or 40).GroupBy(e => e.Type).Select(g => $"{g.Key} x{g.Count()}").ToList(),
             ships.Where(s => s.DistanceKm is not null).Select(s => (double?)Math.Round(s.DistanceKm!.Value / au, 2)).DefaultIfEmpty(null).Min(),
-            entries.Where(e => e.TypeId is null).Select(e => e.Type).Distinct().Take(10).ToList() is { Count: > 0 } u ? u : null);
+            unknown.Select(e => e.Type).Distinct().Take(10).ToList() is { Count: > 0 } u ? u : null);
+    }
+
+    internal static SdeType? ResolveType(DScanParser.Entry entry, SdeLite sde)
+    {
+        var type = entry.TypeId is { } id ? sde.Types.GetValueOrDefault(id) : null;
+        return type ?? (sde.TypeByName.TryGetValue(entry.Type, out var namedId) ? sde.Types.GetValueOrDefault(namedId) : null);
     }
 }

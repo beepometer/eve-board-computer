@@ -48,12 +48,6 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
 
     internal sealed record Batch(Line Item, double? Cost, double? SellNow, double? List, double? ListPrice, Books Books);
 
-    internal sealed record Refining(Line Item, long Leftover, IReadOnlyList<(long TypeId, long Quantity)> Outputs,
-        double? Raw, double? Refined, Books Books)
-    {
-        public double? Gain => Refined - Raw;
-    }
-
     internal static List<Line> Items(string input, SdeLite sde, int max)
     {
         var (lines, unknown, _) = ParseItems(input, sde, fuzzy: false);
@@ -208,24 +202,6 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         var books = Books.From([quote]).With(bid is null ? "Insufficient bid depth" : rates is null ? TaxState(pilot)
             : listPrice is null ? "No asks" : venue is null ? "Broker fee unavailable" : null);
         return new(item, cost, bid * (1 - (double?)rates?.SalesTax) - freight, listing, listPrice, books);
-    }
-
-    public async Task<Refining> ReprocessAsync(string input, TradeHub hub, double yield, double refineryTax,
-        StoredCharacter? pilot, CancellationToken ct)
-    {
-        var sde = await staticData.GetAsync(ct);
-        var item = Items(input, sde, 1).Single();
-        var (leftover, outputs) = Reprocessing.Refine(sde, item.TypeId, item.Quantity, yield);
-        var tax = await TaxAsync(pilot, ct);
-        var quantities = outputs.Append((TypeId: item.TypeId, Quantity: leftover)).Where(m => m.Quantity > 0)
-            .GroupBy(m => m.TypeId).Select(g => (Id: g.Key, Quantity: g.Sum(m => m.Quantity))).ToList();
-        var quotes = await QuoteAsync(market, hub, quantities.Select(m => m.Id).Append(item.TypeId), ct);
-        var raw = Sell(quotes[item.TypeId], item.Quantity);
-        var basket = quantities.Select(m => Sell(quotes[m.Id], m.Quantity)).ToList();
-        var net = outputs.Count > 0 && basket.All(v => v.HasValue) ? basket.Sum() * (1 - tax) - refineryTax : null;
-        var books = Books.From(quotes.Values).With(outputs.Count == 0 ? "No refine output"
-            : raw is null || basket.Any(v => !v.HasValue) ? "Insufficient depth" : tax is null ? TaxState(pilot) : null);
-        return new(item, leftover, outputs, raw * (1 - tax), net, books);
     }
 
     public async Task<double?> TaxAsync(StoredCharacter? pilot, CancellationToken ct) =>

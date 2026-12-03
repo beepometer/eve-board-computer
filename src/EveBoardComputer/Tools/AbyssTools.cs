@@ -74,7 +74,8 @@ public static class AbyssTools
             return PageAssessment(saved, continuation, detail);
         }
 
-        if (!File.Exists(sdeService.ZipPath)) throw new FileNotFoundException("Install CCP static data.");
+        if (!File.Exists(sdeService.ZipPath))
+            throw new FileNotFoundException(sdeService.MissingDataMessage("Install CCP static data."));
         var analyzer = new FitAnalysisService(dogmaService, sdeService, me);
         var prepare = await analyzer.PrepareAsync(new(fit, skillMode, [0, 0, 0, 0], TacticalMode: mode,
             Character: skillPilot?.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? character),

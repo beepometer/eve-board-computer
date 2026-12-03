@@ -131,7 +131,11 @@ public sealed class DataSetup
         await _lock.WaitAsync(ct);
         DownloadProblem = null;
         Progress = "Checking static data…";
-        try { await work(ct); }
+        try
+        {
+            using var install = await LockInstallAsync(ct);
+            await work(ct);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             DownloadProblem = ex.Message;
@@ -142,6 +146,23 @@ public sealed class DataSetup
             DownloadPercent = null;
             Progress = null;
             _lock.Release();
+        }
+    }
+
+    // MCP and the engine can start against the same data folder at the same time.
+    private async Task<FileStream> LockInstallAsync(CancellationToken ct)
+    {
+        DataPathOptions.CreatePrivateDirectory(_paths.Root);
+        var path = Path.Combine(_paths.Root, "static-data.lock");
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { return File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException ex) when (ex.HResult is 11 or 35 || (ex.HResult & 0xffff) is 32 or 33)
+            {
+                Progress = "Waiting for another EVE Board Computer process to finish static data setup…";
+                await Task.Delay(100, ct);
+            }
         }
     }
 

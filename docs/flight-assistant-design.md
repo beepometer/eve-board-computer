@@ -2,7 +2,7 @@
 
 See the evidence before the next gate, catch tackle on your phone, and review what happened after the fight.
 
-One engine follows the selected flight pilot and collects deadlines and order exceptions for linked characters. The Windows app has **Home**, **Trading** and **Settings**. A paired phone has **Now**, **Intel** and **Inbox**. Pair under **Settings → Devices**. The phone needs a reachable, running PC over the local network or Tailscale. Pairing needs no Board Computer account.
+One engine follows the selected flight pilot and collects deadlines and order exceptions for linked characters. The Windows app has **Home**, **Trading** and **Settings**. A paired phone has **Now**, **Intel** and **Inbox**. Pair under **Settings → Devices**. The phone needs a reachable, running PC. LAN mode uses plain HTTP, so prefer Tailscale when connecting from outside your own network. Pairing needs no Board Computer account.
 
 ## Before the gate
 
@@ -16,7 +16,7 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 
 - **Now** shows urgent cues such as **Scrambled** and **Pointed**, with the source and age. A scram or point log line confirms that the effect landed. An inferred attempt cannot confirm that tackle landed or remains active. Show a tracked mission's next trigger when the plan has one.
 - Use short labels and visible states. Add text only when layout, color, icons and controls cannot convey the information. Put the newest urgent evidence first and surface stale or missing evidence where it affects the decision.
-- **Speak urgent alerts** is optional Windows speech, with volume and **Play sample** in **Settings → Notifications**. Away push is a separate opt-in to the pilot's ntfy topic. **Deadlines** comes first. **Preview test** shows the payload before sending.
+- **Speak urgent alerts** is optional Windows speech, with volume and **Play sample** in **Settings → Notifications**. Windows away push is a separate opt-in to the pilot's ntfy topic. **Deadlines** comes first. **Preview test** shows the payload before sending.
 
 ## After the fight
 
@@ -36,7 +36,7 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 
 - Check routes with public data, sign in to follow a pilot, and grant waypoint or open-window permissions on first use. In-game writes use CCP's official ESI. The app uses CCP-written logs and pilot-copied scans alongside public data and ESI. Keep game-window overlays out of the design. [Project scope](../CONTRIBUTING.md#game-client)
 - A connected Assistant reads live state through `eve_computer`. `eve_computer_write` handles local changes. In-game actions use ESI and require the relevant EVE permission. The Assistant client handles per-call approval.
-- Log files stay on this PC. A connected AI assistant receives what its tools return, including chat lines. Configured push destinations receive the enabled alert payloads. See [Security](../SECURITY.md).
+- Log files stay on this PC. Log-driven features require an English EVE client. A connected AI assistant receives what its tools return, including chat lines. Configured push destinations receive the enabled alert payloads. [Security](../SECURITY.md)
 
 ## Evaluation and experimental ideas
 

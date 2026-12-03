@@ -20,6 +20,19 @@ public sealed class LogToolsTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
+    [Fact]
+    public async Task ListOmitsMarketExportsAndRejectsTheMarketKind()
+    {
+        const string export = "The Forge-Tritanium-2026.11.28 193506.txt";
+        File.WriteAllText(Path.Combine(_root, "Marketlogs", export), "market export");
+        WriteGamelog("keep.txt", "Test Pilot", $"[ {Now()} ] (info) Undocking");
+
+        var all = await LogTools.ListLogs(_logs);
+        Assert.Contains("keep.txt", all);
+        Assert.DoesNotContain(export, all);
+        Assert.Contains("kind must be", await LogTools.ListLogs(_logs, kind: "market"));
+    }
+
     private static string Now(int minutesAgo = 0) => DateTime.UtcNow.AddMinutes(-minutesAgo).ToString("yyyy.MM.dd HH:mm:ss");
 
     private void WriteGamelog(string name, string listener, params string[] lines)
@@ -321,74 +334,6 @@ public sealed class LogToolsTests : IDisposable
         var rest = next.RootElement.GetProperty("speakers");
         Assert.Equal(1, rest.GetProperty("Some Pilot").GetInt32());
         Assert.False(rest.TryGetProperty("EVE System", out _));
-    }
-
-    [Fact]
-    public async Task MarketExport_SummarizesNewestExport()
-    {
-        const string csv = """
-            price,volRemaining,typeID,range,orderID,volEntered,minVolume,bid,issueDate,duration,stationID,regionID,solarSystemID,jumps,
-            4.5,1000.0,34,32767,1,1000,1,False,2026-11-28 10:00:00.000,90,60003760,10000002,30000142,0,
-            4.0,500.0,34,32767,2,500,1,False,2026-11-28 10:00:00.000,90,60003760,10000002,30000142,0,
-            3.0,2000.0,34,-1,3,2000,1,True,2026-11-28 10:00:00.000,90,60003760,10000002,30000142,0,
-            """;
-        File.WriteAllText(Path.Combine(_root, "Marketlogs", "The Forge-Tritanium-2026.11.28 193506.txt"), csv);
-
-        var result = await LogTools.ReadMarketExport(_logs, limit: 10);
-
-        using var doc = JsonDocument.Parse(result);
-        var root = doc.RootElement;
-        Assert.Equal("The Forge / Tritanium", root.GetProperty("market").GetString());
-        Assert.Equal(4.0, root.GetProperty("sell").GetProperty("best_price").GetDouble());
-        Assert.Equal(3.0, root.GetProperty("buy").GetProperty("best_price").GetDouble());
-        Assert.Equal(25.0, root.GetProperty("spread_pct").GetDouble());
-    }
-
-    [Fact]
-    public async Task MarketCursorRejectsANewerExportForAnotherItem()
-    {
-        const string firstFile = "The Forge-Tritanium-2026.11.28 193506.txt";
-        WriteExport(firstFile, 34);
-        using var first = JsonDocument.Parse(await LogTools.ReadMarketExport(_logs, limit: 1));
-        Assert.Equal(34, first.RootElement.GetProperty("type_id").GetInt64());
-        var cursor = first.RootElement.GetProperty("next_cursor").GetString();
-        var secondFile = WriteExport("The Forge-Pyerite-2026.11.28 203506.txt", 35);
-        File.SetLastWriteTimeUtc(secondFile, DateTime.UtcNow.AddMinutes(1));
-        Assert.Contains("cursor", await LogTools.ReadMarketExport(_logs, cursor: cursor));
-        using var fresh = JsonDocument.Parse(await LogTools.ReadMarketExport(_logs, limit: 1));
-        Assert.Equal(35, fresh.RootElement.GetProperty("type_id").GetInt64());
-
-        string WriteExport(string file, int typeId)
-        {
-            var target = Path.Combine(_root, "Marketlogs", file);
-            File.WriteAllText(target, $"""
-                price,volRemaining,typeID,range,minVolume,bid,stationID,solarSystemID,jumps,
-                4,500.0,{typeId},32767,1,False,60003760,30000142,0,
-                5,500.0,{typeId},32767,1,False,60003760,30000142,0,
-                """);
-            return target;
-        }
-    }
-
-    [Fact]
-    public async Task MarketExport_SkipsMalformedRows()
-    {
-        const string csv = """
-            price,volRemaining,typeID,range,minVolume,bid,stationID,solarSystemID,jumps,
-            4,500.0,34,32767,1,False,60003760,30000142,0,
-            3,500.0,34,-1,1,True,60003760,30000142,0,
-            1,500.0,34,-1,1,False,60003760,
-            1,500.0,34,-1,1,Sell,60003760,30000142,0,
-            0,500.0,34,-1,1,False,60003760,30000142,0,
-            NaN,500.0,34,-1,1,False,60003760,30000142,0,
-            Infinity,500.0,34,-1,1,False,60003760,30000142,0,
-            """;
-        File.WriteAllText(Path.Combine(_root, "Marketlogs", "test.txt"), csv);
-
-        using var summary = JsonDocument.Parse(await LogTools.ReadMarketExport(_logs, "test.txt"));
-        Assert.Equal(1, summary.RootElement.GetProperty("sell").GetProperty("orders").GetInt32());
-        Assert.Equal(1, summary.RootElement.GetProperty("buy").GetProperty("orders").GetInt32());
-        Assert.Equal(25, summary.RootElement.GetProperty("spread_pct").GetDouble());
     }
 
     [Theory]

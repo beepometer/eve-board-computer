@@ -50,7 +50,7 @@ public sealed class PilotIntelServiceTests
         Assert.Equal(1, result.ZkillChecked);
         Assert.Equal(7, result.Ranked.Single(r => r.Id == 3).Kills7d);
         Assert.Contains("capital pilot", result.Ranked.Single(r => r.Id == 3).Behaviour);
-        Assert.Equal(0, result.Ranked.Single(r => r.Id == 1).CorpsTotal);
+        Assert.Equal(0, result.Ranked.Single(r => r.Id == 1).CorpsLast90d);
         Assert.Contains(handler.Requests, r => r.RequestUri!.AbsolutePath.Contains("/99/contacts"));
     }
 

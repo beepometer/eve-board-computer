@@ -1021,6 +1021,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         var route = test.Route.Watch.Current;
         await test.Log("Autopilot engaged");
         await test.CampAt(Next, ReverseCommittedGate);
+        var campAt = engine.Time.GetUtcNow();
         test.Accept(2);
 
         var (entered, release) = test.HoldResponse(r => r.RequestUri!.Query.Contains("clear_other_waypoints=true"));
@@ -1076,6 +1077,12 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         }
 
         await PollQuietFeedFor(TimeSpan.FromMinutes(7));
+        await test.Check();
+        var watched = test.Route.View(engine.Pilot.Now)!;
+        Assert.Equal("camp", WebUiEndpoints.NextGates(watched)[0].State);
+        Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+
+        await PollQuietFeedFor(campAt.AddMinutes(41) - engine.Time.GetUtcNow());
         engine.Time.Advance(TimeSpan.FromSeconds(30));
         engine.EveKill.ObservationLag = TimeSpan.FromMinutes(1);
         await feed.StepEveKillAsync(default);
@@ -1138,7 +1145,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.True(board.CanInterrupt(brake));
         await test.Log("Autopilot disabled");
 
-        await PollUntil(engine.Time.GetUtcNow() + RouteFeature.CampFreshness);
+        await PollUntil(engine.Time.GetUtcNow().AddMinutes(41));
 
         var clearText = $"{Next} clear. Re-engage autopilot.";
         if (alreadyQueued)
@@ -1187,6 +1194,36 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             }
             test.RefreshPosition();
         }
+    }
+
+    [Theory]
+    [InlineData(Start, CommittedGate)]
+    [InlineData(Next, ReverseCommittedGate)]
+    public async Task ReportedCampInvalidatesAQueuedBrakeClearCue(long system, long gate)
+    {
+        using var test = new Flight();
+        var engine = test.Engine;
+        var board = engine.Get<BoardComputer>();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.Log("Autopilot engaged");
+        await test.CampAt(Next, ReverseCommittedGate);
+        test.Accept(1);
+        await test.Check();
+        await test.Log("Autopilot disabled");
+        await test.Cover();
+        await test.Check();
+        var clear = Assert.Single(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+        Assert.True(board.CanInterrupt(clear));
+
+        var at = engine.Time.GetUtcNow().UtcDateTime.AddMinutes(-6);
+        engine.Killfeed.Threats.Add(new(at, system, gate, 25, "Frigate", false, []) { VictimId = 103 });
+        engine.Killfeed.Threats.Add(new(at, system, gate, 25, "Frigate", false, []) { VictimId = 104 });
+        var watched = test.Route.View(engine.Pilot.Now)!;
+        var next = WebUiEndpoints.NextGates(watched)[0];
+        Assert.Equal("camp", next.State);
+        Assert.Equal("possible_camp", next.Evidence?.Kind);
+        Assert.False(board.CanInterrupt(clear));
     }
 
     [Theory]
@@ -1447,6 +1484,28 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(false, 25, "kill")]
+    [InlineData(true, 1, "kill")]
+    [InlineData(true, 45, "kill")]
+    [InlineData(false, 46, "no_kills")]
+    public async Task CoveredGateShowsSingleLossForTheDisplayWindow(bool pod, int ageMinutes, string state)
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        var engine = test.Engine;
+        var at = engine.Time.GetUtcNow().UtcDateTime.AddMinutes(-ageMinutes);
+        engine.Killfeed.Threats.Add(new(at, Next, ReverseCommittedGate, pod ? ThreatField.CapsuleGroup : 25,
+            pod ? "Capsule" : "Frigate", pod, []) { VictimId = 101 });
+
+        var watched = test.Route.View(engine.Pilot.Now)!;
+        Assert.True(watched.Checked[0]);
+        var gate = WebUiEndpoints.NextGates(watched)[0];
+        Assert.Equal(state, gate.State);
+        Assert.Equal(state == "kill" ? 1 : (int?)null, gate.Evidence?.Kills);
+    }
+
+    [Theory]
     [InlineData(false, "unreported")]
     [InlineData(true, "no_kills")]
     public async Task QuietIntelOnBothSidesDoesNotChangeGateCoverage(bool covered, string state)
@@ -1605,8 +1664,10 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal([Station, Bypass, Station, Station], test.Writes());
     }
 
-    [Fact]
-    public async Task AFailedPinnedDestinationRestoresThePreviousRouteAndWaypoints()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APartialPinnedDestinationWriteReportsAcknowledgedWaypointsAndRecovery(bool restored)
     {
         var map = Map();
         map.Systems[Camp] = map.Systems[Camp] with { Security = 0.4 };
@@ -1614,12 +1675,17 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Set(Next, Next);
         var before = test.Route.Watch.Current;
         test.Handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.Forbidden)
-            .QueueResponse(HttpStatusCode.NoContent);
+            .QueueResponse(restored ? HttpStatusCode.NoContent : HttpStatusCode.Forbidden);
 
-        await Assert.ThrowsAsync<EsiApiException>(() =>
-            test.Route.ApplyAsync(new RouteRequest(End, WaypointId: Station, AllowInsecureRoute: true), PilotId, default));
+        var view = test.Engine.Get<IBoardComputerView>();
+        var (result, failed) = await ToolRunner.WithErrorTrackingAsync(() => new ValueTask<string>(ToolRunner.RunAsync<object>(async () =>
+            await view.RouteAsync(new RouteRequest(End, WaypointId: Station, AllowInsecureRoute: true), default, PilotId))));
 
-        Assert.Same(before, test.Route.Watch.Current);
+        Assert.True(failed);
+        Assert.Contains("Partial waypoint write", result);
+        Assert.Contains($"EVE acknowledged waypoint IDs {Camp} during the update", result);
+        Assert.Contains(restored ? "Previous waypoints restored" : "Check the route in EVE before retrying", result);
+        Assert.Same(restored ? before : null, test.Route.Watch.Current);
         Assert.Equal([Next, Camp, Station, Next], test.Writes());
         Assert.Equal([true, true, false, true], test.Clears());
     }
@@ -1976,7 +2042,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 return current;
             } }, -1);
             var due = cue.At.AddSeconds(1);
-            var take = Task.Run(() => session.Arbiter.Take(due, false));
+            var take = Task.Run(() => session.Arbiter.Take(due));
             try
             {
                 await checking.Task.WaitAsync(timeout);
@@ -2000,7 +2066,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             }
 
             Assert.Equal(mute ? [] : new[] { cue.Text }, (await take).Select(line => line.Text));
-            Assert.Equal(mute ? [] : new[] { "Test." }, session.Arbiter.Take(due, false).Select(line => line.Text));
+            Assert.Equal(mute ? [] : new[] { "Test." }, session.Arbiter.Take(due).Select(line => line.Text));
         }
     }
 

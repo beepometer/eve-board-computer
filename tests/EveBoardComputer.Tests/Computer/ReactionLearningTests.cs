@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Tests.Computer.Replay;
+using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -54,24 +56,6 @@ public sealed class ReactionLearningTests
     }
 
     [Fact]
-    public void DismissalExpiresAfterFiveNewReactionsEvenAtRetentionCap()
-    {
-        using var replay = new ReplayEngine(T0, new ComputerConfig());
-        var sample = new ReactionSample(T0, "fight.hull_soon", 5, "jumped out");
-        for (var i = 0; i < TrustState.KeepReactions; i++) replay.Trust.Learn(sample);
-        var proposal = Assert.Single(replay.Trust.Proposals());
-        replay.Trust.Dismiss(proposal.Id);
-        for (var i = 0; i < ReactionLearning.MinSamples - 1; i++) replay.Trust.Learn(sample);
-        Assert.Empty(replay.Trust.Proposals());
-        replay.Trust.Learn(sample);
-        var folder = Path.GetDirectoryName(replay.Trust.Debriefs.FilePath!);
-        var state = TrustState.Load(folder);
-        Assert.Equal(TrustState.KeepReactions, state.Reactions.Count);
-        Assert.Equal(TrustState.KeepReactions + ReactionLearning.MinSamples, (int)state.ReactionObservations);
-        Assert.Equal(proposal.Id, ReactionLearning.Propose(state, null)?.Id);
-    }
-
-    [Fact]
     public async Task Accepting_ChangesTheSetting_AndTheLeaveCallsLeadTime()
     {
         using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
@@ -87,23 +71,24 @@ public sealed class ReactionLearningTests
         Assert.Null(replay.Get<SettingsStore>().Current.ReactionSeconds);
         Assert.Equal(exitBefore, fight.ExitSeconds);
 
-        replay.Trust.Accept(p.Id, replay.Get<SettingsStore>(), SettingsScope.Claude);
+        Task<string> Accept(string id) => ComputerTools.ComputerWrite(replay.Get<IBoardComputerView>(), replay.Get<SdeService>(), "accept", id);
+        Assert.Contains($"\"accepted\":\"{p.Id}\"", await Accept(p.Id));
         Assert.Equal(5, replay.Get<SettingsStore>().Current.ReactionSeconds);
         await replay.Trust.StepAsync(CancellationToken.None);
         Assert.Equal(exitBefore + 2, fight.ExitSeconds);
         Assert.Empty(replay.Trust.Proposals());
-        Assert.Throws<ArgumentException>(() => replay.Trust.Accept("reaction:9", replay.Get<SettingsStore>(), SettingsScope.Claude));
+        Assert.Contains("No proposal 'reaction:9'", await Accept("reaction:9"));
     }
 
     [Fact]
     public void Setting_IsClampedAndOpenToClaude()
     {
         var store = new SettingsStore(null);
-        store.Apply(new JsonObject { ["ReactionSeconds"] = 99 }, SettingsScope.Claude, strict: true);
+        store.Apply(new JsonObject { ["ReactionSeconds"] = 99 });
         Assert.Equal(20, store.Current.ReactionSeconds);
-        store.Apply(new JsonObject { ["ReactionSeconds"] = 4.5 }, SettingsScope.Claude, strict: true);
+        store.Apply(new JsonObject { ["ReactionSeconds"] = 4.5 });
         Assert.Equal(4.5, store.Current.ReactionSeconds);
-        store.Apply(new JsonObject { ["ReactionSeconds"] = null }, SettingsScope.Claude, strict: true);
+        store.Apply(new JsonObject { ["ReactionSeconds"] = null });
         Assert.Null(store.Current.ReactionSeconds);
     }
 }

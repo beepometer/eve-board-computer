@@ -74,6 +74,82 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public async Task ContactAddRequiresExplicitFiniteStanding(double? standing)
+    {
+        _handler.QueueJsonResponse(new { characters = new[] { new { id = 90000002, name = "Contact" } } })
+            .QueueResponse(HttpStatusCode.NoContent);
+
+        var result = standing is null ? await ActionTools.SetContact(_me, _sso, _search, "Contact")
+            : await ActionTools.SetContact(_me, _sso, _search, "Contact", standing.Value);
+
+        Assert.Contains("standing is required and must be a finite number", result);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("mail", "timeout")]
+    [InlineData("mail", "network")]
+    [InlineData("mail", "gateway")]
+    [InlineData("mail", "forbidden")]
+    [InlineData("contact", "timeout")]
+    [InlineData("contact", "network")]
+    [InlineData("contact", "gateway")]
+    [InlineData("contact", "forbidden")]
+    [InlineData("calendar", "timeout")]
+    [InlineData("calendar", "network")]
+    [InlineData("calendar", "gateway")]
+    [InlineData("calendar", "forbidden")]
+    public async Task InGameWriteErrorsDistinguishUnconfirmedOutcomes(string tool, string failure)
+    {
+        if (tool != "calendar")
+            _handler.QueueJsonResponse(new { characters = new[] { new { id = 90000002, name = "Contact" } } });
+        _handler.QueueResponse(failure == "forbidden" ? HttpStatusCode.Forbidden : HttpStatusCode.BadGateway);
+        _handler.BeforeResponse = (request, _) => request.RequestUri!.AbsolutePath.TrimEnd('/') == "/universe/ids" ? Task.CompletedTask
+            : failure switch
+            {
+                "timeout" => Task.FromException(new TaskCanceledException()),
+                "network" => Task.FromException(new HttpRequestException()),
+                _ => Task.CompletedTask
+            };
+
+        var (result, failed) = await ToolRunner.WithErrorTrackingAsync(async () => tool switch
+        {
+            "mail" => await ActionTools.SendMail(_me, _sso, _search, "Contact", "Hello", "Test"),
+            "contact" => await ActionTools.SetContact(_me, _sso, _search, "Contact", 7),
+            _ => await ActionTools.RespondToCalendar(_me, _sso, 10, "accepted")
+        });
+
+        Assert.True(failed);
+        Assert.Single(_handler.Requests, request => request.RequestUri!.AbsolutePath.StartsWith("/characters/"));
+        if (failure == "forbidden")
+        {
+            Assert.Contains("403", result);
+            Assert.DoesNotContain("outcome_unconfirmed", result);
+        }
+        else
+        {
+            using var json = JsonDocument.Parse(result);
+            Assert.Equal("outcome_unconfirmed", json.RootElement.GetProperty("status").GetString());
+            Assert.Contains("in game before retrying", json.RootElement.GetProperty("message").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task RecipientLookupFailureDoesNotClaimAnUnconfirmedSend()
+    {
+        _handler.QueueResponse(HttpStatusCode.BadGateway);
+
+        var result = await ActionTools.SendMail(_me, _sso, _search, "Contact", "Hello", "Test");
+
+        Assert.Contains("502", result);
+        Assert.DoesNotContain("outcome_unconfirmed", result);
+        Assert.Single(_handler.Requests);
+    }
+
+    [Theory]
     [InlineData(20)]
     [InlineData(21)]
     public async Task ContactRemovalLimitsDistinctResolvedIds(int distinct)

@@ -101,7 +101,10 @@ public static class Composition
         var sdeOptions = config.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions();
         sdeOptions.Path = ResolveSharedPath(sdeOptions.Path, builder.Environment.ContentRootPath);
         services.AddSingleton(sdeOptions);
-        services.AddSingleton<SdeService>();
+        services.AddSingleton(sp => new SdeService(sp.GetRequiredService<SdeOptions>(), sp.GetRequiredService<ILogger<SdeService>>())
+        {
+            StartMissingDownload = Setup.McpDataSetup.DownloadStarter(sp)
+        });
         services.AddSingleton<SdeTables>();
         services.AddSingleton<Dogma.DogmaService>();
         services.AddThirdPartyHttpClient<Setup.DataSetup>(esiOptions.UserAgent, TimeSpan.FromMinutes(15));
@@ -206,7 +209,6 @@ public static class Composition
         services.TryAddSingleton(sp => new SpeechService(sp.GetRequiredService<SettingsStore>(),
             sp.GetRequiredService<ComputerOptions>(), sp.GetRequiredService<ILogger<SpeechService>>(),
             sp.GetService<TimeProvider>(), sp.GetService<Ambient>(), sp.GetRequiredService<IKokoroSynthesizer>()));
-        services.AddSingleton<IAlertSink, AlertTextLog>();
         services.AddSingleton<AlertBus>();
         services.AddSingleton<PilotTracker>();
         services.AddSingleton<IPilotContext>(sp => sp.GetRequiredService<PilotTracker>());
@@ -301,6 +303,7 @@ public static class Composition
             _ => throw new InvalidOperationException("EVEBC_MCP_CATALOGUE must be compact or native.")
         };
         var abyssEnabled = config.AbyssEnabled();
+        builder.Services.AddSingleton<Setup.McpDataSetup>();
         builder.Services.AddSingleton(sp => new ToolCatalogue(sp, config, abyssEnabled));
         builder.Services.AddOptions<ModelContextProtocol.Server.McpServerOptions>()
             .Configure<ToolCatalogue>((options, catalogue) => options.ToolCollection = new CatalogueTools(catalogue).PublicTools(compact));

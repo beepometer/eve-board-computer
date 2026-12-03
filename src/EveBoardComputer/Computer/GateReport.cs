@@ -8,6 +8,8 @@ internal sealed record GateReport(string System, string Gate, int Jumps, string 
     string? Elsewhere = null, DateTime? ElsewhereAt = null)
 {
     internal const int KillWindowMinutes = 60;
+    internal int Crossing => Jumps + (Side == "departure" ? 1 : 0);
+    internal bool IndicatesCamp => Kind is "likely_camp" or "possible_camp" or "intel_report";
     internal int? Kills { get; init; }
     internal int? SpanMinutes { get; init; }
     public Services.CynoAttribution? Attribution { get; init; }

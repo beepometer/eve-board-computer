@@ -19,7 +19,6 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     private readonly object _pushLock = new();
     private readonly HashSet<string> _sending = [];
     private Dictionary<string, DateTime>? _sentDeadlines;
-    private long _lastCombatTicks = DateTime.MinValue.Ticks;
     private long _mutedUntilTicks;
     private long _alertsMutedUntilTicks;
     private long _deliverySinceTicks;
@@ -125,20 +124,6 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     }
 
     internal void ResumeSpeech() => Interlocked.Exchange(ref _mutedUntilTicks, 0);
-
-    /// <summary>Combat seen in the game log at this time (keeps lesser lines for quiet moments).</summary>
-    public void NoteCombat(DateTime at)
-    {
-        long seen;
-        do
-        {
-            seen = Interlocked.Read(ref _lastCombatTicks);
-            if (at.Ticks <= seen) return;
-        } while (Interlocked.CompareExchange(ref _lastCombatTicks, at.Ticks, seen) != seen);
-    }
-
-    /// <summary>Combat seen in the gamelog within the last 30 seconds.</summary>
-    private bool InCombat => Now - new DateTime(Interlocked.Read(ref _lastCombatTicks), DateTimeKind.Utc) < TimeSpan.FromSeconds(30);
 
     internal async Task PushAlertAsync(Alert alert, string? origin, CancellationToken stop, Func<bool>? away = null)
     {
@@ -350,7 +335,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         while (!stop.IsCancellationRequested)
         {
             await Cadence.WaitOrWake(session.Signal, session.Arbiter.WaitHint(Now), stop, _time);
-            await PlayBatchAsync(session.Arbiter.TakeForPlayback(Now, InCombat), PlayLine);
+            await PlayBatchAsync(session.Arbiter.TakeForPlayback(Now), PlayLine);
 
             async Task<bool> PlayLine(string text, int priority)
             {

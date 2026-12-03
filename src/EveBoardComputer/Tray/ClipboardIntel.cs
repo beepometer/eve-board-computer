@@ -231,9 +231,9 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
 
     internal static IEnumerable<string> DScanShipLines(string text, SdeLite sde)
     {
-        var hulls = DScanParser.Parse(text).Select(e => sde.TypeByName.TryGetValue(e.Type, out var id)
-                && sde.Types.TryGetValue(id, out var type) && sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 6
-            ? type.Name : null).OfType<string>().GroupBy(name => name).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).ToList();
+        var hulls = DScanParser.Parse(text).Select(e => DScanAnalyzer.ResolveType(e, sde)).OfType<SdeType>()
+            .Where(type => sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 6)
+            .GroupBy(type => type.Name).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).ToList();
         foreach (var hull in hulls.Take(5)) yield return $"{hull.Count()} × {hull.Key}";
         var other = hulls.Skip(5).Sum(g => g.Count());
         if (other > 0) yield return $"{other} other identified ships";

@@ -568,15 +568,15 @@ internal sealed partial class MainWindow
             using var dialog = new ProgressDialog("Static data", _setup.UpdateAllAsync, () => _setup.Progress);
             dialog.ShowDialog(this);
             ShowSetting("Diagnostics");
-        }), Action("Data folder", () => Open(Path.GetDirectoryName(_computer.AlertLogPath)!))));
+        }), Action("Data folder", () => Open(_computer.DataFolder))));
 
         body.Controls.Add(readiness);
         body.Controls.Add(KillfeedDiagnostics());
         var logs = Column(card: true);
         logs.Controls.Add(Section("Logs"));
         logs.Controls.Add(Row(Action("EVE logs", () => Open(_logs.Root)),
-            Action("Alerts", () => Open(_computer.AlertLogPath)),
-            Action("App log", () => Open(Path.Combine(Path.GetDirectoryName(_computer.AlertLogPath)!, "app.log")))));
+            Action("Alerts", () => Open(_computer.Journal.Path!)),
+            Action("App log", () => Open(Path.Combine(DataPaths.Root, "app.log")))));
         body.Controls.Add(logs);
 
         var lead = Column(card: true);

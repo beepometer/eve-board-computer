@@ -32,11 +32,11 @@ public class MarketServiceTests
     }
 
     [Fact]
-    public async Task GetOrdersAsync_IncludesRegionAndOrderType()
+    public async Task GetOrdersPageAsync_IncludesRegionAndOrderType()
     {
         _handler.QueueJsonResponse(Array.Empty<object>());
 
-        await _svc.GetOrdersAsync(10000002, "sell", typeId: 34, page: 1);
+        await _svc.GetOrdersPageAsync(10000002, "sell", typeId: 34, page: 1);
 
         var uri = _handler.LastRequest.RequestUri!.ToString();
         Assert.Contains("/markets/10000002/orders/", uri);
@@ -45,11 +45,11 @@ public class MarketServiceTests
     }
 
     [Fact]
-    public async Task GetOrdersAsync_WithoutTypeId_OmitsTypeIdParam()
+    public async Task GetOrdersPageAsync_WithoutTypeId_OmitsTypeIdParam()
     {
         _handler.QueueJsonResponse(Array.Empty<object>());
 
-        await _svc.GetOrdersAsync(10000002);
+        await _svc.GetOrdersPageAsync(10000002);
 
         var uri = _handler.LastRequest.RequestUri!.ToString();
         Assert.DoesNotContain("type_id", uri);
@@ -72,17 +72,6 @@ public class MarketServiceTests
     }
 
     [Fact]
-    public async Task GetMarketGroupsAsync_ReturnsIds()
-    {
-        _handler.QueueJsonResponse(new[] { 1L, 2L, 3L });
-
-        var result = await _svc.GetMarketGroupsAsync();
-
-        Assert.NotNull(result);
-        Assert.Equal(3, result.Count);
-    }
-
-    [Fact]
     public async Task GetMarketGroupAsync_ReturnsGroupDetails()
     {
         var group = new { market_group_id = 4, name = "Ships", description = "All ships" };
@@ -95,13 +84,13 @@ public class MarketServiceTests
     }
 
     [Fact]
-    public async Task GetTypesInRegionAsync_ReturnsTypeIds()
+    public async Task GetTypesInRegionPageAsync_ReturnsTypeIds()
     {
         _handler.QueueJsonResponse(new[] { 34L, 35L, 36L });
 
-        var result = await _svc.GetTypesInRegionAsync(10000002);
+        var result = await _svc.GetTypesInRegionPageAsync(10000002);
 
-        Assert.NotNull(result);
-        Assert.Equal(3, result.Count);
+        Assert.NotNull(result.Data);
+        Assert.Equal(3, result.Data.Count);
     }
 }

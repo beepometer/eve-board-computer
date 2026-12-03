@@ -30,8 +30,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
         var reports = new List<GateReport>();
         foreach (var leg in legs)
         {
-            foreach (var camp in camps.Where(c => c.SystemId == leg.System && leg.Side(sde, c.GateId) is not null
-                && (c.Interceptions >= 2 || (c.Kills > 0 || c.Probability >= 0.5) && now - c.LastKill < TimeSpan.FromMinutes(20))))
+            foreach (var camp in camps.Where(c => c.SystemId == leg.System && leg.Side(sde, c.GateId) is not null))
             {
                 reports.Add(GateReport.FromCamp(camp, leg, sde));
             }
