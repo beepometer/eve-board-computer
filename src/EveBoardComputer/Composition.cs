@@ -301,6 +301,7 @@ public static class Composition
             _ => throw new InvalidOperationException("EVEBC_MCP_CATALOGUE must be compact or native.")
         };
         var abyssEnabled = config.AbyssEnabled();
+        builder.Services.AddHostedService<Setup.McpDataSetup>();
         builder.Services.AddSingleton(sp => new ToolCatalogue(sp, config, abyssEnabled));
         builder.Services.AddOptions<ModelContextProtocol.Server.McpServerOptions>()
             .Configure<ToolCatalogue>((options, catalogue) => options.ToolCollection = new CatalogueTools(catalogue).PublicTools(compact));

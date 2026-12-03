@@ -189,7 +189,7 @@ public sealed partial class RouteFeature
         }
 
         private sealed record PinnedPlan(List<long> Path, List<RouteService.Destination> Waypoints);
-        private sealed record WaypointFailure(Exception Error, bool MayHaveChanged);
+        private sealed record WaypointFailure(Exception Error, bool MayHaveChanged, int Written = 0);
         private sealed class WaypointContextChangedException() : InvalidOperationException("Pilot position or route changed.");
 
         private bool OwnsWaypoints(PilotFix fix)
@@ -298,7 +298,8 @@ public sealed partial class RouteFeature
             lock (_routeGate)
             {
                 if (failure is null && (!sameGrant || !StillCurrent()))
-                    failure = new(new WaypointContextChangedException(), MayHaveChanged: !sameQueue);
+                    failure = new(new WaypointContextChangedException(), MayHaveChanged: !sameQueue,
+                        Written: sameQueue ? 0 : pinned.Waypoints.Count);
                 if (failure is null)
                 {
                     var actor = request.AddWaypoint && request.First ? original?.SetBy : request.Actor;
@@ -324,6 +325,19 @@ public sealed partial class RouteFeature
             if (failure.MayHaveChanged && !restored)
                 InvalidateUnconfirmedRoute(characterId, oldRouteId, original?.TripId);
             Record(restored ? "Previous waypoints restored" : failure.MayHaveChanged ? "Outcome unconfirmed" : "Failed");
+            if (failure.MayHaveChanged)
+            {
+                var partial = failure.Written > 0 && failure.Written < pinned.Waypoints.Count;
+                var confirmed = failure.Written == 0 ? "EVE acknowledged no waypoint writes."
+                    : $"EVE acknowledged waypoint IDs {string.Join(", ", pinned.Waypoints.Take(failure.Written).Select(w => w.Id))} during the update.";
+                var outcome = restored ? "Previous waypoints restored."
+                    : "The current waypoint queue is unconfirmed. Check the route in EVE before retrying.";
+                var heading = partial ? "Partial waypoint write." : "Waypoint update interrupted.";
+                var message = $"{heading} {confirmed} {outcome} {failure.Error.Message}";
+                throw failure.Error is EsiApiException esi
+                    ? new EsiApiException(esi.StatusCode, message, esi.RetryAfter)
+                    : new ToolUserException(message, failure.Error);
+            }
             ExceptionDispatchInfo.Throw(failure.Error);
             throw new InvalidOperationException();
 
@@ -1012,13 +1026,13 @@ public sealed partial class RouteFeature
                 {
                     var check = i == 0 ? validateFirst ?? validate : validate;
                     check();
-                    if (ct.IsCancellationRequested) return new(new OperationCanceledException(ct), i > 0);
+                    if (ct.IsCancellationRequested) return new(new OperationCanceledException(ct), i > 0, i);
                     await _owner._characters!.SetWaypointAsync(pilotId, queue[i].Id, i != 0, first: false, ct, grant, check);
                 }
                 catch (Exception ex) when (WriteFailed(ex) || ex is WaypointContextChangedException)
                 {
                     _owner._logger?.LogWarning(ex, "Waypoint write {Index} of {Count} failed for {Pilot}", i + 1, queue.Count, pilotId);
-                    return new(ex, i > 0 || WriteUnconfirmed(ex));
+                    return new(ex, i > 0 || WriteUnconfirmed(ex), i);
                 }
             }
             return null;

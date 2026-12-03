@@ -71,7 +71,7 @@ public class EngineChannelTests : IDisposable
             => OnWatchPropose?.Invoke(draft, actor, ct) ?? throw new NotSupportedException();
 
         public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant")
-            => Task.FromResult(SettingsStore.Redacted(Configure?.Invoke(patch) ?? Settings.Apply(patch, SettingsScope.Claude, strict: true)));
+            => Task.FromResult(SettingsStore.Redacted(Configure?.Invoke(patch) ?? Settings.Apply(patch)));
         public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct) => Task.CompletedTask;
         public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null) => Task.CompletedTask;
         public readonly List<RouteRequest?> Routes = [];

@@ -85,12 +85,12 @@ public class SettingsStoreTests
     }
 
     [Fact]
-    public void Apply_ClaudeScope_StrictRefusesTrayOnlyKeys()
+    public void Apply_RefusesTrayOnlyKeysAtomically()
     {
         using var store = new SettingsStore(null);
 
         foreach (var key in new[] { "PushUrl", "ApprovedModules", "OptionalModules", "Voice", "SpeechVoice", "Volume", "WebUi", "WebUiPort" })
-            Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { [key] = JsonValue.Create("x"), ["Radius"] = 9 }, SettingsScope.Claude, strict: true));
+            Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { [key] = JsonValue.Create("x"), ["Radius"] = 9 }));
 
         Assert.Equal(5, store.Current.Radius); // all or nothing
     }
@@ -102,7 +102,7 @@ public class SettingsStoreTests
     [InlineData("", "George")]
     [InlineData("Microsoft Zira Desktop", "George")]
     [InlineData(null, "George")]
-    public void SpeechVoiceDefaultsAndSanitizesOnLoadAndPatch(string? input, string expected)
+    public void SpeechVoiceDefaultsAndSanitizesOnLoadAndUpdate(string? input, string expected)
     {
         var folder = Directory.CreateTempSubdirectory("evebc-speech-settings-");
         var path = Path.Combine(folder.FullName, "computer.json");
@@ -113,7 +113,7 @@ public class SettingsStoreTests
             {
                 Assert.True(existing.Current.Voice);
                 Assert.Equal("George", existing.Current.SpeechVoice);
-                existing.Apply(new JsonObject { ["SpeechVoice"] = JsonValue.Create(input) }, SettingsScope.Tray, strict: true);
+                existing.Update(c => c.SpeechVoice = input!);
                 Assert.Equal(expected, existing.Current.SpeechVoice);
             }
 
@@ -132,18 +132,17 @@ public class SettingsStoreTests
         using var store = new SettingsStore(null);
 
         store.Update(c => c.Events["market"] = new EventRule { Speak = false });
-        store.Apply(new JsonObject { ["_events"] = new JsonObject { ["Market"] = "notable", ["kill"] = "urgent" } }, SettingsScope.Claude, strict: true);
+        store.Apply(new JsonObject { ["_events"] = new JsonObject { ["Market"] = "notable", ["kill"] = "urgent" } });
         Assert.Equal("notable", EventRule.ModeOf(store.Current.Events["market"]));
         Assert.False(store.Current.Events["market"].Speak);
         Assert.Equal("urgent", EventRule.ModeOf(store.Current.Events["KILL"])); // keys stay case-insensitive
 
-        Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = "loud" } }, SettingsScope.Claude, strict: true));
-        Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { ["_events"] = new JsonObject { ["weather"] = "off" } }, SettingsScope.Claude, strict: true));
+        Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = "loud" } }));
+        Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { ["_events"] = new JsonObject { ["weather"] = "off" } }));
         Assert.Throws<ArgumentException>(() => store.Apply(
-            new JsonObject { ["_events"] = new JsonObject { ["market"] = "off", ["Market"] = "urgent" } },
-            SettingsScope.Claude, strict: true));
+            new JsonObject { ["_events"] = new JsonObject { ["market"] = "off", ["Market"] = "urgent" } }));
         Assert.Equal("notable", EventRule.ModeOf(store.Current.Events["market"]));
-        store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = "default" } }, SettingsScope.Claude, strict: true);
+        store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = "default" } });
         Assert.Equal("default", EventRule.ModeOf(store.Current.Events["market"]));
         Assert.False(store.Current.Events["market"].Speak);
     }
@@ -157,7 +156,7 @@ public class SettingsStoreTests
     {
         using var store = new SettingsStore(null);
         Assert.Throws<ArgumentException>(() =>
-            store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = mode } }, SettingsScope.Claude, strict: true));
+            store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = mode } }));
         Assert.Empty(store.Current.Events);
     }
 
@@ -245,6 +244,63 @@ public class SettingsStoreTests
     private static JsonObject ReadObject(string path) => JsonNode.Parse(File.ReadAllText(path))!.AsObject();
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void StartupReadFailureBlocksWritesUntilBothFilesLoad(bool privateFile, bool unreadable)
+    {
+        const string main = """{"Radius":7}""";
+        const string secret = """{"ApprovedModules":{"reader":"AA"}}""";
+        const string badJson = "{";
+        var dir = Directory.CreateTempSubdirectory("evebc-settings-");
+        var publicPath = Path.Combine(dir.FullName, "computer.json");
+        var privatePath = Path.Combine(dir.FullName, SettingsStore.PrivateFileName);
+        var (badPath, repaired) = privateFile ? (privatePath, secret) : (publicPath, main);
+        var (otherPath, preserved) = privateFile ? (publicPath, main) : (privatePath, secret);
+        try
+        {
+            File.WriteAllText(otherPath, preserved);
+            if (unreadable) Directory.CreateDirectory(badPath);
+            else File.WriteAllText(badPath, badJson);
+            using var store = new SettingsStore(publicPath, watch: false);
+
+            var error = Assert.Throws<IOException>(() => store.Update(c => c.Radius = 10));
+            Assert.Contains("reload settings before trying again", error.Message);
+            Assert.Equal(preserved, File.ReadAllText(otherPath));
+            if (unreadable) Assert.True(Directory.Exists(badPath));
+            else Assert.Equal(badJson, File.ReadAllText(badPath));
+
+            if (unreadable) Directory.Delete(badPath);
+            File.WriteAllText(badPath, repaired);
+            store.Reload();
+            Assert.Equal(7, store.Current.Radius);
+            store.Update(c => c.Radius = 10);
+            Assert.Equal(10, (int)ReadObject(publicPath)["Radius"]!);
+            Assert.Equal("AA", (string?)ReadObject(privatePath)["ApprovedModules"]!["reader"]);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void UpdatePreservesMalformedHandEditBeforeWatcherReloads()
+    {
+        var dir = Directory.CreateTempSubdirectory("evebc-settings-");
+        var path = Path.Combine(dir.FullName, "computer.json");
+        try
+        {
+            using var store = new SettingsStore(path, watch: false);
+            store.Update(c => c.Radius = 7);
+            File.WriteAllText(path, "{");
+
+            Assert.Throws<IOException>(() => store.Update(c => c.Radius = 10));
+            Assert.Equal("{", File.ReadAllText(path));
+            Assert.Equal(7, store.Current.Radius);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task DuplicateEventsAreReportedAndTheNextValidEditLoads(bool atStartup)
@@ -265,6 +321,8 @@ public class SettingsStoreTests
             Assert.Contains("Duplicate event setting", problem.Message);
             Assert.Equal(atStartup ? new ComputerConfig().Radius : 7, store.Current.Radius);
             Assert.Same(before, store.Current);
+            Assert.Equal(bad, File.ReadAllText(path));
+            Assert.Throws<IOException>(() => store.Update(c => c.Radius = 10));
             Assert.Equal(bad, File.ReadAllText(path));
 
             var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -471,7 +529,7 @@ public class SettingsStoreTests
         var patch = EveBoardComputer.Tools.ComputerTools.Patch(radius: 40, intelChannels: "a, b", events: "market=notable, kill=off",
             contractWatch: "none", contractMaxPrice: 0);
 
-        var c = store.Apply(patch, SettingsScope.Claude, strict: true);
+        var c = store.Apply(patch);
 
         Assert.Equal(30, c.Radius);
         Assert.Equal(["a", "b"], c.IntelChannels);

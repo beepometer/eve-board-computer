@@ -6,15 +6,6 @@ using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
 
-/// <summary>Who is changing settings: decides which keys a patch may touch.</summary>
-public enum SettingsScope
-{
-    /// <summary>The tray window and menu: everything.</summary>
-    Tray,
-    /// <summary>MCP's eve_computer_write / eve_redlist (see <see cref="SettingsStore.ClaudeKeys"/>).</summary>
-    Claude
-}
-
 /// <summary>
 /// The one place board-computer settings change. Every change is made on a copy, checked and
 /// clamped by <see cref="Normalize"/>, then swapped in whole (copy-on-write): readers always see
@@ -48,6 +39,7 @@ public sealed class SettingsStore : IDisposable
     private Timer? _reloadPoll;
     private string? _lastWritten;
     private string? _lastWrittenPrivate;
+    private bool _loadFailed;
     private volatile bool _frozen;
     private bool _disposed;
 
@@ -115,14 +107,13 @@ public sealed class SettingsStore : IDisposable
 
     /// <summary>
     /// Apply a patch of computer.json property names (plus "_events": {kind: mode}, "_redlistAdd" and
-    /// "_redlistRemove": [names]). Keys outside <paramref name="scope"/> are refused. Strict: any refused
-    /// key or bad value fails the whole patch (ArgumentException, nothing applied); otherwise those keys are skipped.
+    /// "_redlistRemove": [names]). Any key outside the MCP allowlist or any bad value fails the whole patch.
     /// </summary>
-    public ComputerConfig Apply(JsonObject patch, SettingsScope scope, bool strict, string actor = "You", WriteSource source = WriteSource.Manual)
+    public ComputerConfig Apply(JsonObject patch, string actor = "You", WriteSource source = WriteSource.Manual)
         => Update(c =>
         {
-            var problems = ApplyPatch(c, patch, scope);
-            if (strict && problems.Count > 0)
+            var problems = ApplyPatch(c, patch);
+            if (problems.Count > 0)
                 throw new ArgumentException(string.Join(" ", problems));
         }, actor, source);
 
@@ -148,19 +139,13 @@ public sealed class SettingsStore : IDisposable
         "_events", "_redlistAdd", "_redlistRemove"
     ];
 
-    private static bool Allowed(string key, SettingsScope scope) => scope switch
-    {
-        SettingsScope.Claude => ClaudeKeys.Contains(key),
-        _ => true
-    };
-
     /// <summary>Apply a patch to <paramref name="c"/> (no clamping); returns what was refused.</summary>
-    internal static List<string> ApplyPatch(ComputerConfig c, JsonObject patch, SettingsScope scope)
+    private static List<string> ApplyPatch(ComputerConfig c, JsonObject patch)
     {
         var problems = new List<string>();
         foreach (var (key, value) in patch)
         {
-            if (!Allowed(key, scope))
+            if (!ClaudeKeys.Contains(key))
             {
                 problems.Add($"'{key}' cannot be changed from here.");
                 continue;
@@ -306,11 +291,15 @@ public sealed class SettingsStore : IDisposable
     {
         try
         {
-            return TryReadSettings(canRecover, out var main, out var secret)
-                ? Parse(main, secret) : new ComputerConfig();
+            if (!TryReadSettings(canRecover, out var main, out var secret))
+                return new ComputerConfig();
+            var config = Parse(main, secret);
+            _loadFailed = false;
+            return config;
         }
         catch (Exception ex) when (IsConfigError(ex))
         {
+            _loadFailed = true;
             _logger?.LogWarning(ex, "Settings rejected at startup; using defaults. Fix the settings files to reload them");
             return new ComputerConfig();
         }
@@ -360,9 +349,26 @@ public sealed class SettingsStore : IDisposable
     private void Save(ComputerConfig c)
     {
         if (_path is null || _privatePath is null || _pendingPath is null || _frozen) return;
+        const string loadError = "Settings could not be loaded. Fix computer.json or computer-private.json and reload settings before trying again.";
+        if (_loadFailed) throw new IOException(loadError);
+        string? previous, previousPrivate;
         try
         {
             RecoverSave();
+            previous = ReadText(_path);
+            previousPrivate = ReadText(_privatePath);
+            // A hand edit can reach disk before the reload watcher reports it.
+            if (previous != _lastWritten || previousPrivate != _lastWrittenPrivate)
+                Parse(previous, previousPrivate);
+        }
+        catch (Exception ex) when (IsConfigError(ex))
+        {
+            _loadFailed = true;
+            _logger?.LogWarning(ex, "Settings reload rejected; fix the settings files and save them again");
+            throw new IOException(loadError, ex);
+        }
+        try
+        {
             var main = JsonSerializer.SerializeToNode(c, FileJson)!.AsObject();
             foreach (var key in PrivateKeys)
                 main.Remove(key);
@@ -371,9 +377,8 @@ public sealed class SettingsStore : IDisposable
             {
                 PushUrl = c.PushUrl, ApprovedModules = c.ApprovedModules
             }, FileJson);
-            var previous = ReadText(_path);
             var writePublic = previous != json;
-            var writePrivate = ReadText(_privatePath) != secret;
+            var writePrivate = previousPrivate != secret;
             if (writePublic && writePrivate)
                 SaveBoth(_path, _privatePath, _pendingPath, previous, json, secret);
             else if (writePublic)
@@ -538,10 +543,11 @@ public sealed class SettingsStore : IDisposable
             try
             {
                 if (!TryReadSettings(!_engineOwned || owner is not null, out var text, out var secret)
-                    || text is null || text == _lastWritten && secret == _lastWrittenPrivate)
+                    || !_loadFailed && (text is null || text == _lastWritten && secret == _lastWrittenPrivate))
                     return;
                 afterRead?.Invoke();
                 var next = Parse(text, secret);
+                _loadFailed = false;
                 _lastWritten = text;
                 _lastWrittenPrivate = secret;
                 var previous = _current;
@@ -551,6 +557,7 @@ public sealed class SettingsStore : IDisposable
             }
             catch (Exception ex) when (IsConfigError(ex))
             {
+                _loadFailed = true;
                 _logger?.LogWarning(ex, "Settings reload rejected; fix the settings files and save them again");
                 return;
             }
