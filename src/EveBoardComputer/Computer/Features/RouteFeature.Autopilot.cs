@@ -205,10 +205,14 @@ public sealed partial class RouteFeature
         internal bool IsCampBrakeCurrent(AlertDelivery delivery)
         {
             lock (_routeGate)
+            {
+                var now = Now;
                 return _owner._settings.Current.Killfeed && _campBrake is { Succeeded: true } brake
-                    && brake.IncidentId == delivery.Incident && brake.OnApproach(Fix, Watch.Current) && Fix.HasCurrentPosition(Now)
+                    && brake.IncidentId == delivery.Incident && brake.OnApproach(Fix, Watch.Current) && Fix.HasCurrentPosition(now)
                     && (delivery.Stage == 1 ? !brake.Cleared && _routeWarning is { Braked: true }
-                        : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1 && HasBrakeCoverage(brake, Now));
+                        : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1 && HasBrakeCoverage(brake, now)
+                            && !HasHostileGateIntel(HostileGateIntel(delivery.PilotId, now), brake.Position.SystemId, brake.Next));
+            }
         }
 
         private bool HasBrakeCoverage(CampBrakeWrite brake, DateTime now)
