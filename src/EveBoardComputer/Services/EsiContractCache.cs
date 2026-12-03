@@ -88,16 +88,19 @@ internal sealed class EsiContractCache(EsiClient esi, string folder, ILogger log
                 if (next?.Data is null || next.TotalPages != first.TotalPages || next.ModifiedAt != first.ModifiedAt)
                 {
                     complete = false;
+                    capped = false;
                     break;
                 }
                 listings.AddRange(next.Data);
                 if (FreshUntil(next) < expires) expires = FreshUntil(next);
             }
             var eligible = listings.Where(ContractService.Eligible).DistinctBy(c => c.ContractId).ToList();
-            var live = eligible.Select(c => c.ContractId).ToHashSet();
-            data = new(eligible, data?.Items.Where(kv => live.Contains(kv.Key)).ToDictionary() ?? [],
-                complete, capped, observed, expires) { CappedContents = data?.CappedContents.Where(live.Contains).ToHashSet() ?? [] };
+            var live = complete || capped ? eligible.Select(c => c.ContractId).ToHashSet() : null;
+            data = new(eligible, data?.Items.Where(kv => KeepContents(kv.Key)).ToDictionary() ?? [],
+                complete, capped, observed, expires) { CappedContents = data?.CappedContents.Where(KeepContents).ToHashSet() ?? [] };
             Publish(region, data);
+
+            bool KeepContents(long id) => live is null || live.Contains(id);
         }
 
         foreach (var id in _retry.Where(kv => kv.Value <= DateTime.UtcNow).Select(kv => kv.Key).ToArray()) _retry.Remove(id);
