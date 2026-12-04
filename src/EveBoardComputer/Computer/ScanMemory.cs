@@ -74,6 +74,17 @@ public sealed class ScanMemory
         }
     }
 
+    internal void CompleteResult(Scope scope, ScanResult result)
+    {
+        lock (_gate)
+        {
+            if (!_history.TryGetValue(scope, out var history) || !history.Results.TryGetValue(result.Kind, out var pending)
+                || pending.CaptureId != result.CaptureId) return;
+            history.Results[result.Kind] = result with { Previous = pending.Previous };
+            history.Revision = ++_revision;
+        }
+    }
+
     internal List<ScanResult> Results(Scope? scope)
     {
         lock (_gate)

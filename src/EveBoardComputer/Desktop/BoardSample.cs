@@ -5,7 +5,7 @@ using EveBoardComputer.WebUi;
 
 namespace EveBoardComputer.Desktop;
 
-internal static class BoardSample
+internal static partial class BoardSample
 {
     internal const string PairPin = "0427", PhoneHost = "board.demo.ts.net";
     internal static readonly string PairSecret = new('a', 43);
@@ -17,13 +17,6 @@ internal static class BoardSample
         string[] names = multibox ? ["Demo Pilot", "Demo Trader", "Demo Scout", "Demo Hauler"] : ["Demo Pilot", "Demo Trader"];
         return names.Select((name, i) => new StoredCharacter(i + 1, name, "", [], now)).ToArray();
     }
-
-    internal static FightReview[] Fights(DateTime now) =>
-    [
-        WebUiDemo.Detail<FightReview>("fight", now),
-        WebUiDemo.Detail<FightReview>("fight-partial", now.AddMinutes(-18)) with { System = "Vard" },
-        WebUiDemo.Detail<FightReview>("loss", now)
-    ];
 
     internal static WatchersFeature.TradingInboxPilot[] TradingChecks(DateTimeOffset now, bool singleOrder = false)
     {

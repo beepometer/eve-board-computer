@@ -19,7 +19,7 @@ internal sealed record PhoneProjection(string Status, bool Available, string? Ad
     }
 }
 
-internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>> run, CancellationToken stop, string section = "Phone") : IDisposable
+internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>> run, CancellationToken stop, string section = "Phone", Action<string?>? feedback = null) : IDisposable
 {
     internal StackPanel View { get; } = Page();
     private readonly WebUiServer _web = data.Get<WebUiServer>();
@@ -85,6 +85,12 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
             tabs.Children.Add(BoardControls.Action(name, () => { section = name; Refresh(); }, name == section));
         tabs.Margin = new Thickness(0, 4, 0, 16);
         View.Children.Add(tabs);
+        if (section == "Characters")
+        {
+            View.Children.Add(CharacterDataAccess.Create(data, window, run, feedback ?? (_ => { }),
+                () => { _previous = null; Refresh(); }, stop));
+            return;
+        }
         if (section != "Phone") return;
         var body = Column(Row(Field(state.Status, 130), BoardControls.Action("LAN", () => Scope(false), !tailscale),
             BoardControls.Action("Tailscale", () => Scope(true), tailscale)));
