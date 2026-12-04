@@ -6,6 +6,12 @@ namespace EveBoardComputer.Desktop;
 
 internal static partial class BoardSample
 {
+    internal sealed class ClipboardWatcher : IClipboardWatch
+    {
+        public bool Enabled { get; set; } = true;
+        public Task<string?> AnalyzeAsync(Action refresh, CancellationToken stop) => Task.FromResult<string?>(null);
+    }
+
     internal static string PrimaryEncounterId { get; } = WebUiDemo.LoadDemo()["fight"]!["Id"]!.GetValue<string>();
 
     internal static readonly Guid FightQuestionId = new("16700000-0000-0000-0000-000000000002");

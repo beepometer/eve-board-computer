@@ -205,7 +205,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// </summary>
     public Task RunAsync(CancellationToken stop)
     {
-        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) return Task.CompletedTask;
+        if (!SpeechPlayers.Current.Available) return Task.CompletedTask;
         if (_kokoro is not null) KokoroModel.CleanOrphans(_options.Folder, _logger);
         return RunAudioAsync(RunSessionAsync, stop);
     }
@@ -331,7 +331,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     {
         using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"), _kokoro);
         using var cut = stop.Register(() => StopPlayback(session));
-        voice.Prepare(_settings.Current.SpeechVoice);
+        voice.Prepare(SpeechPlayers.Current.Select(_settings.Current.SpeechVoice));
         while (!stop.IsCancellationRequested)
         {
             await Cadence.WaitOrWake(session.Signal, session.Arbiter.WaitHint(Now), stop, _time);
@@ -353,7 +353,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                         session.LineStop = lineStop;
                     }
                     // Cut off by an urgent line: leave the rest of this batch, speak that one next
-                    return await voice.SpeakAsync(text, config.Volume, generation, config.SpeechVoice, lineStop.Token);
+                    return await voice.SpeakAsync(text, config.Volume, generation, SpeechPlayers.Current.Select(config.SpeechVoice), lineStop.Token);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

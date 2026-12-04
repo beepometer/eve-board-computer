@@ -17,7 +17,16 @@ public sealed partial class VoiceOutput
     {
         // Pass one literal argument after the option terminator. Escape say's embedded command delimiter.
         var level = Math.Clamp(volume, 0, 1).ToString("0.###", CultureInfo.InvariantCulture);
-        var start = new ProcessStartInfo("/usr/bin/say") { UseShellExecute = false };
+        if (SpeechPlayers.Current.SystemVoice is not { } player) return false;
+        var start = new ProcessStartInfo(player) { UseShellExecute = false };
+        if (OperatingSystem.IsLinux())
+        {
+            start.ArgumentList.Add("-a");
+            start.ArgumentList.Add(Math.Round(Math.Clamp(volume, 0, 1) * 100).ToString(CultureInfo.InvariantCulture));
+            start.ArgumentList.Add("--");
+            start.ArgumentList.Add(text);
+            return RunPlayer(start, generation);
+        }
         start.ArgumentList.Add("--");
         start.ArgumentList.Add($"[[volm {level}]] {text.Replace("[[", "［［", StringComparison.Ordinal)}");
         return RunPlayer(start, generation);
@@ -25,11 +34,12 @@ public sealed partial class VoiceOutput
 
     private bool PlayPcm(short[] pcm, long generation)
     {
+        if (SpeechPlayers.Current.Pcm is not { } player) return false;
         var path = Path.Combine(Path.GetTempPath(), $"eve-board-voice-{Guid.NewGuid():N}.wav");
         try
         {
             File.WriteAllBytes(path, Wav(pcm));
-            var start = new ProcessStartInfo("/usr/bin/afplay") { UseShellExecute = false };
+            var start = new ProcessStartInfo(player) { UseShellExecute = false };
             start.ArgumentList.Add(path);
             return RunPlayer(start, generation);
         }
@@ -58,7 +68,7 @@ public sealed partial class VoiceOutput
             child.WaitForExit();
             lock (Gate)
                 if (generation != _generation) return false;
-            if (child.ExitCode != 0) _logger.LogWarning("macOS speech player exited with code {Code}", child.ExitCode);
+            if (child.ExitCode != 0) _logger.LogWarning("Speech player exited with code {Code}", child.ExitCode);
             return child.ExitCode == 0;
         }
         finally

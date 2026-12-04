@@ -45,7 +45,12 @@ internal sealed class ScansPage
         var actions = Row(_analyze);
         actions.Margin = new Thickness(0, 8, 0, 6);
         if (data.ClipboardWatch is { } watch)
-            actions.Children.Add(Toggle("Watch EVE clipboard", watch.Enabled, value => watch.Enabled = value));
+            actions.Children.Add(SettingsControls.Check("Watch EVE clipboard", watch.Enabled, value =>
+            {
+                try { watch.Enabled = value; return true; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or EngineInactiveException)
+                { feedback("Settings could not be saved"); return false; }
+            }));
         View = Page(FlightControls.UtcHeading("Scans"), _context, actions, _cards);
         if (data.Sample == "scans-share") _shared["D-scan"] = true;
     }
@@ -59,7 +64,8 @@ internal sealed class ScansPage
         _feedback(null);
         try
         {
-            var error = await new ScanAnalyzer(_data).AnalyzeAsync(clipboard.TryGetTextAsync, Refresh, capture.Token);
+            var error = _data.ClipboardWatch is { } watch ? await watch.AnalyzeAsync(Refresh, capture.Token)
+                : await new ScanAnalyzer(_data).AnalyzeAsync(clipboard.TryGetTextAsync, Refresh, capture.Token);
             if (!capture.IsCancellationRequested) _feedback(error);
         }
         catch (OperationCanceledException) when (capture.IsCancellationRequested) { }

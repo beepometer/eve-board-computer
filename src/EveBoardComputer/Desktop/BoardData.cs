@@ -11,7 +11,9 @@ internal sealed class BoardData(IServiceProvider services, string? sample)
     internal readonly BoardComputer Computer = services.GetRequiredService<BoardComputer>();
     internal readonly CharacterRoster Roster = services.GetRequiredService<CharacterRoster>();
     internal T Get<T>() where T : notnull => services.GetRequiredService<T>();
-    internal IClipboardWatch? ClipboardWatch => services.GetService<IClipboardWatch>();
+    internal bool VoiceCommandsAvailable => services.GetService<Func<IVoiceCommands>>() is not null;
+    private readonly IClipboardWatch? _sampleWatch = sample == "scans-clipboard-watch" ? new BoardSample.ClipboardWatcher() : null;
+    internal IClipboardWatch? ClipboardWatch => _sampleWatch ?? services.GetService<IClipboardWatch>();
     internal string? Sample { get; } = sample;
     internal bool Demo => Sample is not null;
     internal DateTime Now => Computer.UtcNow;

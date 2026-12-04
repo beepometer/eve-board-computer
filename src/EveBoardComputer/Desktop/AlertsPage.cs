@@ -38,6 +38,9 @@ internal sealed class AlertsPage
     private readonly TextBlock _muted = Caption("");
     private readonly StackPanel _phones = Column();
     private readonly ContentControl _push = new();
+    private readonly Border _pushCard;
+    private Task<TimeSpan?>? _idleProbe;
+    private DateTime _nextIdleProbe;
     private readonly ContentControl _speech = new();
     private string[] _subscribed = [];
     private string? _externalTopic;
@@ -54,11 +57,16 @@ internal sealed class AlertsPage
         _context = context;
         _sample = BoardSample.SettingsAlerts(context.Data.Sample);
         _editing = context.Data.Sample == "settings-alerts-setup";
-        var notifications = Check(AlertsProjection.DesktopLabel(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS()),
+        var notifications = Check(AlertsProjection.DesktopLabel(context.Data.Sample == "settings-alerts-voice-commands" || OperatingSystem.IsWindows(), OperatingSystem.IsMacOS()),
             Config.Notifications, value => Save(c => c.Notifications = value));
         var desktop = Card(Section("Desktop"), Line(28, notifications), _muted);
-        View = Column(desktop, Card(Section("Phone push"), _phones, _push), _speech,
+        _pushCard = Card(Section("Phone push"), _phones, _push);
+        _pushCard.IsVisible = context.Data.Demo;
+        View = Column(desktop, _pushCard, _speech,
             Button("Intel channels", () => context.Navigate("Intel channels")));
+        if (context.Data.VoiceCommandsAvailable || context.Data.Sample == "settings-alerts-voice-commands")
+            ((StackPanel)desktop.Child!).Children.Add(Line(31, Check("Voice commands · " + Config.VoiceCommandHotkey,
+                Config.VoiceCommands, value => Save(c => c.VoiceCommands = value))));
         _muted.Margin = new Thickness(3, 3, 0, 3);
         Refresh();
         BuildPush();
@@ -79,6 +87,19 @@ internal sealed class AlertsPage
 
     internal void Refresh()
     {
+        if (!_context.Data.Demo)
+        {
+            if (_idleProbe is { IsCompleted: true } probe)
+            {
+                _pushCard.IsVisible = probe.IsCompletedSuccessfully && probe.Result.HasValue;
+                _idleProbe = null;
+            }
+            if (_idleProbe is null && _context.Data.Now >= _nextIdleProbe)
+            {
+                _nextIdleProbe = _context.Data.Now.AddSeconds(30);
+                _idleProbe = Task.Run(Ambient.ReadIdle, _context.Stop);
+            }
+        }
         var config = Config;
         var state = AlertsProjection.Build(Phones(), _context.Data.Sample == "settings-alerts-muted"
             ? BoardSample.SettingsTime.AddMinutes(30) : _context.Computer.AlertsMutedUntil, config.PushUrl);
@@ -204,11 +225,14 @@ internal sealed class AlertsPage
             BuildSpeech();
             return true;
         })));
+        var players = SpeechPlayers.Current;
         _speech.Content = Card(rows);
-        if (!config.Voice) return;
+        _speech.IsVisible = _context.Data.Demo || players.Available;
+        if (!config.Voice || !_speech.IsVisible) return;
 
-        var voice = SavedPicker("Voice", [KokoroVoice.George.Name, KokoroVoice.Nicole.Name, KokoroVoice.System],
-            () => Config.SpeechVoice, selected =>
+        var voices = _context.Data.Demo ? new[] { "George", "Nicole", "System" } : players.Choices;
+        var voice = SavedPicker("Voice", voices,
+            () => _context.Data.Demo ? Config.SpeechVoice : players.Select(Config.SpeechVoice), selected =>
             {
                 if (!Save(c => c.SpeechVoice = selected)) return false;
                 _shownSpeech = (true, Config.SpeechVoice, Config.Volume);

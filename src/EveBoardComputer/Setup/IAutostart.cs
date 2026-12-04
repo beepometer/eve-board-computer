@@ -8,6 +8,13 @@ internal interface IAutostart
 
 internal static class SystemAutostart
 {
+    internal static IAutostart? Desktop { get; } =
+#if WINDOWS
+        new WindowsAutostart("--desktop");
+#else
+        UnixAutostart.Create();
+#endif
+
     internal static IAutostart? Current { get; } =
 #if WINDOWS
         new WindowsAutostart();

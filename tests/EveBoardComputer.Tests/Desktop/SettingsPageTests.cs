@@ -71,6 +71,21 @@ public sealed class SettingsPageTests
     });
 
     [Fact]
+    public Task MissingLogsShowTheOverrideWithNoSignedInPilot() => OnBoard("settings-diagnostics-no-logs", window =>
+    {
+        Assert.Contains("Logs folder not found · Set EveLogs__Path", Labels(window));
+        Assert.Contains("Combat logs", Labels(window));
+    });
+
+    [Fact]
+    public Task VoiceCommandsShowTheConfiguredWindowsHotkey() => OnBoard("settings-alerts-voice-commands", window =>
+    {
+        var toggle = Assert.Single(window.GetVisualDescendants().OfType<CheckBox>(),
+            check => Equals(check.Content, "Voice commands · Ctrl+Alt+Space"));
+        Assert.True(toggle.IsChecked);
+    });
+
+    [Fact]
     public Task FirstRunLinksToCharactersPhoneAndAssistant() => OnBoard("first-run", window =>
     {
         window.Navigate("Ship");

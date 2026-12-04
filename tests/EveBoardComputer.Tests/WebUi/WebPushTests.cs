@@ -119,7 +119,7 @@ public sealed class WebPushTests
     [Fact]
     public void IdleTimeCanBeReadOnTheHost()
     {
-        if (OperatingSystem.IsMacOS()) Assert.NotNull(MacInputIdle.Read());
+        if (OperatingSystem.IsMacOS()) Assert.NotNull(new MacInputIdle().Read());
         Assert.True(Ambient.Idle() >= TimeSpan.Zero);
     }
 }

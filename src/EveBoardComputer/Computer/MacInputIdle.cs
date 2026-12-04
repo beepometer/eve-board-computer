@@ -4,11 +4,11 @@ using System.Runtime.Versioning;
 namespace EveBoardComputer.Computer;
 
 [SupportedOSPlatform("macos")]
-internal static class MacInputIdle
+internal sealed class MacInputIdle : IInputIdle
 {
     // IOHIDSystem reports nanoseconds since physical input, including for headless engines
     // without access to WindowServer's combined event session.
-    internal static TimeSpan? Read()
+    public TimeSpan? Read()
     {
         var matching = IOServiceMatching("IOHIDSystem");
         if (matching == 0) return null;
