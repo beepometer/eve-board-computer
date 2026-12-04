@@ -1,12 +1,40 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 — 2026-12-05
 
-### Desktop board
+### One board on Windows, macOS and Linux
+- The desktop board is rebuilt and now runs on Windows, macOS (Apple Silicon and Intel) and Linux (preview). macOS ships as `EVE Board Computer.app`, Linux as a tarball with an installer. [macOS](docs/mac.md) · [Linux](docs/linux.md)
+- **Ship is a status board.** Under the live warning and your pilot, it shows the watched route, the next deadlines, orders that need a look and your last fight. Each card opens its page.
+- **First run has a Setup card:** EVE character, game data download, phone and assistant, each with its action.
+- Navigation shows how many orders and timers need review. Lists and pickers follow the dark theme, and tables show whole rows.
+- The board lives in the system tray, or the menu bar on a Mac. Linux also has a Quit button in the window.
+- The Windows download is about 13 MB smaller.
 
-- Windows, macOS and Linux now open the same Avalonia board. Ship shows the followed pilot, ship, location, current warning and status cards for Route, Orders, Deadlines and Fight. The status icon opens the board, mutes alerts, pairs a phone or quits.
-- Paired phones can receive selected away notifications. Manage devices in **Settings → Phone** and delivery in **Settings → Alerts**.
-- Removed the Windows Forms board, its renderer and the unfinished Abyss feature. Use `--desktop` for the board or `--render-desktop` for sample screens.
+### Phone
+- **Notifications from the phone board, with no extra app.** Over Tailscale with HTTPS on (**Settings → Phone → Enable HTTPS**), tap the bell on the phone. On an iPhone, add the board to the Home Screen first. ntfy still works.
+- The board ends its Tailscale HTTPS sharing when you stop sharing or quit, and refuses requests that arrive through Tailscale Funnel.
+- Deadlines for different pilots no longer replace each other in notifications, and ntfy links open the address your phone is paired with.
+
+### Signing in
+- Signing in from the board asks once per character, including permission to set your destination and to open orders and contracts in EVE. An assistant still asks separately before it can send mail or change fittings, contacts, fleets or calendar replies.
+- On macOS, saved logins are kept in the Keychain.
+- Cancelling a sign-in cancels it, so the next one is not blocked.
+
+### Route, Trading and Fights
+- **Stop watch** only clears the watch it shows. A waypoint confirmation is tied to the login it was made with.
+- If EVE accepts only part of a waypoint change, Route shows which waypoints were set and whether the previous route was restored. Quitting waits for that to finish.
+- Opening an order or contract in EVE is cancelled if you switch pilot or contract before it is sent.
+- Trading keeps your pilot, tab and period when you click **Trading** again, and an expired price recommendation clears straight away.
+- The net-worth sparkline stays inside its card.
+
+### Alerts
+- Desktop notifications on all three systems, with **Stop** on a reroute. The notification does not take focus from the game.
+- **Watch EVE clipboard** and voice commands are Windows only. Elsewhere, use **Analyze clipboard**.
+- Linux finds EVE logs under Steam and Wine prefixes; **Settings → Diagnostics** shows when logs are missing.
+
+### Removed
+- The unfinished Abyss feature and its experimental HUD recorder. Neither is part of this or any later public release.
+- The `--tray` and `--render-ui` options. Use `--desktop` for the board and `--render-desktop` for sample screens.
 
 ## 1.0.1 — 2026-12-03
 
