@@ -37,11 +37,30 @@ public sealed class DesktopBoardTests
         Assert.Equal((2L, 6L), fresh.Key);
         Assert.Equal("Demo Trader", fresh.Cells[1].Bottom);
         Assert.Equal(2800.ToString("N0"), fresh.Facts[0]);
+        Assert.Contains(row.Station, fresh.Cells[1].Tip);
+        Assert.Contains($"{row.Price:N2} ISK", fresh.Cells[3].Tip);
+        Assert.Contains(EveTime.Stamp(row.ExpiresAt.UtcDateTime), fresh.Cells[4].Tip);
         Assert.NotNull(fresh.Quote.Price);
         var expired = OrderProjection.Build(row, Now.AddMinutes(5), true, 43_000m);
         Assert.Null(expired.Quote.Price);
         Assert.Equal("—", expired.Facts[0]);
         Assert.Equal("—", expired.Facts[2]);
+    }
+
+    [Fact]
+    public void ReleaseNotesUseCurrentNavigation()
+    {
+        var changelog = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md"));
+        var releaseSection = changelog.Replace("\r\n", "\n")
+            .Split("\n## ")
+            .Single(section => section.StartsWith("1.0.0 ", StringComparison.Ordinal));
+        var releaseNotes = releaseSection.Split('\n', 2).ElementAtOrDefault(1) ?? string.Empty;
+        Assert.Contains("Timers holds deadlines, order exceptions, and contract matches", releaseNotes);
+        Assert.Contains("Route → Mission", releaseNotes);
+        Assert.Contains("Fights lists encounters", releaseNotes);
+        Assert.DoesNotContain("Alerts holds", releaseNotes);
+        Assert.DoesNotContain("Contracts holds", releaseNotes);
+        Assert.DoesNotContain("tank estimate", releaseNotes);
     }
 
     [Fact]
@@ -60,6 +79,10 @@ public sealed class DesktopBoardTests
     {
         const string origin = "https://board.demo.ts.net";
         var state = PhoneProjection.Build(true, true, true, null, origin, "0427", "example");
+        var loopback = PhoneProjection.Build(true, true, true, null, null, "0427", "example", 8790);
+        Assert.Equal("http://localhost:8790/#pair=example", loopback.LocalUrl?.AbsoluteUri);
+        Assert.Null(loopback.PairUrl);
+        Assert.Null(state.LocalUrl);
         Assert.Equal(origin, state.Address);
         Assert.Equal(origin + "/#pair=example", state.PairUrl);
         Assert.Null(PhoneProjection.Build(true, false, true, null, origin, "0427", "example").PairUrl);

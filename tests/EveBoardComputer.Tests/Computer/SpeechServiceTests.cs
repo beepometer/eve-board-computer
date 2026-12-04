@@ -7,7 +7,7 @@ namespace EveBoardComputer.Tests.Computer;
 public sealed class SpeechServiceTests
 {
     [Fact]
-    public void TrayMuteExpiresWithoutChangingSpeechPreferences()
+    public void DesktopMuteExpiresWithoutChangingSpeechPreferences()
     {
         using var settings = new SettingsStore(null);
         settings.Update(c => c.Voice = true);
@@ -55,7 +55,7 @@ public sealed class SpeechServiceTests
     }
 
     [Theory]
-    [InlineData("tray")]
+    [InlineData("desktop")]
     [InlineData("computer")]
     public async Task DisabledAudioHasNoSessionAndReenablingStartsWithAnEmptyQueue(string host)
     {

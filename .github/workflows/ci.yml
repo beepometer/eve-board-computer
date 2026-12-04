@@ -51,7 +51,6 @@ jobs:
         run: dotnet test tests/EveBoardComputer.Tests --configuration Release --filter FullyQualifiedName~DesktopBoardTests
 
   windows-tests:
-    # Windows-only app (WinForms tray, System.Speech, DPAPI)
     runs-on: windows-latest
 
     steps:

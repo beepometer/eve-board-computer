@@ -1,6 +1,9 @@
+#if WINDOWS
 using System.Runtime.InteropServices;
 using System.Speech.Recognition;
-using System.Windows.Forms;
+using Avalonia.Input;
+using Avalonia.Win32.Input;
+using EveBoardComputer.Desktop;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
@@ -8,7 +11,7 @@ using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace EveBoardComputer.Tray;
+namespace EveBoardComputer.Setup;
 
 /// <summary>
 /// Opt-in voice commands: press the hotkey (it goes to this app, never to EVE), say a short
@@ -16,10 +19,11 @@ namespace EveBoardComputer.Tray;
 /// grammar of known phrases, so it is fast, private and never mishears free text as an order.
 /// Nothing here acts in the game: the commands only ask the computer for information or mute it.
 /// </summary>
-internal sealed class VoiceCommands : NativeWindow, IDisposable
+internal sealed class VoiceCommands : IVoiceCommands
 {
     private const int WmHotkey = 0x0312;
     private const int HotkeyId = 0xEBC1;
+    private readonly WindowsMessageWindow _window;
     private readonly BoardComputer _computer;
     private readonly IServiceProvider _services;
     private SpeechRecognitionEngine? _engine;
@@ -61,31 +65,27 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     {
         _services = services;
         _computer = services.GetRequiredService<BoardComputer>();
-        CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
+        _window = new((message, param, _) =>
+        {
+            if (message == WmHotkey && param == HotkeyId) Listen();
+        });
         Rebind();
     }
 
     /// <summary>Register (or drop) the hotkey to match the settings.</summary>
-    internal void Rebind()
+    public void Rebind()
     {
         var c = _computer.Config;
-        if (Handle == IntPtr.Zero || _hotkey == c.VoiceCommandHotkey) return;
-        UnregisterHotKey(Handle, HotkeyId);
+        if (_window.Handle == IntPtr.Zero || _hotkey == c.VoiceCommandHotkey) return;
+        UnregisterHotKey(_window.Handle, HotkeyId);
         _hotkey = c.VoiceCommandHotkey;
         if (ParseHotkey(_hotkey) is not { } hk)
         {
             _computer.Announce(1, "status", "Invalid push-to-talk hotkey.");
             return;
         }
-        if (!RegisterHotKey(Handle, HotkeyId, hk.Modifiers | 0x4000 /* MOD_NOREPEAT */, hk.Key))
+        if (!RegisterHotKey(_window.Handle, HotkeyId, hk.Modifiers | 0x4000 /* MOD_NOREPEAT */, hk.Key))
             _computer.Announce(1, "status", $"{_hotkey} is in use. Choose another shortcut.");
-    }
-
-    protected override void WndProc(ref Message m)
-    {
-        if (m.Msg == WmHotkey && (int)m.WParam == HotkeyId)
-            Listen();
-        base.WndProc(ref m);
     }
 
     private void Listen()
@@ -252,7 +252,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         uint mods = 0;
-        Keys? key = null;
+        uint? key = null;
         foreach (var part in text.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             switch (part.ToLowerInvariant())
@@ -264,13 +264,15 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
                 default:
                     if (key is not null) return null;
                     if (part.Length == 1 && char.IsAsciiDigit(part[0]))
-                        key = Keys.D0 + (part[0] - '0');
-                    else if (!char.IsAsciiLetter(part[0]) || part.Contains(',') || !Enum.TryParse<Keys>(part, true, out var k)
-                        || !Enum.IsDefined(k) || (uint)k is <= 0x06 or > 0xff
-                        || k is Keys.ShiftKey or Keys.ControlKey or Keys.Menu or Keys.LWin or Keys.RWin
-                            or Keys.LShiftKey or Keys.RShiftKey or Keys.LControlKey or Keys.RControlKey or Keys.LMenu or Keys.RMenu)
-                        return null;
-                    else key = k;
+                        key = part[0];
+                    else if (!char.IsAsciiLetter(part[0]) || part.Contains(',') || !Enum.TryParse<Key>(part, true, out var k)
+                        || !Enum.IsDefined(k)) return null;
+                    else
+                    {
+                        var vk = KeyInterop.VirtualKeyFromKey(k);
+                        if (vk is <= 6 or > 255 or 0x10 or 0x11 or 0x12 or 0x5b or 0x5c or (>= 0xa0 and <= 0xa5)) return null;
+                        key = (uint)vk;
+                    }
                     break;
             }
         }
@@ -281,10 +283,10 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     {
         _disposed = true;
         _engine?.Dispose();
-        if (Handle != IntPtr.Zero)
+        if (_window.Handle != IntPtr.Zero)
         {
-            UnregisterHotKey(Handle, HotkeyId);
-            DestroyHandle();
+            UnregisterHotKey(_window.Handle, HotkeyId);
+            _window.Dispose();
         }
     }
 
@@ -294,3 +296,4 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hwnd, int id);
 }
+#endif

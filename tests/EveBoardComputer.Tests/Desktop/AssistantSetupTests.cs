@@ -1,7 +1,7 @@
+#if WINDOWS
 using System.Diagnostics;
-using EveBoardComputer.Tray;
 
-namespace EveBoardComputer.Tests.Tray;
+namespace EveBoardComputer.Tests.Desktop;
 
 [Trait("Platform", "Windows")]
 public sealed class AssistantSetupTests
@@ -17,7 +17,7 @@ public sealed class AssistantSetupTests
             Assert.Equal(shim, AssistantSetup.FindCli("codex", directory.FullName));
 
             const string exe = @"C:\Apps\100%PATH%! & EVE Board Computer\eve-board-computer-mcp.exe";
-            var start = AssistantSetup.StartInfo(shim, exe, claude: false);
+            var start = AssistantSetup.StartInfo(shim, new AssistantSetup.Command(exe, [], true), claude: false);
             start.RedirectStandardOutput = true;
             using var process = Process.Start(start)!;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -35,10 +35,11 @@ public sealed class AssistantSetupTests
     {
         const string cli = @"C:\Apps\CLI\claude.exe";
         var exe = AssistantSetup.LauncherPath;
-        var start = AssistantSetup.StartInfo(cli, exe, claude: true);
+        var start = AssistantSetup.StartInfo(cli, new AssistantSetup.Command(exe, [], true), claude: true);
 
         Assert.Equal(cli, start.FileName);
         Assert.Equal(Path.Combine(AppContext.BaseDirectory, "eve-board-computer-mcp.exe"), exe);
         Assert.Equal(["mcp", "add", "--scope", "user", "eve-board-computer", "--", exe], start.ArgumentList);
     }
 }
+#endif

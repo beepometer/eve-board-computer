@@ -1,4 +1,4 @@
-# Linux preview
+# Linux
 
 Download `eve-board-computer-linux-x64.tar.gz` from [GitHub Releases](https://github.com/beepometer/eve-board-computer/releases/latest). The archive contains the .NET runtime for x86-64 Linux with glibc.
 
@@ -8,7 +8,7 @@ cd eve-board-computer-linux-x64
 ./install.sh
 ```
 
-Open **EVE Board Computer** from the desktop menu. The installed executable is at `~/.local/bin/eve-board-computer`. Use `--mcp` for an assistant or `--computer` for the headless engine.
+Open **EVE Board Computer** from the desktop menu. The first-run Setup card opens character sign-in, phone pairing and assistant setup. The installed executable is at `~/.local/bin/eve-board-computer`. Use `--mcp` for an assistant or `--computer` for the headless engine.
 
 To run directly from the extracted folder, create the user data directory before starting the board.
 

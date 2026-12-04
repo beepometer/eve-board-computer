@@ -47,7 +47,7 @@ case ${1:-install} in
         exec_path=$(desktop_exec_path "$app_dir/eve-board-computer")
         while IFS= read -r line; do
             case $line in
-                Exec=*) printf 'Exec=%s --desktop\n' "$exec_path" ;;
+                Exec=*) printf 'Exec=%s\n' "$exec_path" ;;
                 *) printf '%s\n' "$line" ;;
             esac
         done < "$app_dir/$id.desktop" > "$desktop"

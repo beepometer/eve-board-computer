@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using EveBoardComputer.Setup;
 using EveBoardComputer;
 using EveBoardComputer.Computer;
 using EveBoardComputer.WebUi;
@@ -6,41 +7,25 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Text.Json;
 
-// Modes:
-//   (double-click, no args)        → tray app: the board computer with a menu in the notification area
-//   --mcp                          → MCP server over stdio, started by eve-board-computer-mcp.exe
-//   stdin pipe, no mode flag       → MCP server over stdio (direct launches)
-//   --computer                     → headless board computer, no tray, no MCP
-//   --computer --on-demand         → the same, started by the MCP process when no engine answered;
-//                                    exits if another engine host is active, steps aside when the tray starts
-//   --pair-phone (Mac)             → get a one-time PIN from the active engine
-var renderIndex = Array.IndexOf(args, "--render-desktop");
-var desktopMode = !args.Contains("--mcp") && (args.Contains("--desktop") || renderIndex >= 0
-    || args.Length == 0 && EveBoardComputer.Setup.MacBoard.Bundled);
-if (desktopMode && renderIndex >= 0 && renderIndex + 1 >= args.Length)
-{
-    Console.Error.WriteLine("--render-desktop requires an output folder.");
-    return 2;
-}
 #if WINDOWS
-var mcpMode = args.Contains("--mcp") || (!desktopMode && !args.Contains("--tray") && !args.Contains("--computer") && EveBoardComputer.Tray.StdIo.InputIsPipe());
-var trayMode = !desktopMode && !mcpMode && !args.Contains("--computer");
+const bool linuxSession = false;
+var redirected = EveBoardComputer.Setup.StdIo.InputIsRedirected();
 #else
-if (args.Any(a => a is "--tray" or "--render-ui" or "--render-web" or "--serve-web"))
-{
-    Console.Error.WriteLine("Use --computer or --mcp on macOS.");
-    return 2;
-}
-var mcpMode = args.Contains("--mcp") || (!desktopMode && !args.Contains("--computer") && Console.IsInputRedirected);
-const bool trayMode = false;
-var pairPhone = args.Contains("--pair-phone");
-if (pairPhone) args = args.Where(a => a != "--pair-phone").ToArray();
+var linuxSession = OperatingSystem.IsLinux() && (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY"))
+    || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")));
+var redirected = Console.IsInputRedirected && !(linuxSession && new FileInfo("/proc/self/fd/0").LinkTarget == "/dev/null");
 #endif
+LaunchOptions options;
+try { options = LaunchOptions.Parse(args, OperatingSystem.IsWindows() || linuxSession, redirected); }
+catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message); return 2; }
+if (options.Mode == LaunchMode.RenderWeb) return WebUiDemo.Render(options.Folder!);
+if (options.Mode == LaunchMode.ServeWeb) return WebUiDemo.Serve(options.Minutes);
+var desktopMode = options.Mode is LaunchMode.Desktop or LaunchMode.RenderDesktop;
 
 // Settings (appsettings.json) live next to the executable, whatever the working directory is
 var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
 {
-    Args = args,
+    Args = options.Configuration,
     ContentRootPath = AppContext.BaseDirectory
 });
 builder.Logging.AddConsole(consoleLogOptions =>
@@ -49,44 +34,41 @@ builder.Logging.AddConsole(consoleLogOptions =>
     consoleLogOptions.LogToStandardErrorThreshold = LogLevel.Trace;
 });
 DataPaths.Current = new DataPathOptions(builder.Configuration["DataPath"], builder.Environment.ContentRootPath);
-#if !WINDOWS
 try
 {
-    var pipe = EngineChannel.PipeName;
     var folder = Composition.ResolveComputerFolder(builder.Configuration["Computer:DataPath"],
         DataPaths.Current, builder.Environment.ContentRootPath);
-    if (pairPhone) return await PairPhoneAsync(pipe, EngineScope.ForFolder(DataPaths.Current, folder));
+    if (options.Mode == LaunchMode.PairPhone) return await PairPhoneAsync(EngineChannel.PipeName, EngineScope.ForFolder(DataPaths.Current, folder));
+#if !WINDOWS
     DataPathOptions.EnsurePrivateRoot(DataPaths.Root);
     DataPathOptions.EnsurePrivateRoot(folder);
+#endif
 }
 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 {
     Console.Error.WriteLine(ex.Message);
     return 1;
 }
-#endif
 #if WINDOWS
-if (trayMode)
-    builder.AddTray();
-if (desktopMode && renderIndex < 0)
+if (options.Mode == LaunchMode.Desktop)
 {
-    builder.Services.AddSingleton<Func<EveBoardComputer.Desktop.IVoiceCommands>>(sp => () => new EveBoardComputer.Setup.WindowsBoardVoice(sp));
+    builder.Services.AddSingleton<Func<EveBoardComputer.Desktop.IVoiceCommands>>(sp => () => new EveBoardComputer.Setup.VoiceCommands(sp));
     builder.Services.AddSingleton<EveBoardComputer.Desktop.IClipboardWatch>(sp =>
         EveBoardComputer.Setup.WindowsClipboardWatch.Listen(sp, sp.GetRequiredService<ILogger<EveBoardComputer.Setup.WindowsClipboardWatch>>())!);
 }
 #endif
-if (desktopMode && renderIndex < 0) builder.Logging.AddProvider(new FileLoggerProvider(Path.Combine(DataPaths.Root, "app.log")));
-// Data folder (DataPathOptions) and the downloaded data sets' caches, shared by the engine, tools and tray
+if (options.Mode == LaunchMode.Desktop) builder.Logging.AddProvider(new FileLoggerProvider(Path.Combine(DataPaths.Root, "app.log")));
+// Data folder (DataPathOptions) and the downloaded data sets' caches, shared by the engine, tools and desktop
 EveBoardComputer.Sde.StaticDataServices.AddDataServices(builder.Services, DataPaths.Current);
 
 // Each mode composes what it needs (see Composition)
-if (desktopMode && renderIndex >= 0)
+if (options.Mode == LaunchMode.RenderDesktop)
     builder.Services.AddSingleton<TimeProvider>(new EveBoardComputer.Desktop.RenderClock());
 builder.AddEveCore();
-if (!mcpMode)
+if (options.Mode != LaunchMode.Mcp)
 {
-    // The engine host: tray or --computer. The web control center lives here, never in the MCP process.
-    builder.AddBoardComputerEngine(host: trayMode || desktopMode ? "tray" : "computer", exitIfPassive: !trayMode && !desktopMode && args.Contains("--on-demand"));
+    // The engine host: desktop or --computer. The web control center lives here, never in the MCP process.
+    builder.AddBoardComputerEngine(host: desktopMode ? "desktop" : "computer", exitIfPassive: options.OnDemand);
     builder.AddWebUi();
 }
 else
@@ -98,15 +80,10 @@ else
 
 var host = builder.Build();
 if (desktopMode)
-    return EveBoardComputer.Desktop.DesktopHost.Run(host, renderIndex >= 0 ? args[renderIndex + 1] : null);
-#if WINDOWS
-if (trayMode)
-    return EveBoardComputer.Tray.TrayApp.Run(host);
-#endif
+    return EveBoardComputer.Desktop.DesktopHost.Run(host, options.Folder);
 await host.RunAsync();
 return 0;
 
-#if !WINDOWS
 static async Task<int> PairPhoneAsync(string pipe, EngineScope scope)
 {
     try
@@ -131,4 +108,3 @@ static async Task<int> PairPhoneAsync(string pipe, EngineScope scope)
     }
     return 1;
 }
-#endif

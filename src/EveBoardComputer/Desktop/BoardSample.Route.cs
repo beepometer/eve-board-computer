@@ -7,7 +7,7 @@ namespace EveBoardComputer.Desktop;
 
 internal static partial class BoardSample
 {
-    // The rule's expiry and match are absolute UTC labels in the WinForms reference.
+    // The rule's expiry and match are absolute UTC labels in the sample fixture.
     private static readonly DateTime AssistantWatchAt = new(2026, 12, 4, 8, 19, 0, DateTimeKind.Utc);
 
     internal sealed record RouteExample(string Origin, string Destination, Galaxy.RoutePreference Preference,

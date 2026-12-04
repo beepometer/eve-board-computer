@@ -250,8 +250,8 @@ public sealed class AuthTests : IDisposable
         Assert.Equal("old-access", (await mcp.GetAuthAsync(1, default)).AccessToken);
 
         using var trayHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("upgraded", scopes: scopes))));
-        var tray = new EveSsoService(options, new TokenStore(options, null), trayHttp, NullLogger<EveSsoService>.Instance);
-        var upgraded = await tray.ExchangeCodeAsync("code", "verifier", default, 1, scopes, original.GrantId);
+        var desktop = new EveSsoService(options, new TokenStore(options, null), trayHttp, NullLogger<EveSsoService>.Instance);
+        var upgraded = await desktop.ExchangeCodeAsync("code", "verifier", default, 1, scopes, original.GrantId);
 
         var access = await mcp.GetAuthAsync(1, default);
         Assert.Equal(scopes, JwtClaims.Parse(access.AccessToken, "client-123").Scopes);

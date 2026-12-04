@@ -3,48 +3,63 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Windows.Forms;
 using EveBoardComputer.Desktop;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Setup;
 
-internal sealed class WindowsBoardVoice(IServiceProvider services) : IVoiceCommands
-{
-    private readonly Tray.VoiceCommands _commands = new(services);
-    public void Rebind() => _commands.Rebind();
-    public void Dispose() => _commands.Dispose();
-}
-
-internal sealed class WindowsClipboardWatch : NativeWindow, IClipboardWatch, IDisposable
+internal sealed class WindowsClipboardWatch : IClipboardWatch, IDisposable
 {
     private readonly FollowedClipboard _copies;
     private readonly CancellationTokenSource _stop = new();
-    private WindowsClipboardWatch(BoardData data) => _copies = new(data, GetClipboardSequenceNumber, Clipboard.GetText);
+    private readonly WindowsMessageWindow _window;
+    private WindowsClipboardWatch(BoardData data)
+    {
+        _copies = new(data, GetClipboardSequenceNumber, ReadText);
+        _window = new((message, _, _) =>
+        {
+            if (message == 0x031D && !_stop.IsCancellationRequested) Copied();
+        });
+    }
 
     internal static WindowsClipboardWatch? Listen(IServiceProvider services, ILogger log)
     {
-        var watch = new WindowsClipboardWatch(new(services, null));
+        WindowsClipboardWatch? watch = null;
         try
         {
-            watch.CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
-            if (!AddClipboardFormatListener(watch.Handle)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            watch = new(new(services, null));
+            if (!AddClipboardFormatListener(watch._window.Handle)) throw new Win32Exception(Marshal.GetLastWin32Error());
             return watch;
         }
         catch (Exception ex) when (ex is Win32Exception or UnauthorizedAccessException)
         {
             log.LogInformation(ex, "Clipboard listener unavailable");
-            watch.Dispose();
+            watch?.Dispose();
             return null;
         }
     }
 
     public bool Enabled { get => _copies.Enabled; set => _copies.Enabled = value; }
 
-    protected override void WndProc(ref Message m)
+    private string ReadText()
     {
-        if (m.Msg == 0x031D && !_stop.IsCancellationRequested) Copied();
-        base.WndProc(ref m);
+        if (!OpenClipboard(_window.Handle)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            var data = GetClipboardData(13); // CF_UNICODETEXT
+            if (data == 0) return "";
+            var pointer = GlobalLock(data);
+            if (pointer == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                var length = checked((int)(GlobalSize(data) / sizeof(char)));
+                var text = Marshal.PtrToStringUni(pointer, length);
+                int end = text.IndexOf('\0');
+                return end < 0 ? text : text[..end];
+            }
+            finally { GlobalUnlock(data); }
+        }
+        finally { CloseClipboard(); }
     }
 
     private void Copied()
@@ -71,10 +86,17 @@ internal sealed class WindowsClipboardWatch : NativeWindow, IClipboardWatch, IDi
     {
         if (_stop.IsCancellationRequested) return;
         _stop.Cancel();
-        if (Handle != 0) { RemoveClipboardFormatListener(Handle); DestroyHandle(); }
+        RemoveClipboardFormatListener(_window.Handle);
+        _window.Dispose();
         _stop.Dispose();
     }
 
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(nint owner);
+    [DllImport("user32.dll")] private static extern bool CloseClipboard();
+    [DllImport("user32.dll")] private static extern nint GetClipboardData(uint format);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern nint GlobalLock(nint data);
+    [DllImport("kernel32.dll")] private static extern nuint GlobalSize(nint data);
+    [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(nint data);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool AddClipboardFormatListener(nint hwnd);
     [DllImport("user32.dll")] private static extern bool RemoveClipboardFormatListener(nint hwnd);
     [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 
 namespace EveBoardComputer;
 
@@ -14,7 +13,7 @@ internal static class AssistantSetup
     }
 
     internal static Command CurrentCommand() => ForLaunch(OperatingSystem.IsWindows(), Environment.ProcessPath!,
-        Assembly.GetEntryAssembly()?.Location, LauncherPath);
+        Setup.StartupCommand.EntryAssembly, LauncherPath);
 
     internal static Command ForLaunch(bool windows, string process, string? assembly, string launcher)
     {
@@ -41,9 +40,6 @@ internal static class AssistantSetup
         }
         return null;
     }
-
-    internal static ProcessStartInfo StartInfo(string cli, string launcher, bool claude)
-        => StartInfo(cli, new Command(launcher, [], true), claude);
 
     internal static ProcessStartInfo StartInfo(string cli, Command command, bool claude)
     {

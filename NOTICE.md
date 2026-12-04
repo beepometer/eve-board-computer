@@ -51,6 +51,8 @@ EVE Board Computer's source code is MIT-licensed (see [LICENSE](LICENSE)). Its b
 
 QRCoder 1.9.0 (MIT) provides the pairing PNG on all desktop targets. The release uses the native assets for its runtime identifier.
 
+The Windows, macOS and Linux boards use Avalonia and SkiaSharp. The headless phone renderer also uses SkiaSharp to crop Chromium output.
+
 ## Optional push
 
 - Away push sends selected alerts to the pilot's configured **ntfy** topic.

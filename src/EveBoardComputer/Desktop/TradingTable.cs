@@ -9,7 +9,7 @@ using static EveBoardComputer.Desktop.BoardControls;
 
 namespace EveBoardComputer.Desktop;
 
-internal sealed record TradingColumn(string Name, int Weight, bool Right = false);
+internal sealed record TradingColumn(string Name, int Weight, bool Right = false, string? Tip = null);
 internal sealed record TradingCell(string Text, string? Detail = null, string? Tone = null,
     string? Secondary = null, string? SecondaryTone = null, bool Wrap = false);
 
@@ -78,7 +78,7 @@ internal sealed class TradingTable<TRow, TKey>(string name, Func<TRow, TKey> key
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             button.Padding = new Thickness(8, 0, column.Right ? 23 : 8, 0);
             button.BorderThickness = new Thickness(0);
-            ToolTip.SetTip(button, column.Name);
+            ToolTip.SetTip(button, column.Tip ?? column.Name);
             return button;
         }).ToArray());
     }

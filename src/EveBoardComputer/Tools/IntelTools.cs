@@ -132,7 +132,7 @@ public static class IntelTools
             if (targets.Length == 0)
                 throw new ArgumentException("Give at least one name.", nameof(names));
             var list = new System.Text.Json.Nodes.JsonArray(targets.Select(name => (System.Text.Json.Nodes.JsonNode)name).ToArray());
-            // Apply inside the engine so a concurrent tray edit is preserved.
+            // Apply inside the engine so a concurrent desktop edit is preserved.
             var key = op == "add" ? "_redlistAdd" : "_redlistRemove";
             var settings = await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { [key] = list }, ct, McpAssistant.Actor(server));
             return new { action = op, requested = targets.Length, total = settings.RedList.Count };

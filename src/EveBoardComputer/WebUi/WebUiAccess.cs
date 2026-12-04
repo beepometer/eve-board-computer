@@ -199,7 +199,7 @@ public static class WebUiAccess
     {
         lock (Gate)
         {
-            // The tray may have shown the roster before taking over from another engine.
+            // The desktop may have shown the roster before taking over from another engine.
             _sessions = null;
             LiveSessions(DateTime.UtcNow);
         }

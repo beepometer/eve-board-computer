@@ -105,7 +105,7 @@ public static class StaticDataServices
 {
     /// <summary>
     /// The data folder options and one instance of every data-set cache, shared by the engine, the tools and
-    /// the tray. With the process-wide <see cref="DataPaths.Current"/> these also back the static helpers
+    /// the desktop. With the process-wide <see cref="DataPaths.Current"/> these also back the static helpers
     /// kept for compatibility (<see cref="DangerBaseline.Load"/>, <see cref="WormholeData.Load"/>).
     /// Needs <see cref="SdeService"/> registered.
     /// </summary>

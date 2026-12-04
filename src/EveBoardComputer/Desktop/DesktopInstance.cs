@@ -4,10 +4,9 @@ namespace EveBoardComputer.Desktop;
 
 internal static class DesktopInstance
 {
-    // The Windows mutex and auto-reset event are also used by the default WinForms host.
     internal static int Run(string name, Action show, Func<int> start)
     {
-        using var single = new Mutex(true, OperatingSystem.IsWindows() ? @"Local\" + name + "Tray"
+        using var single = new Mutex(true, OperatingSystem.IsWindows() ? @"Local\" + name + "Desktop"
             : $"{name}Desktop-{Environment.UserName}", out var first);
         var pipe = $"{name}-desktop-{Environment.UserName}";
         using var signal = OperatingSystem.IsWindows()

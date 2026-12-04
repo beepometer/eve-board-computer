@@ -16,7 +16,7 @@ internal static partial class BoardSample
         "trading-haul-plan" => TradingOpportunitySample.Plan(now, false, false),
         "trading-haul-saved-only" => TradingOpportunitySample.Plan(now, true, false),
         "trading-haul-below-floor" => TradingOpportunitySample.Plan(now, false, true),
-        // The route card includes the absolute timestamp from the WinForms reference.
+        // The route card includes the absolute timestamp from the sample fixture.
         "trading-haul-plan-route" => TradingOpportunitySample.Plan(new(2026, 12, 4, 8, 19, 0, DateTimeKind.Utc), false, true),
         _ => null
     };

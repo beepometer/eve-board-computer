@@ -7,6 +7,8 @@ using Avalonia.Headless;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Auth;
+using Microsoft.Extensions.DependencyInjection;
 using EveBoardComputer.Desktop;
 using EveBoardComputer.Tests.Computer.Replay;
 using EveBoardComputer.WebUi;
@@ -140,6 +142,7 @@ public sealed class FlightBoardTests
             Assert.Equal(3 * EncounterRow.RowHeight, list.Bounds.Height);
             var graph = Assert.Single(window.GetVisualDescendants().OfType<DamageGraph>());
             Assert.Equal("Logged damage by seconds since first contact", AutomationProperties.GetName(graph));
+            Assert.Equal(Avalonia.Automation.Peers.AutomationControlType.Image, AutomationProperties.GetControlTypeOverride(graph));
             Assert.Equal(list.Bounds.Width - 32, graph.Bounds.Width);
             var last = list.Items.OfType<EncounterRow>().Last();
             list.SelectedItem = last;
@@ -355,6 +358,124 @@ public sealed class FlightBoardTests
         Assert.Equal(url, TimerEventProjection.Build(alert).KillLink!.AbsoluteUri);
         Assert.Null(TimerEventProjection.Build(alert with { Url = "https://example.com/kill/123/" }).KillLink);
     }
+
+    [Fact]
+    public Task ShipWarningOpensItsEvent() => OnBoard("ship", "Ship", (_, window) =>
+    {
+        Click(Button(window, "Details"));
+        window.UpdateLayout();
+        Assert.Contains("Timers, selected", Rail(window, "Timers"));
+        Assert.Contains("Likely gate camp", Labels(window));
+        Assert.Contains("Event", Labels(window));
+    });
+
+    [Fact]
+    public async Task ShipShowsLastKnownNamedHullAfterAnOfflineReadOrFailedRecheck()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopBoardTests));
+        await session.Dispatch(async () =>
+        {
+            var (esi, http) = TestEsiClientFactory.Create();
+            http.QueueJsonResponse(new { ship_type_id = 34317, ship_item_id = 1, ship_name = "Demo Ship" },
+                expiresIn: TimeSpan.FromMinutes(-1));
+            http.Queue404();
+            using var replay = new ReplayEngine(Now, new(), esi, configure: builder =>
+            {
+                builder.AddWebUi();
+                builder.Services.AddSingleton(new SsoOptions { ClientId = "ship-test", TokenFile = builder.Configuration["EveSso:TokenFile"] });
+            });
+            var pilot = new StoredCharacter(42, "Pilot", "refresh", ["esi-location.read_ship_type.v1"], Now);
+            replay.Get<TokenStore>().Upsert(pilot);
+            replay.Get<EveSsoService>().SeedAccessToken(42, "test", TimeSpan.FromMinutes(20));
+            var map = ReplayEngine.Sde();
+            map.Types[34317] = new("Confessor", 0, true, null);
+            replay.Pilot.SetSde(map);
+            replay.Pilot.SetWho(pilot);
+            var data = new BoardData(replay.Services, null);
+            await data.Roster.RefreshAsync(true);
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var quit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var engine = replay.Get<SettingsStore>().Ownership.RunAsync($"ship-test-{Guid.NewGuid():N}", TimeSpan.Zero,
+                () => { }, _ => { ready.SetResult(); return quit.Task; }, CancellationToken.None);
+            try
+            {
+                Assert.Same(ready.Task, await Task.WhenAny(ready.Task, engine).WaitAsync(TimeSpan.FromSeconds(10)));
+                Task reading = Task.CompletedTask;
+                var page = new ShipPage(data, _ => { }, _ => { }, (_, _, _) => { }, read => reading = read(), _ => { }, default);
+                var view = new Window { Content = page.View };
+                try
+                {
+                    view.Show();
+                    await Check("Confessor · Demo Ship · Last known");
+                    replay.Pilot.SetOnline(true);
+                    await Check("Confessor · Demo Ship");
+                    replay.Time.Advance(TimeSpan.FromSeconds(31));
+                    await Check("Confessor · Demo Ship · Last known");
+                    Assert.Equal(2, http.Requests.Count);
+                }
+                finally { view.Close(); }
+
+                async Task Check(string expected)
+                {
+                    page.Refresh();
+                    await reading;
+                    page.Refresh();
+                    view.UpdateLayout();
+                    Assert.Contains(expected, Labels(view));
+                }
+            }
+            finally { quit.TrySetResult(); await engine; }
+        }, CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData("ship-docked-confessor", "Docked")]
+    [InlineData("ship-quiet", "In space")]
+    [InlineData("ship-muted", "Muted until")]
+    public Task QuietShipShowsPositionAndMute(string sample, string expected) => OnBoard(sample, "Ship", (_, window) =>
+    {
+        window.UpdateLayout();
+        Assert.Contains(Labels(window), text => text.StartsWith(expected, StringComparison.Ordinal));
+        Assert.DoesNotContain("No active alerts", Labels(window));
+    });
+
+    [Fact]
+    public Task RerouteStopNamesItsActionOnShip() => OnBoard("ship-reroute-auto", "Ship", (_, window) =>
+        Assert.Equal("Stop auto reroute", AutomationProperties.GetName(Button(window, "Stop"))));
+
+    [Theory]
+    [InlineData("evidence")]
+    [InlineData("security")]
+    public Task DeclinedReroutePlacesTheReasonImmediatelyBelowTheTitle(string sample) => OnBoard("ship", "Ship", (_, _) =>
+    {
+        var cue = BoardSample.Reroute(sample);
+        var notice = BoardNotice.From(cue);
+        var body = (StackPanel)notice.Card(() => { }, () => { }).Child!;
+        Assert.Equal(cue.Title, ((TextBlock)((Grid)body.Children[0]).Children[0]).Text);
+        Assert.Equal(cue.Reason, ((TextBlock)body.Children[1]).Text);
+        Assert.StartsWith(cue.Place, ((TextBlock)body.Children[2]).Text);
+        Assert.StartsWith(cue.Reason + "\n", notice.NativeBody);
+    });
+
+    [Theory]
+    [InlineData("ship-quiet", "Ship")]
+    [InlineData("first-run", "Setup")]
+    public Task ShipAndSetupUseTheCenteredCardColumn(string sample, string label) => OnBoard(sample, "Ship", (_, window) =>
+    {
+        double? initial = null;
+        foreach (var width in new[] { 888, 1188 })
+        {
+            var shell = (Grid)window.Content!;
+            var viewport = new Size(width, 608);
+            shell.Measure(viewport);
+            shell.Arrange(new Rect(viewport));
+            var card = window.GetVisualDescendants().OfType<TextBlock>().Where(t => t.Text == label)
+                .SelectMany(t => t.GetVisualAncestors().OfType<Border>()).First(b => b.Bounds.Width == BoardControls.PageWidth);
+            var left = card.TranslatePoint(default, window)!.Value.X;
+            if (initial.HasValue) Assert.Equal(initial.Value + 150, left);
+            initial = left;
+        }
+    });
 
     private static async Task OnBoard(string sample, string page, Action<BoardComputer, BoardWindow> check)
     {

@@ -26,8 +26,8 @@ internal sealed class TradingPerformancePage
         _editBasis = editBasis;
         _trades.Initialize();
         _closed.Initialize();
-        _trades.Columns([new("Item", 220), new("Bought / sold", 137, true), new("Basis %", 80, true),
-            new("Gross", 91, true), new("Fees", 89, true), new("Net", 91, true)], 33,
+        _trades.Columns([new("Item", 220), new("Bought / sold", 137, true), new("Basis %", 80, true, "Sales with a known cost basis"),
+            new("Gross", 91, true, "ISK"), new("Fees", 89, true, "Attributed fees · ISK"), new("Net", 91, true, "ISK")], 33,
             column => { ChangeSort(ref _tradeSort, ref _tradeDescending, column); ShowTrades(); },
             verticalPadding: 6, firstCellInset: 22);
         _closed.Columns([new("Item", 176), new("Side", 66), new("Closed", 71, true), new("Volume filled %", 126, true),

@@ -88,7 +88,10 @@ def smoke(executable, launcher, workspace, screenshots):
     for png in pngs:
         with png.open("rb") as stream:
             assert stream.read(8) == b"\x89PNG\r\n\x1a\n", png
-    check_mcp([str(launcher)] if launcher else [str(executable), "--mcp"], cwd, env)
+    check_mcp([str(executable), "--mcp"], cwd, env)
+    check_mcp([str(executable)], cwd, env)
+    if launcher:
+        check_mcp([str(launcher)], cwd, env)
     print(f"Validated {len(pngs)} desktop PNGs and MCP handshake")
 
 

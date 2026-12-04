@@ -1,7 +1,5 @@
 #if WINDOWS
-using System.Drawing;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
 using EveBoardComputer.Desktop;
 using Avalonia;
 using Avalonia.Controls;
@@ -38,9 +36,7 @@ internal sealed class WindowsDesktopAlert : IDesktopAlerts
         }
         else
         {
-            using var balloon = new NotifyIcon { Icon = SystemIcons.Application, Text = "EVE Board Computer", Visible = true };
-            balloon.BalloonTipClicked += (_, _) => { if (notice.Button is not null) invoke(); };
-            balloon.ShowBalloonTip(5000, notice.Title, notice.Detail.Length > 250 ? notice.Detail[..250] + "…" : notice.Detail, ToolTipIcon.Warning);
+            using var balloon = new WindowsBalloon(notice, invoke);
             await Task.Delay(Timeout.Infinite, stop);
         }
     }

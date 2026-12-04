@@ -470,6 +470,13 @@ public sealed class SettingsPageTests
     }
 
     [Fact]
+    public void ClaudeDesktopUsesThePackageForItsPlatform()
+    {
+        var client = AssistantProjection.Rows([]).Single(c => c.Name == "Claude Desktop");
+        Assert.Equal(OperatingSystem.IsWindows() ? "Download .mcpb" : "Copy command", client.Action);
+    }
+
+    [Fact]
     public void OptionalModuleApprovalIsBoundToTheFileHash()
     {
         var config = new ComputerConfig();
@@ -479,7 +486,6 @@ public sealed class SettingsPageTests
         Assert.False(ModuleSetting.From(module with { Sha256 = "replaced" }, config).Approved);
         ModuleSetting.From(module, config).Apply(config);
         Assert.False(ModuleSetting.From(module, config).Approved);
-        Assert.Equal(OperatingSystem.IsWindows(), SystemAutostart.Current is not null);
     }
 
     [Theory]

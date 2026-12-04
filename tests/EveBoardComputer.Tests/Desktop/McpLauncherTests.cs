@@ -1,8 +1,8 @@
+#if WINDOWS
 using System.Diagnostics;
 using System.Text.Json;
-using EveBoardComputer.Tray;
 
-namespace EveBoardComputer.Tests.Tray;
+namespace EveBoardComputer.Tests.Desktop;
 
 [Trait("Platform", "Windows")]
 public sealed class McpLauncherTests
@@ -71,3 +71,4 @@ public sealed class McpLauncherTests
         finally { directory.Delete(recursive: true); }
     }
 }
+#endif
