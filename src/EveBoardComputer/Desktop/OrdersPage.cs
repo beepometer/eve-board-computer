@@ -5,6 +5,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -37,6 +38,7 @@ internal sealed class OrdersPage
     internal Grid View { get; } = new() { RowDefinitions = new("*,96") };
     internal long? SelectedOrderId => _selected?.Item2;
     internal bool AllOrders => _allOrders;
+    internal bool IsLocating => _locating;
 
     internal OrdersPage(BoardData data, Action<Func<Task>> run, Window window, CancellationToken stop,
         Action<TradingOrderReview> editBasis, Func<TradingOrderReview, Task> openMarket)
@@ -60,11 +62,11 @@ internal sealed class OrdersPage
         View.Children.AddRange([_area, _footer]);
     }
 
-    internal void Select((long, long)? order, bool locate = false)
+    internal void Select((long, long)? order, bool locate = false, bool showAll = true)
     {
         _selected = order;
         _locating = locate;
-        if (locate) _allOrders = true;
+        if (locate) _allOrders = showAll;
     }
 
     internal void SetFilter(bool all)
@@ -125,6 +127,7 @@ internal sealed class OrdersPage
             .Select(o => OrderProjection.Build(o, now, _allPilots, _exits.TryGetValue((o.PilotId, o.OrderId), out var price) ? price : null)).ToArray();
         var scroll = _list.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
         var offset = scroll?.Offset;
+        var locating = _locating;
         _updating = true;
         _list.ItemsSource = rows;
         _list.SelectedItem = rows.FirstOrDefault(r => r.Key == _selected) ?? (_locating ? null : rows.FirstOrDefault());
@@ -134,7 +137,15 @@ internal sealed class OrdersPage
             _locating = false;
         }
         _updating = false;
-        if (scroll is not null && offset.HasValue) scroll.Offset = offset.Value;
+        if (locating && _list.SelectedItem is OrderProjection linked)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_stop.IsCancellationRequested && _list.SelectedItem is OrderProjection current && current.Key == linked.Key)
+                    _list.ScrollIntoView(current);
+            }, DispatcherPriority.Loaded);
+        }
+        else if (scroll is not null && offset.HasValue) scroll.Offset = offset.Value;
         _empty.Text = _loading ? "Loading orders…" : _locating ? "Order unavailable" : _review?.UnavailablePilots.Count > 0
             ? "Orders unavailable" : _review?.Orders.Count > 0 ? "No orders need review" : "No open orders";
         _connect.IsVisible = rows.Length == 0 && !_loading && _connect.Content is not null;
@@ -195,7 +206,9 @@ internal sealed class OrdersPage
             buttons.Children.Add(exit);
         }
         if (_data.AssistantConnected)
-            buttons.Children.Add(QuestionActions.Create(_window, _run, () => AssistantQuestions.Order(row.PilotId, row.OrderId).Instruction));
+            buttons.Children.Add(QuestionActions.Create(_window, _run,
+                () => _selected == item.Key ? AssistantQuestions.Order(row.PilotId, row.OrderId).Instruction : null,
+                stop: _stop, previewMenu: false, validate: _ => _selected == item.Key));
         buttons.Margin = new Thickness(0, 5, 0, 0);
         var footer = Column(facts, buttons);
         footer.Margin = new Thickness(0, 4, 0, 0);

@@ -8,7 +8,7 @@ using static EveBoardComputer.Desktop.BoardControls;
 
 namespace EveBoardComputer.Desktop;
 
-internal sealed class BoardWindow : Window
+internal sealed partial class BoardWindow : Window
 {
     private static readonly string[] Destinations = ["Ship", "Route", "Scans", "Fights", "Trading", "Timers", "Settings"];
     private readonly BoardData _data;
@@ -53,23 +53,26 @@ internal sealed class BoardWindow : Window
 
     internal void OpenTradingOrder(long pilotId, long orderId) => Navigate("Trading", (pilotId, orderId), null);
 
-    internal void OpenTradingContract(ContractWatchFeature.ContractMatch match) => Navigate("Trading", null, match);
+    internal void OpenTradingContract(ContractWatchFeature.ContractMatch match) => Navigate("Trading", null, contract: match);
 
-    private void Navigate(string page, (long Pilot, long Order)? order, ContractWatchFeature.ContractMatch? contract)
+    private void Navigate(string page, (long Pilot, long Order)? order, string? review = null,
+        ContractWatchFeature.ContractMatch? contract = null)
     {
         _page?.Cancel();
         _page?.Dispose();
         _page = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var orderExceptions = page == "Order exceptions";
         if (orderExceptions) page = "Trading";
-        var section = page == "Assistant" ? "Assistant" : "Phone";
+        var section = page is "Characters" or "Assistant" ? page : "Phone";
         var pairing = page == "Pair phone";
-        if (page == "Assistant" || pairing) page = "Settings";
+        if (page is "Characters" or "Assistant" || pairing) page = "Settings";
         _destination = page;
         _phone?.Dispose();
         _phone = null;
         _trading?.Dispose();
         _trading = null;
+        _scans = null;
+        _timers = null;
         _refresh = null;
         Feedback(null);
         var token = _page.Token;
@@ -87,12 +90,23 @@ internal sealed class BoardWindow : Window
                 _refresh = _trading.Refresh;
                 break;
             case "Fights":
-                var fights = new FightsPage(_data, this, Run);
+                var fights = new FightsPage(_data, this, Run, FlightFeedback, token, review);
                 content = fights.View;
                 _refresh = fights.Refresh;
                 break;
+            case "Scans":
+                _scans = new ScansPage(_data, this, Run, FlightFeedback, token);
+                content = _scans.View;
+                _refresh = _scans.Refresh;
+                break;
+            case "Timers":
+                _timers = new TimersPage(_data, this, Navigate, OpenTradingOrder,
+                    id => Navigate("Fights", null, id), Run, FlightFeedback, token);
+                content = _timers.View;
+                _refresh = _timers.Refresh;
+                break;
             case "Settings":
-                _phone = new PhonePage(_data, this, Run, token, section);
+                _phone = new PhonePage(_data, this, Run, token, section, FlightFeedback);
                 content = _phone.View;
                 _refresh = _phone.Refresh;
                 break;
@@ -170,6 +184,7 @@ internal sealed class BoardWindow : Window
 
     private void Feedback(string? message)
     {
+        _notice.Foreground = Warn;
         _notice.Text = message;
         _notice.IsVisible = !string.IsNullOrEmpty(message);
     }

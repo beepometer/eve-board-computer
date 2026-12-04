@@ -12,7 +12,7 @@ using SkiaSharp;
 
 namespace EveBoardComputer.Tests.Desktop;
 
-[Collection("Desktop UI")]
+[Collection("Avalonia desktop")]
 public sealed class DesktopBoardTests
 {
     private static readonly DateTime Now = new(2026, 11, 30, 9, 54, 0, DateTimeKind.Utc);
@@ -152,7 +152,7 @@ public sealed class DesktopBoardTests
                 Assert.NotNull(image);
                 Assert.Equal(c.Width, image.Width);
                 Assert.True(image.Height >= c.Height);
-                Assert.Equal(new SKColor(22, 28, 37), image.GetPixel(0, 0));
+                Assert.Equal(c.Name == "scans-question" ? new SKColor(14, 18, 24) : new SKColor(22, 28, 37), image.GetPixel(0, 0));
                 Assert.Equal(new SKColor(14, 18, 24), image.GetPixel(c.Width - 1, 0));
             }
         }

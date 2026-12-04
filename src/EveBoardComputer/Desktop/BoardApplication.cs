@@ -45,7 +45,7 @@ internal sealed class BoardApplication(IHost host) : Application
             _window.Icon = icon;
             var menu = new NativeMenu();
             Add("Open", () => Reveal());
-            Add("Analyze clipboard", () => Reveal("Scans")).IsEnabled = false;
+            Add("Analyze clipboard", () => { Reveal(); _window.AnalyzeClipboard(); });
             Add("Fights", () => Reveal("Fights"));
             var mute = Add("Mute 30 min", () =>
             {

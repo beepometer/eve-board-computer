@@ -29,7 +29,7 @@ internal sealed class TradingPage
     private Tab _tab;
     private int _days = 7;
     private long? _selectedPilot;
-    private long[] _target = [];
+    private (long Id, Guid Grant)[] _target = [];
     private long _minute = -1;
     private CancellationTokenSource? _load, _basis;
     private bool _loading, _seenRoster, _editingBasis, _disposed, _openingMarket;
@@ -62,8 +62,8 @@ internal sealed class TradingPage
         {
             _tab = Tab.Orders;
             _selectedPilot = lookup.Pilot;
-            if (data.Demo) _review = TradingSample.Create(lookup.Pilot == 2 ? "alt" : "review", data.Now).Review;
-            _orders.Select((lookup.Pilot, lookup.Order), locate: true);
+            if (data.Demo) _review = TradingSample.Create(lookup.Pilot == 2 ? "alt" : "review", data.Now.AddSeconds(-1)).Review;
+            _orders.Select((lookup.Pilot, lookup.Order), locate: true, showAll: !data.Demo || lookup.Pilot != 1);
         }
         if (data.Sample == "trading-contract-match") contract = TradingOpportunitySample.Match(data.Now);
         if (contract is not null)
@@ -104,7 +104,7 @@ internal sealed class TradingPage
     internal void Refresh()
     {
         if (_disposed || _stop.IsCancellationRequested) return;
-        var target = Target().Select(c => c.CharacterId).ToArray();
+        var target = TargetKey(Target()).ToArray();
         var changed = !_seenRoster || !_target.SequenceEqual(target);
         if (changed)
         {
@@ -112,7 +112,8 @@ internal sealed class TradingPage
             {
                 _review = null;
                 _closed = null;
-                _orders.Select(null);
+                if (!_orders.IsLocating && !_target.Select(p => p.Id).SequenceEqual(target.Select(p => p.Id)))
+                    _orders.Select(null);
                 _performance.ResetSelection();
                 if (_editingBasis) CloseBasis();
             }
@@ -143,10 +144,13 @@ internal sealed class TradingPage
         null => _data.Demo ? _data.Pilot : PositionFeature.PickCharacter(_data.Pilots, _data.Computer.Config),
         0 => null,
         long id => Roster().FirstOrDefault(c => c.CharacterId == id)
-            ?? _data.Pilots.FirstOrDefault(c => c.CharacterId == id && c.Scopes.Contains(TradingOrderService.OrdersScope))
+            ?? _data.Pilots.FirstOrDefault(c => c.CharacterId == id)
     };
 
     private IReadOnlyList<StoredCharacter> Target() => _selectedPilot == 0 ? Roster() : SinglePilot() is { } pilot ? [pilot] : [];
+
+    private static IEnumerable<(long Id, Guid Grant)> TargetKey(IEnumerable<StoredCharacter> pilots) =>
+        pilots.Select(p => (p.CharacterId, p.GrantId));
 
     private void SetSample()
     {
@@ -189,7 +193,7 @@ internal sealed class TradingPage
         _load = request;
         var ct = request.Token;
         var target = Target();
-        var ids = target.Select(c => c.CharacterId).ToArray();
+        var grants = TargetKey(target).ToArray();
         var days = _days;
         var closed = _tab == Tab.Closed;
         var selectedOrder = _orders.SelectedOrderId;
@@ -231,7 +235,7 @@ internal sealed class TradingPage
             }
         }
 
-        bool Current() => !ct.IsCancellationRequested && ids.SequenceEqual(Target().Select(p => p.CharacterId));
+        bool Current() => !ct.IsCancellationRequested && grants.SequenceEqual(TargetKey(Target()));
     }
 
     private void Draw()
@@ -240,9 +244,8 @@ internal sealed class TradingPage
         DrawHeader();
         var header = TradingHeaderProjection.Build(_review?.Summary, _data.Now, _days);
         _cards.Content = TradingHeader.Cards(header, _days);
-        DrawTabs();
         var target = Target();
-        var connect = target.Count == 0 ? BoardControls.Action("Connect EVE", () => _run(async () =>
+        var connect = target.Count == 0 && (!_orders.IsLocating || _data.Pilots.Count == 0) ? BoardControls.Action("Connect EVE", () => _run(async () =>
         {
             if (await _eve.SignIn(_stop, _feedback)) Refresh();
         })) : null;
@@ -260,6 +263,7 @@ internal sealed class TradingPage
                 _body.Content = _performance.View;
                 break;
         }
+        DrawTabs();
         _opportunities.SetActive(_tab == Tab.Opportunities);
     }
 
@@ -313,7 +317,7 @@ internal sealed class TradingPage
             (_review, _closed) = TradingSample.Create(sample, _data.Now);
             _orders.Select(null);
             _performance.ResetSelection();
-            _target = Target().Select(p => p.CharacterId).ToArray();
+            _target = TargetKey(Target()).ToArray();
             Draw();
         }
         else Refresh();
@@ -326,7 +330,9 @@ internal sealed class TradingPage
             TabButton("Performance", _tab is Tab.Performance or Tab.Closed, () => SelectTab(Tab.Performance)));
         tabs.Spacing = 4;
         var checkedAt = OrderCheck();
-        if (_tab == Tab.Orders && checkedAt.Length > 0) tabs.Children.Add(Label(checkedAt, Small, Dim));
+        if (_tab == Tab.Orders && !_loading && _orders.IsLocating && _review?.Orders.Count > 0)
+            tabs.Children.Add(Label("Order unavailable", Small, Warn));
+        else if (_tab == Tab.Orders && checkedAt.Length > 0) tabs.Children.Add(Label(checkedAt, Small, Dim));
         var filters = _tab switch
         {
             Tab.Orders => Row(TabButton("Needs review", !_orders.AllOrders, () => FilterOrders(false)),

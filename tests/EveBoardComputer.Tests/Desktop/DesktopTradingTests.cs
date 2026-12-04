@@ -1,6 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using EveBoardComputer.Auth;
@@ -15,7 +16,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Desktop;
 
-[Collection("Desktop UI")]
+[Collection("Avalonia desktop")]
 public sealed class DesktopTradingTests
 {
     private static readonly DateTime Now = new(2026, 12, 4, 8, 19, 0, DateTimeKind.Utc);
@@ -361,7 +362,7 @@ public sealed class DesktopTradingTests
     public Task ShipOrderDrillDownOpensTheRightPilotAndOrder(bool single, string pilot, string item)
         => OnBoard(single ? "ship-single-order" : "ship-quiet", (window, _) =>
         {
-            window.Navigate("Order exceptions");
+            Click(Visible<Button>(window).Single(b => AutomationProperties.GetName(b) == "Orders"));
             window.UpdateLayout();
             Assert.Equal(pilot, Picker(window, "Trading character").SelectedItem);
             Assert.Equal(item, Assert.IsType<OrderProjection>(Visible<WholeRowListBox>(window).Single().SelectedItem).Order.Item);
@@ -376,6 +377,52 @@ public sealed class DesktopTradingTests
         var selected = Assert.IsType<OrderProjection>(Visible<WholeRowListBox>(window).Single().SelectedItem);
         Assert.Equal((2L, 6L), selected.Key);
     }, page: "Ship");
+
+    [Fact]
+    public Task MissingLinkedOrderLeavesOtherOrdersUnselected() => OnBoard("ship-quiet", (window, _) =>
+    {
+        window.OpenTradingOrder(2, 777);
+        window.UpdateLayout();
+        Assert.Equal("Demo Trader", Picker(window, "Trading character").SelectedItem);
+        var orders = Visible<WholeRowListBox>(window).Single();
+        Assert.NotEmpty(orders.Items);
+        Assert.Null(orders.SelectedItem);
+        Assert.Contains("Order unavailable", Labels(window));
+        Assert.DoesNotContain(Visible<Button>(window), b => Equals(b.Content, "Open market in EVE"));
+    }, page: "Ship");
+
+    [Theory]
+    [InlineData("scans-ask", "Scans", "Copy question about these scans", "Explain what changed", true)]
+    [InlineData("fights-ask", "Fights", "Copy question for a debrief", "action=fight_share", true)]
+    [InlineData("trading-orders-ask", "Trading", "Copy question", "EVE order 1 for pilot 1", false)]
+    [InlineData("trading-haul-plan", "Trading", "Copy question about this haul", "Plan the haul for pilot 1", false)]
+    public Task QuestionActionsCopyAndPreviewAcrossPages(string sample, string page, string name, string expected, bool previewMenu)
+        => OnBoard(sample, async (window, _) =>
+        {
+            var clipboard = window.Clipboard!;
+            await clipboard.SetTextAsync("before");
+            var button = Visible<Button>(window).Single(b => AutomationProperties.GetName(b) == name);
+            Click(button);
+            Assert.Contains(expected, await clipboard.TryGetTextAsync());
+            var options = Visible<Button>(window).Single(b => AutomationProperties.GetName(b) == "Question options");
+            Click(options);
+            if (previewMenu)
+            {
+                var menu = Assert.IsType<ContextMenu>(options.ContextMenu);
+                Assert.True(menu.IsOpen);
+                var preview = Assert.IsType<MenuItem>(Assert.Single(menu.Items));
+                Assert.Equal("Preview question", preview.Header);
+                preview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                menu.Close();
+            }
+            var dialog = Assert.Single(window.OwnedWindows.OfType<Window>());
+            try
+            {
+                Assert.Equal("Question", dialog.Title);
+                Assert.Contains(expected, dialog.GetVisualDescendants().OfType<TextBox>().Single().Text);
+            }
+            finally { dialog.Close(); }
+        }, page: page);
 
     [Fact]
     public Task TradingUsesTheShellColumnAtDefaultAndWideSizes() => OnBoard("trading-all", (window, _) =>
@@ -403,11 +450,15 @@ public sealed class DesktopTradingTests
     private static TextBox Input(BoardWindow window, string label) => Visible<TextBox>(window).Single(c => AutomationProperties.GetName(c) == label);
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
 
-    private static async Task OnBoard(string sample, Action<BoardWindow, ReplayEngine> test, int width = 888, int height = 608,
+    private static Task OnBoard(string sample, Action<BoardWindow, ReplayEngine> test, int width = 888, int height = 608,
+        string page = "Trading") =>
+        OnBoard(sample, (window, replay) => { test(window, replay); return Task.CompletedTask; }, width, height, page);
+
+    private static async Task OnBoard(string sample, Func<BoardWindow, ReplayEngine, Task> test, int width = 888, int height = 608,
         string page = "Trading")
     {
         using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopBoardTests));
-        await session.Dispatch(() =>
+        await session.Dispatch(async () =>
         {
             using var replay = new ReplayEngine(Now, new());
             replay.Get<BoardComputer>().UseDemoData();
@@ -416,7 +467,7 @@ public sealed class DesktopTradingTests
             {
                 window.Show();
                 window.UpdateLayout();
-                test(window, replay);
+                await test(window, replay);
             }
             finally { window.Stop(); window.Close(); }
         }, CancellationToken.None);

@@ -216,7 +216,8 @@ internal sealed class TradingOpportunitiesPage
         }, () => _run(Activate), height: 30);
         _action.Name = "opportunity-action";
         _action.Width = 165;
-        _ask = QuestionActions.Create(_window, _run, Question, accessibleName: "Copy question about this haul", height: 30);
+        _ask = QuestionActions.Create(_window, _run, Question, accessibleName: "Copy question about this haul",
+            stop: _stop, height: 30, previewMenu: false, validate: instruction => Question() == instruction);
         _status = Label("", Small, Dim);
         var actions = Row(_action, _ask, _status);
         actions.Margin = new Thickness(0, 4, 0, 0);
