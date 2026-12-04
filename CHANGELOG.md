@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 — 2026-12-04
+## 1.1.0 — 2026-12-05
 
 ### One board on Windows, macOS and Linux
 - The desktop board is rebuilt and now runs on Windows, macOS (Apple Silicon and Intel) and Linux (preview). macOS ships as `EVE Board Computer.app`, Linux as a tarball with an installer. [macOS](docs/mac.md) · [Linux](docs/linux.md)
