@@ -35,10 +35,12 @@ internal sealed class OrdersPage
     private (long, long)? _selected;
     private string? _pilot, _target;
     private bool _allOrders, _loading, _updating;
+    private bool _locatingOrder;
+    private long? _linkedPilot;
     private long _minute = -1;
     internal Grid View { get; } = new() { RowDefinitions = new("49,82,48,*,96") };
 
-    internal OrdersPage(BoardData data, Action<Func<Task>> run, Window window, CancellationToken stop, bool openExceptions = false)
+    internal OrdersPage(BoardData data, Action<Func<Task>> run, Window window, CancellationToken stop, bool openExceptions = false, (long Pilot, long Order)? linked = null)
     {
         _data = data; _run = run; _window = window; _stop = stop;
         var sample = data.Sample switch
@@ -50,9 +52,12 @@ internal sealed class OrdersPage
         };
         var exceptions = openExceptions ? data.Orders.SelectMany(o => o.Items).ToArray() : [];
         if (openExceptions) sample = exceptions.Length == 1 ? exceptions[0].PilotId == 2 ? "alt" : "review" : "exceptions";
+        if (data.Demo && linked is { } demoLink) sample = demoLink.Pilot == 2 ? "alt" : "review";
         if (data.Demo)
         {
-            _review = TradingSample.Create(sample, data.Now).Review;
+            // The observed order predates the drill-down render by one second.
+            var observed = linked is null ? data.Now : data.Now.AddSeconds(-1);
+            _review = TradingSample.Create(sample, observed).Review;
             _pilot = sample is "all" or "exceptions" ? "All trading characters" : sample == "alt" ? "Demo Trader" : "Demo Pilot";
             _allOrders = sample is "all" or "alt";
             _selected = sample switch { "buy" => (1, 2), "basis" => (1, 10), "all" or "alt" => (2, 6), _ => (1, 1) };
@@ -63,6 +68,13 @@ internal sealed class OrdersPage
             _pilot = exceptions.Length == 1 ? exceptions[0].Pilot : "All trading characters";
             _allOrders = exceptions.Length == 1;
             _selected = exceptions.Length == 1 ? (exceptions[0].PilotId, exceptions[0].OrderId) : null;
+        }
+        if (linked is { } order)
+        {
+            _linkedPilot = order.Pilot;
+            _selected = order;
+            _allOrders = !data.Demo || order.Pilot != 1;
+            _locatingOrder = true;
         }
         _connect = BoardControls.Action("Connect EVE", () => run(async () =>
         {
@@ -105,6 +117,7 @@ internal sealed class OrdersPage
         {
             if (_updating) return;
             _selected = (_list.SelectedItem as OrderProjection)?.Key;
+            _locatingOrder = false;
             Footer();
         };
     }
@@ -131,7 +144,7 @@ internal sealed class OrdersPage
 
     internal void Refresh()
     {
-        var target = string.Join('|', TradingRoster().Select(p => p.CharacterId)) + ":" + _data.Pilot?.CharacterId;
+        var target = LoadContext();
         if (!_data.Demo && !_loading && _target != target)
         {
             _target = target;
@@ -145,18 +158,26 @@ internal sealed class OrdersPage
 
     private IReadOnlyList<StoredCharacter> TradingRoster() => _data.Demo ? _data.Pilots
         : PositionFeature.TradingPilots(_data.Pilots, _data.Computer.Config);
-    private string? PilotName => _pilot ?? _data.Pilot?.Name;
+    private string? PilotName => _linkedPilot is { } id
+        ? _data.Pilots.FirstOrDefault(p => p.CharacterId == id)?.Name ?? "No pilot"
+        : _pilot ?? _data.Pilot?.Name;
+    private string LoadContext() => string.Join('|', TradingRoster().Select(p => p.GrantId))
+        + $":{_data.Pilot?.GrantId}:{_linkedPilot}:{PilotName}";
+
     private async Task Load()
     {
         if (_loading) return;
         _loading = true;
+        var context = LoadContext();
         try
         {
             Draw();
-            var pilots = PilotName == "All trading characters" ? TradingRoster() : _data.Pilots.Where(p => p.Name == PilotName).ToArray();
+            var pilots = _linkedPilot is { } linked
+                ? _data.Pilots.Where(p => p.CharacterId == linked).ToArray()
+                : PilotName == "All trading characters" ? TradingRoster() : _data.Pilots.Where(p => p.Name == PilotName).ToArray();
             var focusOrderId = _selected?.Item2;
             var review = pilots.Count == 0 ? null : await Task.Run(() => _data.Get<TradingOrderService>().ReviewAsync(pilots, _stop, includeSummary: true, focusOrderId: focusOrderId, days: 7), _stop);
-            if (_stop.IsCancellationRequested) return;
+            if (_stop.IsCancellationRequested || LoadContext() != context) return;
             if (review is not null && _review is not null)
             {
                 var previous = _review.Orders.ToDictionary(o => (o.PilotId, o.OrderId));
@@ -176,6 +197,7 @@ internal sealed class OrdersPage
         var picker = Picker("Trading character", choices, PilotName, 182, name =>
         {
             if (name == "No pilot" || _loading || PilotName == name) return;
+            _linkedPilot = null; _locatingOrder = false;
             _pilot = name; _selected = null;
             if (_data.Demo) Draw(); else { _review = null; _run(Load); }
         });
@@ -201,6 +223,8 @@ internal sealed class OrdersPage
             ? EveTime.Clock(checks.Min(c => c.LastSuccess!.Value)) : "Partial check", Small, Dim));
         var filters = Row(Tab("Needs review", !_allOrders, () => Filter(false)), Tab("All orders", _allOrders, () => Filter(true)));
         filters.Spacing = 4;
+        if (_locatingOrder && !_loading && _review is { } reviewed && !reviewed.Orders.Any(o => (o.PilotId, o.OrderId) == _selected))
+            tabs.Children.Add(Label("Order unavailable", Small, Warn));
         _tabs.Content = Cells("*,Auto", tabs, filters);
         var headers = new[] { "Item / side", PilotName == "All trading characters" ? "Station / pilot" : "Station", "Status", "Price / rival", "Qty / expiry", "Decision / price" };
         if (_area.Children.Count > 3) _area.Children.RemoveAt(3);
@@ -223,11 +247,12 @@ internal sealed class OrdersPage
         var offset = scroll?.Offset;
         _updating = true;
         _list.ItemsSource = rows;
-        _list.SelectedItem = rows.FirstOrDefault(r => r.Key == _selected) ?? rows.FirstOrDefault();
-        if (_review is not null) _selected = (_list.SelectedItem as OrderProjection)?.Key;
+        _list.SelectedItem = rows.FirstOrDefault(r => r.Key == _selected) ?? (_locatingOrder ? null : rows.FirstOrDefault());
+        if (_review is not null && !_locatingOrder) _selected = (_list.SelectedItem as OrderProjection)?.Key;
         _updating = false;
-        if (scroll is not null && offset.HasValue) scroll.Offset = offset.Value;
-        _empty.Text = _loading ? "Loading orders…" : _data.Pilots.Count == 0 ? "Connect EVE" : _review?.UnavailablePilots.Count > 0
+        if (_locatingOrder && _list.SelectedItem is { } order) _list.ScrollIntoView(order);
+        else if (scroll is not null && offset.HasValue) scroll.Offset = offset.Value;
+        _empty.Text = _loading ? "Loading orders…" : _locatingOrder ? "Order unavailable" : _data.Pilots.Count == 0 ? "Connect EVE" : _review?.UnavailablePilots.Count > 0
             ? "Orders unavailable" : _review?.Orders.Count > 0 ? "No orders need review" : "No open orders";
         _connect.IsVisible = !_loading && _data.Pilots.Count == 0;
         _empty.IsVisible = rows.Length == 0 && !_connect.IsVisible;

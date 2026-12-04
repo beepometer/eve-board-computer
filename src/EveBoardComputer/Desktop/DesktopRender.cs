@@ -22,10 +22,15 @@ internal static class DesktopRender
         new("Ship", "ship-pilot-picker-open"), new("Trading", "trading-orders"), new("Trading", "trading-all"),
         new("Trading", "trading-buy"), new("Trading", "trading-orders-ask"), new("Trading", "trading-buy-ask"), new("Trading", "trading-unchecked"), new("Trading", "trading-ownership"),
         new("Trading", "trading-missing-basis"), new("Trading", "trading-alt"), new("Trading", "trading-ship-orders"),
-        new("Trading", "timers-order"), new("Trading", "timers-order-alt"),
+        new("Timers", "timers-order"), new("Timers", "timers-order-alt"),
         new("Trading", "trading-orders-minimum", 868, 512), new("Trading", "trading-orders-wide", 1044, 708),
         new("Trading", "trading-empty"), new("Trading", "trading-signed-out"), new("Trading", "trading-pilot-picker-open"),
-        new("Fights", "fights-viewport"), new("Fights", "fights", Full: true), new("Fights", "fights-partial", Full: true),
+        new("Scans", "scans", Full: true), new("Scans", "scans-share", Full: true),
+        new("Scans", "scans-ask", Full: true), new("Scans", "scans-question", 560, 243),
+        new("Timers", "timers", Full: true), new("Timers", "timers-checks-off"), new("Timers", "timers-board-paused"),
+        new("Timers", "timers-history"), new("Timers", "timers-event"), new("Timers", "timers-inbox", Full: true),
+        new("Timers", "timers-contract"), new("Timers", "timers-contract-partial"), new("Timers", "timers-contract-expired"),
+        new("Fights", "fights-empty"), new("Fights", "fights-viewport"), new("Fights", "fights", Full: true), new("Fights", "fights-partial", Full: true),
         new("Fights", "fights-share", Full: true), new("Fights", "fights-ask", Full: true), new("Fights", "fights-debrief", Full: true),
         new("Fights", "fights-killmail"), new("Fights", "fights-scroll"), new("Settings", "settings-phone-pairing"), new("Settings", "settings-phone-lan"),
         new("Settings", "settings-phone"), new("Settings", "settings-phone-paired"), new("Settings", "settings-phone-unavailable"),
@@ -37,13 +42,22 @@ internal static class DesktopRender
     {
         Directory.CreateDirectory(folder);
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
-        services.GetRequiredService<BoardComputer>().UseDemoData();
+        var computer = services.GetRequiredService<BoardComputer>();
+        computer.UseDemoData();
         foreach (var example in Cases)
         {
-            var window = new BoardWindow(services, example.Name, example.Page)
+            computer.Settings.Freeze(new ComputerConfig
             {
-                WindowDecorations = WindowDecorations.None, Width = example.Width, Height = example.Height
-            };
+                Enabled = example.Name != "timers-board-paused", Watchers = example.Name != "timers-checks-off"
+            });
+            var board = new BoardWindow(services, example.Name, example.Page);
+            board.OpenSampleState(example.Name);
+            var window = example.Name == "scans-question"
+                ? QuestionActions.Preview(board, board.Run, ScansPage.Question(BoardSample.Scans(computer.UtcNow).Single(s => s.Kind == "D-scan")))
+                : board;
+            window.WindowDecorations = WindowDecorations.None;
+            window.Width = example.Width;
+            window.Height = example.Height;
             try
             {
                 window.Show();
@@ -57,7 +71,12 @@ internal static class DesktopRender
                 using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException($"No frame for {example.Name}");
                 frame.Save(Path.Combine(folder, $"window-{example.Name}{(example.Full ? "-full" : "")}.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
             }
-            finally { window.Stop(); window.Close(); }
+            finally
+            {
+                board.Stop();
+                window.Close();
+                if (window != board) board.Close();
+            }
         }
     }
 }
