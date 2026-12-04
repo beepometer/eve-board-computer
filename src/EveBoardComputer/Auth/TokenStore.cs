@@ -13,8 +13,8 @@ public sealed record StoredCharacter(long CharacterId, string Name, string Refre
 }
 
 /// <summary>
-/// Refresh tokens use current-user DPAPI on Windows and a 0600 JSON file on macOS.
-/// The engine and MCP process share the file, so every
+/// Refresh tokens use DPAPI on Windows, the Keychain on macOS and a 0600 file on Linux.
+/// The engine and MCP process share the store, so every
 /// read-modify-write holds a cross-process mutex.
 /// </summary>
 public sealed class TokenStore
@@ -27,11 +27,18 @@ public sealed class TokenStore
 
     private readonly string _mutexName;
 
-    public TokenStore(SsoOptions options)
+    private readonly ILoginSecretStore? _secrets;
+
+    public TokenStore(SsoOptions options) : this(options, null, usePlatformStore: true) { }
+
+    internal TokenStore(SsoOptions options, ILoginSecretStore? secrets) : this(options, secrets, usePlatformStore: false) { }
+
+    private TokenStore(SsoOptions options, ILoginSecretStore? secrets, bool usePlatformStore)
     {
         _path = Path.GetFullPath(options.TokenFile ?? DataPaths.Tokens);
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_path.ToLowerInvariant())))[..16];
-        _mutexName = ProcessMutex.LocalName($"EveBoardComputerTokens-{hash}");
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_path.ToLowerInvariant())));
+        _mutexName = ProcessMutex.LocalName($"EveBoardComputerTokens-{hash[..16]}");
+        _secrets = usePlatformStore && OperatingSystem.IsMacOS() ? new MacKeychain(hash) : secrets;
     }
 
     /// <summary>Run under both the in-process lock and the cross-process mutex.</summary>
@@ -55,38 +62,91 @@ public sealed class TokenStore
 
     internal string MutexName => _mutexName;
 
-    internal sealed record Snapshot(List<StoredCharacter> Characters, string? Recovery = null);
+    internal sealed record Snapshot(List<StoredCharacter> Characters, string? Recovery = null, bool SecretUnavailable = false);
+
+    internal bool UsesSecretStore => _secrets is not null;
 
     public List<StoredCharacter> Load() => Read().Characters;
 
-    internal Snapshot Read() => Locked(ReadUnlocked);
+    internal Snapshot Read(bool allowInteraction = false) => Locked(() => ReadUnlocked(allowInteraction));
 
     internal T WithSnapshot<T>(Func<Snapshot, T> action) => Locked(() => action(ReadUnlocked()));
 
-    private Snapshot ReadUnlocked()
+    private Snapshot ReadUnlocked(bool allowInteraction = false)
     {
+        if (_secrets is null) return ReadFile(out _);
+        try
+        {
+            var data = _secrets.Read(allowInteraction);
+            var file = ReadFile(out var exists);
+            if (data is not null)
+            {
+                var stored = Parse(data, "The EVE logins in the Keychain are invalid. Sign in again.");
+                if (exists && file.Recovery is null && stored.Recovery is null)
+                {
+                    if (!data.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(file.Characters)))
+                        throw new LoginSecretUnavailableException();
+                    File.Delete(_path);
+                }
+                return stored;
+            }
+
+            if (exists && file.Recovery is null)
+            {
+                var loginData = JsonSerializer.SerializeToUtf8Bytes(file.Characters);
+                _secrets.Write(loginData, allowInteraction);
+                VerifySecret(loginData, allowInteraction);
+                File.Delete(_path);
+            }
+            return file;
+        }
+        catch (LoginSecretUnavailableException ex)
+        {
+            return new([], ex.Message, SecretUnavailable: true);
+        }
+    }
+
+    private void VerifySecret(byte[] expected, bool allowInteraction)
+    {
+        if (_secrets!.Read(allowInteraction) is not { } verified || !expected.AsSpan().SequenceEqual(verified))
+            throw new LoginSecretUnavailableException();
+    }
+
+    private Snapshot ReadFile(out bool exists)
+    {
+        exists = false;
         byte[] stored;
         try { stored = File.ReadAllBytes(_path); }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return new Snapshot([]); }
-
+        exists = true;
+#if WINDOWS
         try
         {
-            var characters = JsonSerializer.Deserialize<List<StoredCharacter>>(Unprotect(stored));
+#endif
+            return Parse(Unprotect(stored), "The EVE login file is invalid. Sign in again.");
+#if WINDOWS
+        }
+        catch (CryptographicException)
+        {
+            return new Snapshot([], "Windows could not decrypt the EVE logins. Sign in again.");
+        }
+#endif
+    }
+
+    private static Snapshot Parse(byte[] data, string recovery)
+    {
+        try
+        {
+            var characters = JsonSerializer.Deserialize<List<StoredCharacter>>(data);
             if (characters is null || characters.Any(c => c is null || c.CharacterId <= 0 || c.GrantId == Guid.Empty
                     || string.IsNullOrWhiteSpace(c.RefreshToken) || c.Name is null || c.Scopes is null)
                 || characters.Select(c => c.CharacterId).Distinct().Count() != characters.Count)
                 throw new JsonException("Invalid EVE grants.");
             return new Snapshot(characters);
         }
-#if WINDOWS
-        catch (CryptographicException)
-        {
-            return new Snapshot([], "Windows could not decrypt the EVE logins. Sign in again.");
-        }
-#endif
         catch (JsonException)
         {
-            return new Snapshot([], "The EVE login file is invalid. Sign in again.");
+            return new Snapshot([], recovery);
         }
     }
 
@@ -94,7 +154,7 @@ public sealed class TokenStore
 
     internal bool SaveLogin(StoredCharacter character, Action cacheAccess, Guid? expectedGrant = null) => Locked(() =>
     {
-        var snapshot = ReadUnlocked();
+        var snapshot = ReadForWrite();
         var index = snapshot.Characters.FindIndex(c => c.CharacterId == character.CharacterId);
         if (expectedGrant is { } grant && (index < 0 || snapshot.Characters[index].GrantId != grant))
             return false;
@@ -107,7 +167,7 @@ public sealed class TokenStore
 
     internal bool TrySaveRefresh(StoredCharacter original, StoredCharacter refreshed, Action cacheAccess) => Locked(() =>
     {
-        var all = ReadUnlocked().Characters;
+        var all = ReadForWrite().Characters;
         var index = all.FindIndex(c => IsSameGrant(c, original));
         if (index < 0) return false;
         all[index] = refreshed;
@@ -118,14 +178,23 @@ public sealed class TokenStore
 
     public bool Remove(long characterId) => Remove(characterId, () => { });
 
-    internal bool Remove(long characterId, Action clearAccess, StoredCharacter? original = null) => Locked(() =>
+    internal bool Remove(long characterId, Action clearAccess, StoredCharacter? original = null, Guid? expectedGrant = null) => Locked(() =>
     {
-        var all = ReadUnlocked().Characters;
+        var all = ReadForWrite().Characters;
+        if (expectedGrant is { } expected && all.Any(c => c.CharacterId == characterId && c.GrantId != expected))
+            throw new SsoException("Pilot login changed.");
         var removed = all.RemoveAll(c => c.CharacterId == characterId && (original is null || IsSameGrant(c, original))) > 0;
         if (removed) Write(all);
         if (removed || original is null) clearAccess();
         return removed;
     });
+
+    private Snapshot ReadForWrite()
+    {
+        var snapshot = ReadUnlocked();
+        if (snapshot.SecretUnavailable) throw new LoginSecretUnavailableException();
+        return snapshot;
+    }
 
     private static bool IsSameGrant(StoredCharacter current, StoredCharacter original)
         => current.CharacterId == original.CharacterId && current.GrantId == original.GrantId
@@ -133,6 +202,17 @@ public sealed class TokenStore
 
     private void Write(List<StoredCharacter> characters, bool preserveUnreadable = false)
     {
+        if (_secrets is not null)
+        {
+            var secret = JsonSerializer.SerializeToUtf8Bytes(characters);
+            _secrets.Write(secret, allowInteraction: false);
+            if (preserveUnreadable)
+            {
+                VerifySecret(secret, allowInteraction: false);
+                if (File.Exists(_path)) File.Delete(_path);
+            }
+            return;
+        }
         DataPathOptions.CreatePrivateDirectory(Path.GetDirectoryName(_path)!);
         var tmp = $"{_path}.{Guid.NewGuid():N}.tmp";
         var data = Protect(JsonSerializer.SerializeToUtf8Bytes(characters));

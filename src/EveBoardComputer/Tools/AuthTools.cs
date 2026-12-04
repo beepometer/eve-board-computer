@@ -4,7 +4,7 @@ using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
 
-/// <summary>EVE SSO login management. Tokens stay on this PC, encrypted per Windows user.</summary>
+/// <summary>EVE SSO login management. Tokens stay on this PC, protected by the platform login store.</summary>
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AuthTools
 {
@@ -103,10 +103,12 @@ public static class AuthTools
         [Description("Character name or ID")] string character)
         => ToolRunner.RunAsync<object>(() =>
         {
-            var c = sso.Characters.FirstOrDefault(x => x.Name.Equals(character.Trim(), StringComparison.OrdinalIgnoreCase)
+            var logins = sso.ReadLogins();
+            if (logins.SecretUnavailable) throw new SsoException(logins.Recovery!);
+            var c = logins.Characters.FirstOrDefault(x => x.Name.Equals(character.Trim(), StringComparison.OrdinalIgnoreCase)
                                                        || x.CharacterId.ToString() == character.Trim())
                     ?? throw new NotLoggedInException($"'{character}' is not logged in.");
-            sso.Logout(c.CharacterId);
+            sso.Logout(c.CharacterId, c.GrantId);
             return Task.FromResult<object?>(new { logged_out = c.Name, character_id = c.CharacterId });
         });
 }

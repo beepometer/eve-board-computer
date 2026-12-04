@@ -154,7 +154,7 @@ public sealed class EveSsoService
         => BeginLogin(null, _options.RequestedScopes);
 
     internal (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin(long? characterId, IEnumerable<string> scopes,
-        bool openBrowser = true)
+        bool openBrowser = true, Guid? expectedGrant = null)
     {
         if (!Configured)
             throw new InvalidOperationException("Set EveSso__ClientId, then sign in again.");
@@ -166,6 +166,8 @@ public sealed class EveSsoService
             Guid? grant = characterId is { } id
                 ? Characters.FirstOrDefault(c => c.CharacterId == id)?.GrantId ?? throw new InvalidOperationException("Pilot signed out.")
                 : null;
+            if (expectedGrant is { } expected && grant != expected)
+                throw new InvalidOperationException("Pilot login changed.");
             if (pending is { } p)
             {
                 if (p.CharacterId != characterId || p.GrantId != grant)
@@ -280,7 +282,7 @@ public sealed class EveSsoService
                     _logger.LogWarning(ex, "EVE sign-in failed");
                     var message = ex switch
                     {
-                        SsoException => ex.Message,
+                        SsoException or LoginSecretUnavailableException => ex.Message,
                         IOException or UnauthorizedAccessException or CryptographicException => "Could not save the EVE login. Check the token file and try again.",
                         OperationCanceledException => "EVE sign-in timed out. Try again.",
                         _ => "EVE sign-in failed. Try again."
@@ -398,6 +400,7 @@ public sealed class EveSsoService
                 if (_accessTokens.TryGetValue(characterId, out var cached)
                     && (grant is null || !Matches(cached.Auth, grant)))
                     ClearAccess(characterId);
+            if (snapshot.SecretUnavailable) throw new SsoException(snapshot.Recovery!);
             if (expectedGrant is { } expected && grant?.GrantId != expected)
                 throw new NotLoggedInException("Pilot login changed.");
             return grant ?? throw new SsoException(snapshot.Recovery ?? "This character is not logged in. Run eve_auth_login.");
@@ -419,6 +422,9 @@ public sealed class EveSsoService
         => CacheAccess(CurrentGrant(characterId), token, lifetime);
 
     public bool Logout(long characterId) => _store.Remove(characterId, () => ClearAccess(characterId));
+
+    internal bool Logout(long characterId, Guid expectedGrant)
+        => _store.Remove(characterId, () => ClearAccess(characterId), expectedGrant: expectedGrant);
 
     private void ClearAccess(long characterId)
     {

@@ -6,7 +6,7 @@ namespace EveBoardComputer;
 /// <summary>Publishes the token store's roster without taking its mutex on the UI thread.</summary>
 internal sealed class CharacterRoster(TokenStore store)
 {
-    internal sealed record Snapshot(IReadOnlyList<StoredCharacter> Characters, string? Recovery);
+    internal sealed record Snapshot(IReadOnlyList<StoredCharacter> Characters, string? Recovery, bool SecretUnavailable = false);
 
     private readonly SemaphoreSlim _read = new(1, 1);
     private volatile Snapshot? _current;
@@ -15,17 +15,17 @@ internal sealed class CharacterRoster(TokenStore store)
     internal Snapshot? Current => _current;
     internal Dictionary<long, StoredCharacter> PendingSettingsCleanup { get; } = [];
 
-    internal Task RefreshAsync(bool force = false) => Task.Run(async () =>
+    internal Task RefreshAsync(bool force = false, bool allowInteraction = false) => Task.Run(async () =>
     {
         await _read.WaitAsync();
         try
         {
             var stamp = FileStamp.Of(store.FilePath);
-            if (!force && _current is not null && stamp == _stamp) return;
-            var loaded = store.Read();
+            if (!force && !store.UsesSecretStore && _current is not null && stamp == _stamp) return;
+            var loaded = store.Read(allowInteraction);
             var current = _current;
-            if (current is null || loaded.Recovery != current.Recovery || !SameCharacters(loaded.Characters, current.Characters))
-                _current = new(loaded.Characters.Select(c => c with { RefreshToken = "" }).ToList().AsReadOnly(), loaded.Recovery);
+            if (current is null || loaded.Recovery != current.Recovery || loaded.SecretUnavailable != current.SecretUnavailable || !SameCharacters(loaded.Characters, current.Characters))
+                _current = new(loaded.Characters.Select(c => c with { RefreshToken = "" }).ToList().AsReadOnly(), loaded.Recovery, loaded.SecretUnavailable);
             _stamp = stamp;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

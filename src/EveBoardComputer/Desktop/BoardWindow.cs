@@ -56,9 +56,9 @@ internal sealed partial class BoardWindow : Window
         _page = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var orderExceptions = page == "Order exceptions";
         if (orderExceptions) page = "Trading";
-        var section = page is "Characters" or "Assistant" ? page : "Phone";
         var pairing = page == "Pair phone";
-        if (page is "Characters" or "Assistant" || pairing) page = "Settings";
+        var section = SettingsSection(page);
+        if (pairing || SettingsPage.Sections.Contains(page) || page == "Intel channels") page = "Settings";
         _destination = page;
         _phone?.Dispose();
         _phone = null;
@@ -97,9 +97,7 @@ internal sealed partial class BoardWindow : Window
                 _refresh = _timers.Refresh;
                 break;
             case "Settings":
-                _phone = new PhonePage(_data, this, Run, token, section, FlightFeedback);
-                content = _phone.View;
-                _refresh = _phone.Refresh;
+                content = OpenSettings(section, token);
                 break;
             default: content = Page(Heading(page)); break;
         }

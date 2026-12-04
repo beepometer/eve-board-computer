@@ -29,7 +29,7 @@ internal static class BoardSignIn
     {
         if (data.Demo) return null;
         var sso = data.Get<EveSsoService>();
-        var login = await Task.Run(() => pilot is null ? sso.BeginLogin() : sso.BeginLogin(pilot.CharacterId, scopes!), stop);
+        var login = await Task.Run(() => pilot is null ? sso.BeginLogin() : sso.BeginLogin(pilot.CharacterId, scopes!, expectedGrant: pilot.GrantId), stop);
         stop.ThrowIfCancellationRequested();
         var opened = login.BrowserOpened || await owner.Launcher.LaunchUriAsync(new Uri(login.Url));
         stop.ThrowIfCancellationRequested();

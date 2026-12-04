@@ -28,7 +28,7 @@ public sealed class ContractFinderTests : IDisposable
         var (esi, handler) = TestEsiClientFactory.Create();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient(new MockHttpMessageHandler());
-        var store = new TokenStore(options);
+        var store = new TokenStore(options, null);
         var auth = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
         if (loggedIn)
         {
@@ -94,7 +94,7 @@ public sealed class ContractFinderTests : IDisposable
         });
         using var http = new HttpClient(market);
         var login = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
-        var auth = new EveSsoService(login, new TokenStore(login), http, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(login, new TokenStore(login, null), http, NullLogger<EveSsoService>.Instance);
         var universe = new UniverseService(esi, data.Tables, data.Service);
         var me = new CharacterDataService(esi, auth, universe, new SearchService(esi), new MarketService(esi));
         var service = ContractSourcesTests.EsiService(esi, data.Folder, out var cache);
@@ -164,7 +164,7 @@ public sealed class ContractFinderTests : IDisposable
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
         var prices = new MockHttpMessageHandler().QueueJsonResponse(new { });
         using var http = new HttpClient(prices);
-        var store = new TokenStore(options);
+        var store = new TokenStore(options, null);
         var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
         var pilot = new StoredCharacter(77, "Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), now);
         store.Upsert(pilot);
@@ -201,7 +201,7 @@ public sealed class ContractFinderTests : IDisposable
         var (esi, handler) = TestEsiClientFactory.Create();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(_folder.FullName, "tokens.bin") };
         using var http = new HttpClient();
-        var store = new TokenStore(options);
+        var store = new TokenStore(options, null);
         var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
         var alice = new StoredCharacter(1, "Alice", "refresh-alice", [EsiReadScopes.Structure], DateTimeOffset.UtcNow);
         var bob = new StoredCharacter(2, "Bob", "refresh-bob", [EsiReadScopes.Structure], DateTimeOffset.UtcNow);

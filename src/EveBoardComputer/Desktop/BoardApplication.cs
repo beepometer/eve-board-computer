@@ -8,6 +8,7 @@ using Avalonia.Threading;
 using EveBoardComputer.Computer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Desktop;
 
@@ -53,7 +54,7 @@ internal sealed class BoardApplication(IHost host) : Application
                 else computer.ResumeAlerts();
             });
             menu.NeedsUpdate += (_, _) => mute.Header = computer.AlertsMutedUntil is null ? "Mute 30 min" : "Resume alerts";
-            Add("Pair phone", () => { Reveal("Settings"); _window.StartPairing(); });
+            Add("Pair phone", () => Reveal("Pair phone"));
             Add("Quit", () => lifetime.Shutdown());
             var tray = new TrayIcon { Icon = icon, ToolTipText = "EVE Board Computer", Menu = menu, IsVisible = true };
             tray.Clicked += (_, _) => Reveal();
@@ -68,7 +69,9 @@ internal sealed class BoardApplication(IHost host) : Application
             };
             var registration = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping
                 .Register(() => Dispatcher.UIThread.Post(() => lifetime.Shutdown()));
-            lifetime.Exit += (_, _) => { registration.Dispose(); tray.Dispose(); _window.Stop(); };
+            var notifications = new DesktopNotifications(computer, host.Services.GetRequiredService<ILogger<DesktopNotifications>>(),
+                alert => { Reveal(); _window.OpenEvent(alert); });
+            lifetime.Exit += (_, _) => { registration.Dispose(); notifications.Dispose(); tray.Dispose(); _window.Stop(); };
 
             NativeMenuItem Add(string title, Action action)
             {
