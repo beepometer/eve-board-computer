@@ -4,7 +4,7 @@ using Microsoft.Win32;
 namespace EveBoardComputer.Setup;
 
 /// <summary>Start the board through the current user's Run key.</summary>
-internal sealed class WindowsAutostart(string mode = "--tray") : IAutostart
+internal sealed class WindowsAutostart(string mode) : IAutostart
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "EVE Board Computer";

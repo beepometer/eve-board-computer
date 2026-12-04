@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef int (*hostfxr_main_fn)(int, const char **, const char *, const char *, const char *);
 
@@ -39,6 +41,9 @@ int main(int argc, const char **argv)
 
     // Use the bundle's process for AppKit and Keychain and preserve all explicit CLI modes.
     const char *desktop[] = {argv[0], "--desktop", NULL};
-    if (argc == 1) return run(2, desktop, host, resources, assembly);
+    struct stat input;
+    int redirected = fstat(STDIN_FILENO, &input) == 0 &&
+        (S_ISFIFO(input.st_mode) || S_ISREG(input.st_mode) || S_ISSOCK(input.st_mode));
+    if (argc == 1 && !redirected) return run(2, desktop, host, resources, assembly);
     return run(argc, argv, host, resources, assembly);
 }

@@ -83,7 +83,7 @@ public sealed class DataPathOptions
 
 /// <summary>
 /// The process-wide <see cref="DataPathOptions"/> for code that has no injected one (static tools,
-/// the tray). Kept for compatibility: new code takes <see cref="DataPathOptions"/> from DI.
+/// the desktop). Kept for compatibility: new code takes <see cref="DataPathOptions"/> from DI.
 /// </summary>
 public static class DataPaths
 {

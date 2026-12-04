@@ -3,7 +3,7 @@ using System.Text;
 
 namespace EveBoardComputer.Computer;
 
-/// <summary>Authenticates executable quotes issued by either the tray or the MCP process.</summary>
+/// <summary>Authenticates executable quotes issued by either the desktop or the MCP process.</summary>
 public sealed class HaulQuoteIds(ComputerOptions options)
 {
     private readonly Lazy<byte[]> _key = new(() => new AssistantFile(options.Folder, "haul-quote-key.json").Locked(path =>

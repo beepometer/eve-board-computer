@@ -279,11 +279,16 @@ internal sealed class TradingOpportunitiesPage
         if (mode == OpportunityMode.Haul)
         {
             var budget = Text("Budget ISK", input.Budget, 100, (value, text) => value with { Budget = text });
-            budget.LostFocus += (_, _) =>
+            budget.LostFocus += (_, _) => GroupBudget();
+            budget.AddHandler(InputElement.KeyDownEvent, (_, args) =>
+            {
+                if (args.Key == Key.Enter) GroupBudget();
+            }, RoutingStrategies.Tunnel, handledEventsToo: true);
+            void GroupBudget()
             {
                 if (decimal.TryParse(budget.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out var amount))
                     budget.Text = amount.ToString("#,0.############################", CultureInfo.CurrentCulture);
-            };
+            }
             Text("Cargo m³", input.Cargo, 74, (value, text) => value with { Cargo = text });
         }
         if (mode != OpportunityMode.Hubs)

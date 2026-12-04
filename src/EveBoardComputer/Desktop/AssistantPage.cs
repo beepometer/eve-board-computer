@@ -19,7 +19,7 @@ internal static class AssistantProjection
         AssistantClientRow BuiltIn(string name, string action, string? cli = null)
             => new(name, LastUsed(clients.FirstOrDefault(c => c.Name == name)), action, cli);
 
-        return [BuiltIn("Claude Code", "Set up", "claude"), BuiltIn("Claude Desktop", "Download .mcpb"),
+        return [BuiltIn("Claude Code", "Set up", "claude"), BuiltIn("Claude Desktop", OperatingSystem.IsWindows() ? "Download .mcpb" : "Copy command"),
             BuiltIn("Codex", "Set up", "codex"),
             .. clients.Where(c => c.Name is not ("Claude Code" or "Claude Desktop" or "Codex"))
                 .OrderBy(c => c.Name).Select(c => new AssistantClientRow(c.Name, LastUsed(c), null)),

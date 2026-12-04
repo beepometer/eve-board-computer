@@ -15,7 +15,7 @@ namespace EveBoardComputer.Computer;
 /// combat log and the character's state, and turns what matters into spoken and logged alerts.
 /// One instance per Windows session speaks (named mutex); others stay passive. The work itself is
 /// done by the features (<see cref="IBoardFeature"/>, registered in the container): this class holds
-/// the active-instance gate, runs the features once active, and is the surface the tray, the web
+/// the active-instance gate, runs the features once active, and is the surface the desktop, the web
 /// page and the engine channel use.
 /// </summary>
 public sealed class BoardComputer : BackgroundService
@@ -93,7 +93,7 @@ public sealed class BoardComputer : BackgroundService
         };
     }
 
-    /// <summary>A running feature by type (the trust feature for the web page and the tray), or null when it is not registered.</summary>
+    /// <summary>A running feature by type (the trust feature for the web page and the desktop), or null when it is not registered.</summary>
     public T? Feature<T>() where T : class, IBoardFeature => _features.OfType<T>().FirstOrDefault();
 
     /// <summary>The settings (only the engine host writes computer.json; the MCP process asks it over the engine channel).</summary>
@@ -118,7 +118,7 @@ public sealed class BoardComputer : BackgroundService
         ConfigChanged?.Invoke();
     }
 
-    /// <summary>Raised after settings changed (from the tray, MCP or a hand edit of the file).</summary>
+    /// <summary>Raised after settings changed (from the desktop, MCP or a hand edit of the file).</summary>
     public event Action? ConfigChanged;
 
     /// <summary>Raised after an event is journaled.</summary>
@@ -176,10 +176,10 @@ public sealed class BoardComputer : BackgroundService
 
     private bool _demo;
 
-    /// <summary>True only in --render-ui (screenshots with sample data).</summary>
+    /// <summary>True only in --render-desktop (screenshots with sample data).</summary>
     internal bool IsDemo => _demo;
 
-    /// <summary>Screenshots only (--render-ui): sample state and alerts, nothing personal, nothing spoken.</summary>
+    /// <summary>Screenshots only (--render-desktop): sample state and alerts, nothing personal, nothing spoken.</summary>
     internal void UseDemoData()
     {
         _demo = true;
@@ -201,7 +201,7 @@ public sealed class BoardComputer : BackgroundService
         });
     }
 
-    // ---- public surface for the tools, the tray and the web page ----
+    // ---- public surface for the tools, the desktop and the web page ----
 
     /// <summary>The current settings snapshot (never change it; use <see cref="Configure"/>).</summary>
     public ComputerConfig Config => Settings.Current;
@@ -213,7 +213,7 @@ public sealed class BoardComputer : BackgroundService
         return new
         {
             running = Active,
-            note = Active ? null : "Another board computer (tray or --computer) is the active one, or startup failed; this one is passive.",
+            note = Active ? null : "Another board computer (desktop or --computer) is the active one, or startup failed; this one is passive.",
             static_data_setup = _setup.Progress ?? _setup.DownloadProblem,
             since = _started,
             character = fix.Who?.Name,
@@ -250,7 +250,7 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>Change settings on a copy (see <see cref="SettingsStore.Update"/>): a change that throws leaves them as they were.</summary>
     public void Configure(Action<ComputerConfig> change) => Settings.Update(change);
 
-    /// <summary>Raise an alert from outside the engine (clipboard intel in the tray app).</summary>
+    /// <summary>Raise an alert from outside the engine (clipboard intel in the desktop board).</summary>
     public void Announce(int priority, string kind, string text, string? speech = null, AlertFacts? facts = null)
     {
         using var owner = Settings.Ownership.TryEnter();
@@ -374,7 +374,7 @@ public sealed class BoardComputer : BackgroundService
             var acquired = await Settings.Ownership.RunAsync(EngineOwnership.MutexName,
                 _options.ExitIfPassive ? TimeSpan.FromSeconds(5) : Timeout.InfiniteTimeSpan,
                 Settings.LoadForOwner, RunOwnedAsync, stopping.Token,
-                _options.Host == "tray" ? ct => EngineChannelServer.AskHeadlessEngineToYieldAsync(EngineChannel.PipeName, ct, _scope) : null);
+                _options.Host == "desktop" ? ct => EngineChannelServer.AskHeadlessEngineToYieldAsync(EngineChannel.PipeName, ct, _scope) : null);
             if (!acquired && !stopping.IsCancellationRequested)
             {
                 _logger.LogInformation("Board computer: another engine host is active; exiting");

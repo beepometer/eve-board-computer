@@ -10,8 +10,8 @@ namespace EveBoardComputer.Computer;
 /// The one place board-computer settings change. Every change is made on a copy, checked and
 /// clamped by <see cref="Normalize"/>, then swapped in whole (copy-on-write): readers always see
 /// a complete snapshot, and a change that throws leaves the current settings untouched.
-/// Only the engine host (tray or --computer) has a store that writes computer.json; the MCP
-/// process sends its changes to the engine host over the engine channel, so the tray always wins.
+/// Only the engine host (desktop or --computer) has a store that writes computer.json; the MCP
+/// process sends its changes to the engine host over the engine channel, so the desktop always wins.
 /// </summary>
 public sealed class SettingsStore : IDisposable
 {

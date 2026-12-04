@@ -227,7 +227,7 @@ public sealed class AssistantBoardTests
         using var folder = new FakeSde();
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Configuration["Computer:DataPath"] = folder.Folder;
-        builder.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+        builder.AddEveCore().AddBoardComputerEngine("desktop", exitIfPassive: false);
         builder.Services.AddSingleton(new SettingsStore(null));
         using var services = builder.Services.BuildServiceProvider();
         var computer = services.GetRequiredService<BoardComputer>();
@@ -246,7 +246,7 @@ public sealed class AssistantBoardTests
         using var folder = new FakeSde();
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
         builder.Configuration["Computer:DataPath"] = folder.Folder;
-        builder.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+        builder.AddEveCore().AddBoardComputerEngine("desktop", exitIfPassive: false);
         builder.Services.AddSingleton(new SettingsStore(null));
         using var services = builder.Services.BuildServiceProvider();
         var computer = services.GetRequiredService<BoardComputer>();

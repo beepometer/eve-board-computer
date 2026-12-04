@@ -37,7 +37,7 @@ jobs:
       - name: Package Windows ZIP and MCPB
         run: ./.github/scripts/Package-Windows.ps1 -Tag $env:PACKAGE_TAG -Output packages
 
-      - name: Smoke-test Windows packages
+      - name: Render the packaged Windows board and verify MCP
         run: >-
           ./.github/scripts/Test-Release.ps1 -Tag $env:PACKAGE_TAG
           -WindowsZip packages/eve-board-computer-win-x64.zip

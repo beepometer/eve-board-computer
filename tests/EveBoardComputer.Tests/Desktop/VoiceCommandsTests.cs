@@ -1,9 +1,10 @@
+#if WINDOWS
 using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
-using EveBoardComputer.Tray;
+using EveBoardComputer.Setup;
 
-namespace EveBoardComputer.Tests.Tray;
+namespace EveBoardComputer.Tests.Desktop;
 
 [Trait("Platform", "Windows")]
 public sealed class VoiceCommandsTests
@@ -84,3 +85,4 @@ public sealed class VoiceCommandsTests
         public void Dispose() => Disposed = true;
     }
 }
+#endif

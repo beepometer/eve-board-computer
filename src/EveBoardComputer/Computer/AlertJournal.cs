@@ -6,10 +6,10 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// The structured event journal stores every alert as one JSON line in events.jsonl.
-/// The recent list the tools, the tray, the web page and the MCP
+/// The recent list the tools, the desktop, the web page and the MCP
 /// resource read comes from here (the last <see cref="Keep"/> entries, loaded from the file at
 /// start, so a restart does not forget them). <see cref="AlertBus"/> is the one writer and tells
-/// the listeners (web stream, tray) about each entry once it is in.
+/// the listeners (web stream, desktop) about each entry once it is in.
 /// </summary>
 public sealed class AlertJournal
 {

@@ -1,15 +1,16 @@
-using System.Reflection;
 using System.Xml.Linq;
 
 namespace EveBoardComputer.Setup;
 
 internal static class StartupCommand
 {
+    internal static string? EntryAssembly => string.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath),
+        "dotnet", StringComparison.OrdinalIgnoreCase) ? Path.Combine(AppContext.BaseDirectory, "eve-board-computer.dll") : null;
+
     internal static string[] Arguments(string mode)
     {
         var exe = Environment.ProcessPath!;
-        return Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
-            ? [exe, Assembly.GetEntryAssembly()!.Location, mode] : [exe, mode];
+        return EntryAssembly is { } assembly ? [exe, assembly, mode] : [exe, mode];
     }
 }
 

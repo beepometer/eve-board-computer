@@ -14,11 +14,4 @@ internal static class SystemAutostart
 #else
         UnixAutostart.Create();
 #endif
-
-    internal static IAutostart? Current { get; } =
-#if WINDOWS
-        new WindowsAutostart();
-#else
-        null;
-#endif
 }

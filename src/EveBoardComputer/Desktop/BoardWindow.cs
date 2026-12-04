@@ -111,7 +111,7 @@ internal sealed partial class BoardWindow : Window
         switch (page)
         {
             case "Ship":
-                var ship = new ShipPage(_data, Navigate, OpenRoute, Run, Feedback, token);
+                var ship = new ShipPage(_data, Navigate, OpenEvent, OpenRoute, Run, Feedback, token);
                 content = ship.View;
                 _refresh = ship.Refresh;
                 break;

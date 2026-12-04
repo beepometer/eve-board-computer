@@ -8,14 +8,16 @@ using static EveBoardComputer.Desktop.BoardControls;
 
 namespace EveBoardComputer.Desktop;
 
-internal sealed record PhoneProjection(string Status, bool Available, string? Address, string? Pin, string? PairUrl)
+internal sealed record PhoneProjection(string Status, bool Available, string? Address, string? Pin, string? PairUrl, Uri? LocalUrl)
 {
-    internal static PhoneProjection Build(bool enabled, bool active, bool bound, string? problem, string? address, string? pin, string? secret)
+    internal static PhoneProjection Build(bool enabled, bool active, bool bound, string? problem, string? address, string? pin, string? secret, int? port = null)
     {
         var ready = enabled && active && bound && address is not null;
         var status = !enabled ? "Sharing off" : !active ? "Unavailable" : ready ? "Sharing on"
             : problem is not null || bound ? "Unavailable" : "Starting…";
-        return new(status, ready, address, pin, ready && secret is not null ? $"{address!.TrimEnd('/')}/#pair={secret}" : null);
+        return new(status, ready, address, pin, ready && secret is not null ? $"{address!.TrimEnd('/')}/#pair={secret}" : null,
+            enabled && active && bound && address is null && secret is not null && port is { } localPort
+                ? new UriBuilder("http", "localhost", localPort) { Fragment = $"pair={secret}" }.Uri : null);
     }
 }
 
@@ -55,7 +57,7 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
         var demo = data.Demo;
         var sample = data.Sample;
         bool paired = sample is "settings-phone-paired" or "settings-phone-unavailable";
-        var pairingDemo = sample is "settings-phone-pairing" or "settings-phone-lan" || sample?.StartsWith("settings-phone-https-") == true;
+        var pairingDemo = sample is "settings-phone-local" or "settings-phone-pairing" or "settings-phone-lan" || sample?.StartsWith("settings-phone-https-") == true;
         var enabled = demo ? pairingDemo || paired : data.Computer.Config.WebUi;
         var tailscale = demo ? !_demoLan : data.Computer.Config.WebUiTailscale;
         var listener = demo ? null : _web.CurrentListener;
@@ -68,15 +70,15 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
             "settings-phone-https-certificatesoff" => TailscaleServe.State.CertificatesOff,
             _ => TailscaleServe.State.Serving
         } : listener?.Serve?.Status;
-        if (!bound || !tailscale || !enabled) serve = null;
+        if (!bound || !tailscale || !enabled || sample == "settings-phone-local") serve = null;
         var networks = demo ? BoardSample.Networks : listener?.PhoneAddresses ?? [];
-        var address = demo && bound && serve == TailscaleServe.State.Serving ? $"https://{BoardSample.PhoneHost}"
+        var address = sample == "settings-phone-local" ? null : demo && bound && serve == TailscaleServe.State.Serving ? $"https://{BoardSample.PhoneHost}"
             : !bound ? null : networks.FirstOrDefault(a => WebUiServer.InScope(a.Kind, tailscale)).Url;
         var pin = demo ? pairingDemo ? BoardSample.PairPin : null : _pin is not null && WebUiAccess.IsCurrentPin(_pin) ? _pin : null;
         List<WebUiAccess.Session> devices = demo ? paired ? [new("", "Demo phone", _demoLastSeen, _demoLastSeen)] : [] : WebUiAccess.Sessions();
         if (!demo && _pin is not null && pin is null && devices.Any(d => !_devicesAtPin.Contains(d.Hash))) _pin = null;
         var state = PhoneProjection.Build(enabled, data.Computer.Summary.Active, bound, demo && !bound ? "Port unavailable" : _web.Problem,
-            address, pin, pin is null ? null : demo ? BoardSample.PairSecret : WebUiAccess.QrSecret(pin));
+            address, pin, pin is null ? null : demo ? BoardSample.PairSecret : WebUiAccess.QrSecret(pin), demo ? 8790 : listener?.Port);
         foreach (var device in devices)
             if (_ages.TryGetValue(device.Hash, out var age)) age.Text = LastSeen(device, data.Now);
         var devicesKey = string.Join('|', devices.OrderByDescending(x => x.LastSeen).Select(x => $"{x.Hash}:{x.Device}"));
@@ -88,7 +90,7 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
         ((TextBlock)((StackPanel)body.Children[0]).Children[0]).Foreground = state.Available ? Good : enabled ? Warn : Dim;
         body.Spacing = 6;
         body.Margin = new Thickness(0, 4, 0, 2);
-        if (state.Status == "Unavailable") body.Children.Add(BoardControls.Action("Diagnostics", diagnostics));
+        if (state.Status == "Unavailable" || !demo && enabled && _web.Problem is not null) body.Children.Add(BoardControls.Action("Diagnostics", diagnostics));
         if (serve == TailscaleServe.State.Available)
             body.Children.Add(BoardControls.Action("Enable HTTPS", () => run(async () =>
             {
@@ -118,7 +120,14 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
                 pair.Spacing = 18; pair.Margin = new Thickness(0, 6, 0, 6);
                 body.Children.Add(pair);
             }
-            else body.Children.Add(details);
+            else
+            {
+                if (state.LocalUrl is { } local) details.Children.Add(BoardControls.Action("Open on this computer", () => run(async () =>
+                {
+                    if (!await window.Launcher.LaunchUriAsync(local)) throw new InvalidOperationException("Could not open dashboard");
+                })));
+                body.Children.Add(details);
+            }
         }
         else body.Children.Add(BoardControls.Action(_pending ? "Starting…" : _pin is null ? "Pair phone" : "New PIN",
             _pending ? null : StartPairing, true));
@@ -131,9 +140,9 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
                 var age = Caption(LastSeen(device, data.Now));
                 _ages.Add(device.Hash, age);
                 var info = Column(Caption(device.Device, Ink), age);
-                sessions.Children.Add(Row(info, BoardControls.Action("Revoke", () => run(() =>
+                sessions.Children.Add(Row(info, BoardControls.Action("Revoke", !data.Computer.Summary.Active ? null : () => run(() =>
                 {
-                    if (!demo && data.Computer.Summary.Active) WebUiAccess.SignOut(device.Hash);
+                    if (!demo) WebUiAccess.SignOut(device.Hash);
                     Refresh();
                     return Task.CompletedTask;
                 }))));
@@ -142,7 +151,8 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
         }
         if (enabled) View.Children.Add(BoardControls.Action("Stop sharing & revoke", () => run(() =>
         {
-            if (!demo && data.Computer.Summary.Active)
+            if (!data.Computer.Summary.Active) throw new InvalidOperationException("Open the active instance");
+            if (!demo)
             {
                 WebUiAccess.SignOutAll();
                 data.Computer.Configure(c => c.WebUi = false);

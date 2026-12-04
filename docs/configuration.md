@@ -1,5 +1,7 @@
 # Configuration
 
+The desktop board hosts the engine on Windows, macOS and Linux. Open **Settings** to configure characters, phone access, alerts and assistants. For headless use, start the executable with `--computer`. An MCP client uses `--mcp` or the Windows MCP launcher.
+
 ## EVE logs
 
 In **Settings → Diagnostics**, the **Combat logs** row shows whether the board found your logs. Hover over a missing-folder status to see the path it tried. The default is `Documents/EVE/logs` on Windows and `~/Documents/EVE/logs` on macOS. Linux also searches Steam and common Wine prefixes. [Linux discovery](linux.md#eve-logs)

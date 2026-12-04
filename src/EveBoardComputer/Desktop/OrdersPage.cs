@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using static EveBoardComputer.Desktop.BoardControls;
@@ -78,6 +79,7 @@ internal sealed class OrdersPage
     private void ConfigureList()
     {
 
+        Avalonia.Automation.AutomationProperties.SetName(_list, "Open orders");
         TradingRowStyle.Apply(_list);
         _list.ItemTemplate = new FuncDataTemplate<OrderProjection>((item, _) => item is null ? null : BuildRow(item));
         _list.SelectionChanged += (_, _) =>
@@ -99,7 +101,9 @@ internal sealed class OrdersPage
             var contents = Column(top);
             if (!string.IsNullOrEmpty(cell.Bottom)) contents.Children.Add(bottom);
             contents.VerticalAlignment = VerticalAlignment.Center;
-            return (Control)new Border { Child = contents, Padding = new Thickness(8, 0, i == 0 ? 16 : 8, 0) };
+            var border = new Border { Child = contents, Padding = new Thickness(8, 0, i == 0 ? 16 : 8, 0) };
+            ToolTip.SetTip(border, cell.Tip ?? string.Join("\n", new[] { cell.Top, cell.Bottom }.OfType<string>()));
+            return (Control)border;
         }).ToArray();
         return TradingRowStyle.Row(Cells(Widths, cells), _allPilots ? 42 : 74, 4);
     }
@@ -169,8 +173,13 @@ internal sealed class OrdersPage
         if (_list.SelectedItem is not OrderProjection item) { _footer.Content = null; return; }
         var row = item.Order;
         string[] titles = ["Units ahead", "Your fills · 7 d", "Est. relist fee", "Est. profit after relist"];
+        string?[] tips = ["Better-priced rival orders", row.RecentFills?.Through is { } through
+            ? $"Through {EveTime.Stamp(through.UtcDateTime)} UTC" : "Personal fills for this item, station and side",
+            item.Quote.RelistFee is null ? null : OrderProjection.Exact(item.Quote.RelistFee),
+            item.Quote.ProfitAfterRelist is null ? null : $"After relist · {OrderProjection.Exact(item.Quote.ProfitAfterRelist)}\nCurrent price · {OrderProjection.Exact(item.Quote.ProfitAtCurrentPrice)}"];
         var facts = Cells("*,*,*,*", titles.Select((t, i) => (Control)new Border { Padding = new Thickness(8, 4),
             Background = Surface, Child = Column(Label(t, Small, Dim), Label(item.Facts[i], Body, i == 3 ? TradingHeader.Profit(item.Quote.ProfitAfterRelist) : Ink)) }).ToArray());
+        for (var i = 0; i < tips.Length; i++) ToolTip.SetTip(facts.Children[i], tips[i]);
         facts.Height = 50;
         var buttons = Row(BoardControls.Action("Open market in EVE", _loading ? null : () => _run(() => _openMarket(row)), height: 32),
             BoardControls.Action("Copy price", !_loading && item.Quote.Price is not null ? () => _run(async () =>
@@ -179,6 +188,7 @@ internal sealed class OrdersPage
                 if (current.Price is { } price && _window.Clipboard is { } clipboard)
                     await clipboard.SetTextAsync(price.ToString("0.00", CultureInfo.InvariantCulture));
             }) : null, height: 32));
+        ToolTip.SetTip(buttons.Children[1], "Copy suggested ISK per unit");
         if (row.BasisGap is not null)
         {
             var basis = BoardControls.Action("Add lot basis", _loading ? null : () => _editBasis(row), height: 32);
@@ -189,6 +199,7 @@ internal sealed class OrdersPage
         {
             buttons.Children.Add(Label("Exit price · ISK", Small, Dim));
             var exit = TradingInput.Box("Exit price · ISK", _exits.TryGetValue(item.Key, out var value) ? value.ToString("#,0.##") : "", 110);
+            ToolTip.SetTip(exit, "Gross immediate resale price per unit");
             exit.PlaceholderText = "—";
             exit.VerticalAlignment = VerticalAlignment.Center;
             // Commit on leaving the editor so recalculation preserves the caret while typing.
@@ -208,9 +219,14 @@ internal sealed class OrdersPage
         if (_data.AssistantConnected)
             buttons.Children.Add(QuestionActions.Create(_window, _run,
                 () => _selected == item.Key ? AssistantQuestions.Order(row.PilotId, row.OrderId).Instruction : null,
-                stop: _stop, previewMenu: false, validate: _ => _selected == item.Key));
+                accessibleName: "Copy question about relisting", stop: _stop, previewMenu: false, validate: _ => _selected == item.Key));
         buttons.Margin = new Thickness(0, 5, 0, 0);
         var footer = Column(facts, buttons);
+        var receipt = _data.Sample == "trading-order-receipt" && item.Key == (1L, 1L) ? "Demo order · Reviewed by Codex"
+            : !_data.Demo && _data.AssistantConnected
+                ? _data.Computer.Receipts?.LatestAssistant(row.PilotId, "order", row.OrderId.ToString(CultureInfo.InvariantCulture))?.Text : null;
+        View.RowDefinitions[1].Height = new GridLength(receipt is null ? 96 : 118);
+        if (receipt is not null) footer.Children.Add(Caption(receipt));
         footer.Margin = new Thickness(0, 4, 0, 0);
         _footer.Content = footer;
     }

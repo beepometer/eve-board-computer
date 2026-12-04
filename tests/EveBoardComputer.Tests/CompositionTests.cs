@@ -38,7 +38,7 @@ public sealed class CompositionTests
     public void EngineMode_HostsEngineChannelAndWebUi()
     {
         var b = Builder();
-        b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false).AddWebUi();
+        b.AddEveCore().AddBoardComputerEngine("desktop", exitIfPassive: false).AddWebUi();
         Assert.True(Has<BoardComputer>(b.Services));
         Assert.True(Has<EveBoardComputer.WebUi.WebUiServer>(b.Services));
         Assert.Contains(b.Services, d => d.ImplementationType == typeof(EngineChannelServer));
@@ -46,7 +46,7 @@ public sealed class CompositionTests
         Assert.DoesNotContain(b.Services, d => d.ServiceType.FullName?.StartsWith("ModelContextProtocol") == true);
         using var sp = b.Services.BuildServiceProvider();
         var options = sp.GetRequiredService<ComputerOptions>();
-        Assert.Equal("tray", options.Host);
+        Assert.Equal("desktop", options.Host);
         Assert.False(options.ExitIfPassive);
         Assert.Equal(BackgroundServiceExceptionBehavior.Ignore, sp.GetRequiredService<IOptions<HostOptions>>().Value.BackgroundServiceExceptionBehavior);
     }
@@ -60,7 +60,7 @@ public sealed class CompositionTests
         {
             var b = Builder();
             b.Configuration["Computer:DataPath"] = folder;
-            b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+            b.AddEveCore().AddBoardComputerEngine("desktop", exitIfPassive: false);
             using (var sp = b.Services.BuildServiceProvider())
             {
                 // Constructing starts nothing: the features only run once the engine is active

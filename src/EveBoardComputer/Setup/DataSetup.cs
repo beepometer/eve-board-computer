@@ -125,7 +125,7 @@ public sealed class DataSetup
         await DownloadStaticsCoreAsync(c);
     }, ct);
 
-    /// <summary>One download at a time (first-run setup and tray).</summary>
+    /// <summary>One download at a time (first-run setup and desktop).</summary>
     private async Task LockedAsync(Func<CancellationToken, Task> work, CancellationToken ct)
     {
         await _lock.WaitAsync(ct);
@@ -286,7 +286,7 @@ public sealed class DataSetup
     private async Task DownloadAsync(string url, string target, string label, CancellationToken ct,
         long maxBytes, TimeSpan deadline, Func<string, CancellationToken, Task>? install = null)
     {
-        // The tray and the MCP process may both be downloading.
+        // The desktop and the MCP process may both be downloading.
         var tmp = $"{target}.{Environment.ProcessId}.{Guid.NewGuid():N}.download";
         DownloadPercent = null;
         Progress = $"Downloading {label}…";

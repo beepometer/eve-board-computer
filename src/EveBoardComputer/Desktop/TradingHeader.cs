@@ -9,7 +9,7 @@ using static EveBoardComputer.Desktop.BoardControls;
 namespace EveBoardComputer.Desktop;
 
 internal sealed record TradingHeaderProjection(string Wallet, string Escrow, TradingPerformance? Performance,
-    string Worth, string WorthAge, IReadOnlyList<double?> WorthHistory)
+    string Worth, string WorthAge, IReadOnlyList<double?> WorthHistory, DateTime? WorthAt = null)
 {
     internal static TradingHeaderProjection Build(TradingSummary? summary, DateTime now, int days)
     {
@@ -18,7 +18,7 @@ internal sealed record TradingHeaderProjection(string Wallet, string Escrow, Tra
         var stale = summary?.WorthAt is { } updated && now - updated > TimeSpan.FromHours(2);
         return new(OrderProjection.Isk(summary?.Wallet), OrderProjection.Isk(summary?.BuyEscrow), report,
             OrderProjection.Isk(stale ? null : (decimal?)summary?.NetWorth),
-            stale ? $"Stale · {EveTime.Age(summary!.WorthAt!.Value, now)}" : "", summary?.WorthByDay ?? []);
+            stale ? $"Stale · {EveTime.Age(summary!.WorthAt!.Value, now)}" : "", summary?.WorthByDay ?? [], summary?.WorthAt);
     }
 }
 
@@ -32,12 +32,12 @@ internal static class TradingHeader
                 report is null ? "" : $"{report.From:MMM d}–{report.Until.AddDays(-1):MMM d}", Profit(report?.Net)),
             new Border(), Metric("Profit / day", OrderProjection.Isk(report?.PerDay),
                 report?.PerDay is null ? "" : $"{days} days", Profit(report?.PerDay)),
-            new Border(), Metric("Est. net worth", header.Worth, header.WorthAge, points: header.WorthHistory));
+            new Border(), Metric("Est. net worth", header.Worth, header.WorthAge, points: header.WorthHistory, tip: header.WorthAt is { } at ? $"{EveTime.Stamp(at)} UTC" : null));
     }
 
     internal static IBrush Profit(decimal? value) => value switch { > 0 => Good, < 0 => Bad, _ => Ink };
 
-    private static Control Metric(string title, string value, string note, IBrush? tone = null, IReadOnlyList<double?>? points = null)
+    private static Control Metric(string title, string value, string note, IBrush? tone = null, IReadOnlyList<double?>? points = null, string? tip = null)
     {
         var footer = Label(note, Small, Dim);
         Control bottom = footer;
@@ -51,7 +51,9 @@ internal static class TradingHeader
         Grid.SetRow(label, 1);
         Grid.SetRow(bottom, 2);
         metric.Children.AddRange([Label(title, Small, Dim), label, bottom]);
-        return new Border { Background = Surface, Padding = new Thickness(10, 6, 6, 4), Child = metric };
+        var card = new Border { Background = Surface, Padding = new Thickness(10, 6, 6, 4), Child = metric };
+        ToolTip.SetTip(card, tip);
+        return card;
     }
 
     private sealed class WorthTrend(IReadOnlyList<double?> points) : Control

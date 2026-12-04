@@ -189,6 +189,7 @@ internal sealed class FightsPage
         }
         markers.Margin = new Thickness(3, 3, 0, 4);
         var graph = new DamageGraph(plot) { Height = 116 };
+        AutomationProperties.SetControlTypeOverride(graph, Avalonia.Automation.Peers.AutomationControlType.Image);
         AutomationProperties.SetName(graph, GraphName);
         return Card(Section("Logged damage"), evidence.Damage.Count == 0
             ? Caption(evidence.HasLogGap ? "Partial log" : "No damage logged")

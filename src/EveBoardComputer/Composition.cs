@@ -19,7 +19,7 @@ namespace EveBoardComputer;
 /// <summary>
 /// The app's container, one piece per role, so each mode composes only what it needs:
 /// <list type="bullet">
-/// <item>tray: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/> + <c>AddTray</c></item>
+/// <item>desktop: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/></item>
 /// <item>--computer: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/></item>
 /// <item>The MCP process: <see cref="AddEveCore"/> + <see cref="AddMcpSurface"/> + <see cref="AddRemoteBoardComputer"/>; it never hosts the engine</item>
 /// </list>
@@ -47,7 +47,7 @@ public static class Composition
                 PooledConnectionLifetime = TimeSpan.FromMinutes(15)
             });
 
-        // One response cache per process, with shared rate-limit state for the tray and MCP.
+        // One response cache per process, with shared rate-limit state for the desktop and MCP.
         services.AddSingleton(sp => new EsiClient(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EsiClient)),
             sp.GetRequiredService<EsiClientOptions>(),
@@ -151,7 +151,7 @@ public static class Composition
         // Mission lookup and desktop tracking.
         services.AddSingleton<MissionService>();
 
-        // A background loop that fails must not stop the app (the tray would keep showing "Active" over a dead engine)
+        // A background loop that fails must not stop the app (the desktop would keep showing "Active" over a dead engine)
         services.Configure<HostOptions>(o => o.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
         return builder;
     }
@@ -177,10 +177,10 @@ public static class Composition
 
     /// <summary>
     /// The board computer engine provides background intel, voice, the MCP engine channel and
-    /// the host for approved modules. Only the tray or --computer hosts it (one active per
+    /// the host for approved modules. Only the desktop or --computer hosts it (one active per
     /// Windows session, named mutex). Requires <see cref="AddEveCore"/>.
     /// </summary>
-    /// <param name="host">"tray" or "computer", reported over the engine channel.</param>
+    /// <param name="host">"desktop" or "computer", reported over the engine channel.</param>
     /// <param name="exitIfPassive">Started on demand by the MCP process: exit when another engine host is active.</param>
     public static IHostApplicationBuilder AddBoardComputerEngine(this IHostApplicationBuilder builder, string host, bool exitIfPassive)
     {
@@ -203,7 +203,7 @@ public static class Composition
         services.AddSingleton<PilotTracker>();
         services.AddSingleton<IPilotContext>(sp => sp.GetRequiredService<PilotTracker>());
         services.AddSingleton(_ => new EveClientProbe());
-        // Local and d-scan pastes (the tray's clipboard intel writes; the duel reads who is in Local)
+        // Local and d-scan pastes (the desktop's clipboard intel writes; the duel reads who is in Local)
         services.AddSingleton<ScanMemory>();
         // Intel report observations (intel-reporters.json in the data folder, local only)
         services.AddSingleton(sp => new ReporterReliability(sp.GetRequiredService<ComputerOptions>().Folder));
@@ -262,14 +262,6 @@ public static class Composition
         return builder;
     }
 
-#if WINDOWS
-    /// <summary>The tray: logs to app.log in the data folder as well (the window runs from <see cref="Tray.TrayApp.Run"/>).</summary>
-    public static IHostApplicationBuilder AddTray(this IHostApplicationBuilder builder)
-    {
-        builder.Logging.AddProvider(new FileLoggerProvider(Path.Combine(DataPaths.Root, "app.log")));
-        return builder;
-    }
-#endif
 
     /// <summary>The MCP server over stdio with a fixed tool profile, prompts and resources.</summary>
     public static IHostApplicationBuilder AddMcpSurface(this IHostApplicationBuilder builder)
@@ -336,7 +328,7 @@ public static class Composition
         (compact ? " For tools taking an arguments object, use the schema and invocation from eve_tool_index." : "");
 
     /// <summary>
-    /// The MCP process never takes the engine role: it asks the tray over the engine channel
+    /// The MCP process never takes the engine role: it asks the desktop over the engine channel
     /// (starting --computer when nothing answers).
     /// </summary>
     public static IHostApplicationBuilder AddRemoteBoardComputer(this IHostApplicationBuilder builder)

@@ -6,7 +6,7 @@ EVE Board Computer requires macOS 14 or later. Download `eve-board-computer-osx-
 
 Double-click **EVE Board Computer** in Finder. If macOS says it can’t check the app for malicious software, click **Done**. Within an hour, go to **Apple menu → System Settings → Privacy & Security** and scroll to **Security**. Click **Open Anyway** for EVE Board Computer, then click **Open** in the confirmation prompt. Authenticate if asked. macOS remembers the exception for that copy of the app. [Apple Support](https://support.apple.com/en-us/102445)
 
-The board opens from Finder. Closing the window keeps the board running in the menu bar. Open the app again or choose **Open** from the status icon to show the same window. The menu also offers **Analyze clipboard**, **Fights**, **Mute 30 min**, **Pair phone** and **Quit**. The icon changes while muted. Choose **Resume alerts** to unmute or **Quit** to stop the board and its engine.
+Finder opens the Ship page. On first launch, its Setup card links to character sign-in, phone pairing and assistant setup. Closing the window keeps the board running in the menu bar. Open the app again or choose **Open** from the status icon to show the same window. The menu also offers **Analyze clipboard**, **Fights**, **Mute 30 min**, **Pair phone** and **Quit**. The icon changes while muted. Choose **Resume alerts** to unmute or **Quit** to stop the board and its engine.
 
 ## Notifications, login and speech
 

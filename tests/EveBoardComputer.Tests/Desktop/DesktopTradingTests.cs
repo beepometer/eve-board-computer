@@ -485,7 +485,7 @@ public sealed class DesktopTradingTests
     [Theory]
     [InlineData("scans-ask", "Scans", "Copy question about these scans", "Explain what changed", true)]
     [InlineData("fights-ask", "Fights", "Copy question for a debrief", "action=fight_share", true)]
-    [InlineData("trading-orders-ask", "Trading", "Copy question", "EVE order 1 for pilot 1", false)]
+    [InlineData("trading-orders-ask", "Trading", "Copy question about relisting", "EVE order 1 for pilot 1", false)]
     [InlineData("trading-haul-plan", "Trading", "Copy question about this haul", "Plan the haul for pilot 1", false)]
     public Task QuestionActionsCopyAndPreviewAcrossPages(string sample, string page, string name, string expected, bool previewMenu)
         => OnBoard(sample, async (window, _) =>
@@ -537,6 +537,16 @@ public sealed class DesktopTradingTests
         window.GetVisualDescendants().OfType<T>().Where(c => c.IsEffectivelyVisible).ToArray();
     private static string[] Labels(BoardWindow window) => Visible<TextBlock>(window).Select(t => t.Text ?? "").ToArray();
     private static Button Button(BoardWindow window, string label) => Visible<Button>(window).Single(b => Equals(b.Content, label));
+    [Fact]
+    public Task OrderReceiptFollowsTheSelection() => OnBoard("trading-order-receipt", (window, _) =>
+    {
+        const string receipt = "Demo order · Reviewed by Codex";
+        Assert.Contains(receipt, Labels(window));
+        var orders = Visible<WholeRowListBox>(window).Single();
+        orders.SelectedIndex = 1;
+        Assert.DoesNotContain(receipt, Labels(window));
+    });
+
     private static ComboBox Picker(BoardWindow window, string label) => Visible<ComboBox>(window).Single(c => AutomationProperties.GetName(c) == label);
     private static TextBox Input(BoardWindow window, string label) => Visible<TextBox>(window).Single(c => AutomationProperties.GetName(c) == label);
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));

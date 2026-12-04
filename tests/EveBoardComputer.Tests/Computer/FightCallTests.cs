@@ -1,6 +1,6 @@
 using EveBoardComputer.Computer;
 #if WINDOWS
-using EveBoardComputer.Tray;
+using EveBoardComputer.Setup;
 #endif
 
 namespace EveBoardComputer.Tests.Computer;

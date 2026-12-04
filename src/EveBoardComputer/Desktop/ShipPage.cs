@@ -12,7 +12,7 @@ using static EveBoardComputer.Desktop.BoardControls;
 
 namespace EveBoardComputer.Desktop;
 
-internal sealed class ShipPage(BoardData data, Action<string> navigate,
+internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<Alert> openEvent,
     Action<string?, string?, RouteOptions?> openRoute, Action<Func<Task>> run, Action<string?> feedback, CancellationToken stop)
 {
     internal StackPanel View { get; } = Page();
@@ -66,7 +66,7 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate,
             demo ? docked ? 0.9 : 0.4 : fix.Sde?.Systems.GetValueOrDefault(fix.SystemId)?.Security, online, watch,
             notices.FirstOrDefault(n => n.PilotId == pilot.CharacterId && n.Crossing is not null), computer.Config,
             computer.Summary.Active ? data.Deadlines : [], data.Orders, data.Encounters().FirstOrDefault());
-        var receipt = demo ? data.Sample == "ship-assistant" ? WebUiDemo.Detail<WriteReceipt>("assistant-fitting", now).Text : null
+        var receipt = !match || !data.AssistantConnected ? null : demo ? data.Sample == "ship-assistant" ? WebUiDemo.Detail<WriteReceipt>("assistant-fitting", now).Text : null
             : computer.Receipts?.LatestAssistant(pilot.CharacterId, null, null)?.Text;
         var mission = demo ? data.Sample == "ship-trigger" ? SampleMission() : null : computer.FlightMission(ownedFix);
         var names = data.Pilots.Select(p => p.Name).ToArray();
@@ -82,19 +82,34 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate,
                 var evidence = Caption(ship.Evidence, Ink);
                 evidence.Margin = new Thickness(3, 0, 0, 2);
                 lines.Children.Add(evidence);
-                lines.Children.Add(Spaced(BoardControls.Action("Details", () => navigate("Timers"))));
+                lines.Children.Add(Spaced(BoardControls.Action("Details", () => openEvent(alert!))));
             }
             View.Children.Add(warning);
         }
         foreach (var n in notices)
         {
             var card = Column(Row(Label(n.Title, Subtitle, n.StopRouteId is null ? Warn : Cyan), Caption(n.Pilot)));
-            foreach (var value in new[] { n.Place, n.Reason, n.Detail }.OfType<string>()) card.Children.Add(Spaced(Caption(value)));
-            if (n.StopRouteId is { } id) card.Children.Add(Spaced(BoardControls.Action("Stop", () => run(() =>
+            if (n.Place is { } place)
             {
-                if (!demo && computer.Summary.Active) route?.StopReroute(n.PilotId, id);
-                return Task.CompletedTask;
-            }))));
+                var location = Spaced(Caption(place));
+                if (n.Attribution is { } source) ToolTip.SetTip(location, source.Credit);
+                card.Children.Add(location);
+            }
+            foreach (var value in new[] { n.Reason, n.Detail }.OfType<string>()) card.Children.Add(Spaced(Caption(value)));
+            if (n.StopRouteId is { } id)
+            {
+                var button = BoardControls.Action("Stop", () => run(() =>
+                {
+                    if (!demo)
+                    {
+                        if (!computer.Summary.Active || route is null) throw new InvalidOperationException("Stop unavailable");
+                        route.StopReroute(n.PilotId, id);
+                    }
+                    return Task.CompletedTask;
+                }));
+                Avalonia.Automation.AutomationProperties.SetName(button, "Stop auto reroute");
+                card.Children.Add(Spaced(button));
+            }
             card.Children[0].Margin = new Thickness(3, 4, 0, 4);
             View.Children.Add(Card(card));
         }
@@ -181,12 +196,16 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate,
         button.HorizontalAlignment = HorizontalAlignment.Stretch; button.VerticalAlignment = VerticalAlignment.Stretch;
         button.Padding = new Thickness(14, 6); button.BorderThickness = new Thickness(0); button.Margin = new Thickness(0, 0, 0, 6);
         Avalonia.Automation.AutomationProperties.SetName(button, card.Name);
+        Avalonia.Automation.AutomationProperties.SetHelpText(button, string.Join(", ", card.Lines
+            .SelectMany(line => new[] { line.Text, line.Meta, line.Detail }).OfType<string>()));
         return button;
     }
 
     private static StackPanel Fact(string name, string value)
     {
-        var row = Row(Field(name, 98), Label(value, Subtitle));
+        var fact = Label(value, Subtitle);
+        Avalonia.Automation.AutomationProperties.SetName(fact, $"{name}, {value}");
+        var row = Row(Field(name, 98), fact);
         row.Height = 42;
         return row;
     }
