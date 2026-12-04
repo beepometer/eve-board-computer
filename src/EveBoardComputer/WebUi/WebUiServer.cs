@@ -20,6 +20,7 @@ public sealed class WebUiServer : BackgroundService
 {
     private readonly BoardComputer _computer;
     private readonly ILogger<WebUiServer> _logger;
+    private readonly CancellationToken _applicationStopping;
     private bool _enabled;
     private readonly Dictionary<Uri, WebApplication> _apps = [];
     private readonly Dictionary<Uri, (DateTimeOffset RetryAt, string Error)> _failed = [];
@@ -28,25 +29,64 @@ public sealed class WebUiServer : BackgroundService
     internal Func<IPAddress?> DiscoverUserspaceTailscale { get; init; } = TailscaleIp.Find;
 
     internal Func<int, CancellationToken, Task<TailscaleServe?>> DetectServe { get; init; } = TailscaleServe.DetectAsync;
+    internal Func<string[], CancellationToken, Task<string?>> RunServeCommand { get; init; } = TailscaleIp.RunCommandAsync;
+    private readonly SemaphoreSlim _listenerLock = new(1, 1);
+    private (CancellationTokenSource Lifetime, Task<string?> Command)? _ownedServe;
     private DateTimeOffset _nextServeCheck;
-    private int _refreshServe;
     internal TailscaleServe? Serve => _binding?.Listener?.Serve;
 
     internal async Task<bool> EnableHttpsAsync(CancellationToken stop)
     {
-        var c = _computer.Config;
-        if (!c.WebUi || !c.WebUiTailscale || _binding is not { LoopbackBound: true, Tailscale: true } binding
-            || binding.Port != c.WebUiPort || (await DetectServe(binding.Port, stop))?.Status != TailscaleServe.State.Available)
-            return false;
-        var result = await TailscaleIp.CommandAsync(["serve", "--bg", "--https=443", $"http://127.0.0.1:{binding.Port}"], stop);
-        Interlocked.Exchange(ref _refreshServe, 1);
-        return result is not null;
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(stop, _applicationStopping);
+        await _listenerLock.WaitAsync(startup.Token).ConfigureAwait(false);
+        try
+        {
+            if (_binding is not { LoopbackBound: true, Tailscale: true, Listener: { } listener } binding
+                || !StillEnabled() || (await DetectServe(binding.Port, startup.Token).ConfigureAwait(false))?.Status != TailscaleServe.State.Available)
+                return false;
+
+            await StopOwnedServeAsync().ConfigureAwait(false);
+            startup.CancelAfter(TimeSpan.FromSeconds(15));
+            startup.Token.ThrowIfCancellationRequested();
+            var lifetime = new CancellationTokenSource();
+            // Foreground Serve belongs to the CLI's daemon session and disappears when it disconnects.
+            var command = RunServeCommand(["serve", "--https=443", $"http://127.0.0.1:{binding.Port}"], lifetime.Token);
+            _ownedServe = (lifetime, command);
+            var ready = false;
+            try
+            {
+                while (!command.IsCompleted && StillEnabled())
+                {
+                    var serve = await DetectServe(binding.Port, startup.Token).ConfigureAwait(false);
+                    startup.Token.ThrowIfCancellationRequested();
+                    if (serve?.Origin is { } origin && !command.IsCompleted && StillEnabled())
+                    {
+                        _binding = binding with { Listener = listener with { Serve = serve, PhoneAddresses = [(origin, "Tailscale")] } };
+                        _nextServeCheck = Clock.GetUtcNow().AddSeconds(30);
+                        ready = true;
+                        return true;
+                    }
+                    await Task.Delay(TimeSpan.FromMilliseconds(150), startup.Token).ConfigureAwait(false);
+                }
+                return false;
+            }
+            catch (OperationCanceledException) when (!stop.IsCancellationRequested) { return false; }
+            finally
+            {
+                if (!ready) await StopOwnedServeAsync().ConfigureAwait(false);
+            }
+
+            bool StillEnabled() => _computer.Config is { WebUi: true, WebUiTailscale: true } c && c.WebUiPort == binding.Port;
+        }
+        finally { _listenerLock.Release(); }
     }
 
-    public WebUiServer(BoardComputer computer, ILogger<WebUiServer> logger)
+    public WebUiServer(BoardComputer computer, ILogger<WebUiServer> logger, IHostApplicationLifetime? lifetime = null)
     {
         _computer = computer;
         _logger = logger;
+        _applicationStopping = lifetime?.ApplicationStopping ?? default;
+        computer.PhoneEventOrigin = EventOrigin;
     }
 
     private int _streams;
@@ -67,16 +107,19 @@ public sealed class WebUiServer : BackgroundService
         return fresh;
     }
 
-    internal static string? EventOrigin(ComputerConfig config)
+    private string? EventOrigin()
     {
-        if (!config.WebUi) return null;
-        var url = Addresses(config.WebUiPort).FirstOrDefault(a => InScope(a.Kind, config.WebUiTailscale)).Url;
-        if (url is null && config.WebUiTailscale && TailscaleIp.Find() is { } ip)
-            return $"http://{ip}:{config.WebUiPort}";
-        return url;
+        var config = _computer.Config;
+        return config.WebUi && _binding is { Listener.PhoneAddresses.Count: > 0 } binding
+            && binding.Port == config.WebUiPort && binding.Tailscale == config.WebUiTailscale
+            ? binding.Listener.PhoneAddresses[0].Url : null;
     }
 
     internal static bool InScope(string kind, bool tailscale) => kind == (tailscale ? "Tailscale" : "local network");
+
+    internal static bool IsTailscaleInterface(string name, string description) => name == "tailscale0"
+        || OperatingSystem.IsWindows() && (name.Equals("Tailscale", StringComparison.OrdinalIgnoreCase)
+            || description.Equals("Tailscale Tunnel", StringComparison.OrdinalIgnoreCase));
 
     internal static string? AddressKind(IPAddress address, bool tailscaleInterface)
     {
@@ -97,9 +140,7 @@ public sealed class WebUiServer : BackgroundService
                 && !g.Address.Equals(IPAddress.Any));
             foreach (var a in properties.UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork))
             {
-                var kind = AddressKind(a.Address, OperatingSystem.IsWindows() &&
-                    (nic.Name.Equals("Tailscale", StringComparison.OrdinalIgnoreCase)
-                    || nic.Description.Equals("Tailscale Tunnel", StringComparison.OrdinalIgnoreCase)));
+                var kind = AddressKind(a.Address, IsTailscaleInterface(nic.Name, nic.Description));
                 if (kind is not null) list.Add((a.Address, kind, nic.Name, nic.Description, hasGateway));
             }
         }
@@ -182,14 +223,29 @@ public sealed class WebUiServer : BackgroundService
 
     internal async Task UpdateListenerAsync(bool enabled, int port, CancellationToken stop, bool tailscale = false)
     {
+        await _listenerLock.WaitAsync(stop);
+        try { await UpdateListenerLockedAsync(enabled, port, stop, tailscale); }
+        finally { _listenerLock.Release(); }
+    }
+
+    private async Task UpdateListenerLockedAsync(bool enabled, int port, CancellationToken stop, bool tailscale)
+    {
         if (!enabled)
         {
-            await StopAppAsync();
+            await StopAppLockedAsync();
             return;
         }
 
         if (_binding is { } previous && (previous.Port != port || previous.Tailscale != tailscale))
+        {
             _binding = null;
+            await StopOwnedServeAsync();
+        }
+        if (_ownedServe is { Command.IsCompleted: true })
+        {
+            await StopOwnedServeAsync();
+            _nextServeCheck = default;
+        }
 
         if (!_enabled) WebUiAccess.RefreshSessions();
         _enabled = true;
@@ -223,7 +279,7 @@ public sealed class WebUiServer : BackgroundService
         if (tailscale && loopbackBound)
         {
             serve = Serve;
-            if (_binding?.LoopbackBound != true || Clock.GetUtcNow() >= _nextServeCheck || Interlocked.Exchange(ref _refreshServe, 0) != 0)
+            if (_binding?.LoopbackBound != true || Clock.GetUtcNow() >= _nextServeCheck)
             {
                 serve = await DetectServe(port, stop);
                 _nextServeCheck = Clock.GetUtcNow().AddSeconds(30);
@@ -236,7 +292,24 @@ public sealed class WebUiServer : BackgroundService
 
     internal async Task StopAppAsync()
     {
+        await _listenerLock.WaitAsync();
+        try { await StopAppLockedAsync(); }
+        finally { _listenerLock.Release(); }
+    }
+
+    private async Task StopOwnedServeAsync()
+    {
+        if (_ownedServe is not { } owned) return;
+        _ownedServe = null;
+        using var lifetime = owned.Lifetime;
+        await lifetime.CancelAsync().ConfigureAwait(false);
+        await owned.Command.ConfigureAwait(false);
+    }
+
+    private async Task StopAppLockedAsync()
+    {
         _binding = null;
+        await StopOwnedServeAsync();
         foreach (var app in _apps.Values)
             await StopAsync(app);
         _apps.Clear();
