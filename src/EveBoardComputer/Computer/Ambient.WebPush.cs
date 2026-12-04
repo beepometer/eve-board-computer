@@ -30,7 +30,8 @@ public sealed partial class Ambient
             var expires = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(Math.Min(lifetime.TotalSeconds, high ? 60 : 86400));
             var topic = kind switch
             {
-                AwayAlerts.Deadlines => "deadline", AwayAlerts.Gate => "gate", AwayAlerts.Autopilot => "autopilot",
+                AwayAlerts.Deadlines => eventId?.ToString("N") ?? "deadline",
+                AwayAlerts.Gate => "gate", AwayAlerts.Autopilot => "autopilot",
                 (AwayAlerts.Autopilot | AwayAlerts.Gate) => "autopilot", AwayAlerts.Tackle => "tackle", _ => "test"
             };
             try

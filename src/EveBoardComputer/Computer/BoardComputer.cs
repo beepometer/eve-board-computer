@@ -3,7 +3,6 @@ using System.Text.Json.Nodes;
 using EveBoardComputer.Modules;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.WebUi;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -89,7 +88,7 @@ public sealed class BoardComputer : BackgroundService
             if ((Config.PushEvents & alert.Delivery!.Away) == 0) return;
             Settings.Ownership.TryStart(ct =>
                 alert.Delivery.Live && !CanInterrupt(alert) ? Task.CompletedTask
-                    : _voice.PushAlertAsync(alert, Config.PushUrl is null ? null : WebUiServer.EventOrigin(Config), ct), _logger);
+                    : _voice.PushAlertAsync(alert, Config.PushUrl is null ? null : PhoneEventOrigin?.Invoke(), ct), _logger);
         };
     }
 
@@ -100,6 +99,7 @@ public sealed class BoardComputer : BackgroundService
     public SettingsStore Settings { get; }
 
     internal WriteReceipts? Receipts { get; }
+    internal Func<string?>? PhoneEventOrigin { get; set; }
 
     private void RecordSettings(string actor, WriteSource source, ComputerConfig previous, ComputerConfig current, string outcome)
     {
