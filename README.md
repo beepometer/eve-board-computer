@@ -4,73 +4,83 @@
 
 <h1 align="center">EVE Board Computer</h1>
 
-<p align="center">An EVE Online companion that watches the gates ahead and steers autopilot around camps, flags tackle on your phone, reviews your fights from the combat log, tracks orders and deadlines across your alts, and gives Claude, Codex, or another stdio MCP client your live game state.</p>
+<p align="center"><b>A board computer for your ship in EVE Online.</b><br>
+It watches the gates ahead of you, warns you about camps and tackle, reviews your fights,<br>
+and keeps your orders and timers in one place.</p>
 
-Windows has a desktop board in the system tray. On macOS, run the engine from the terminal and use the phone board or an Assistant for live status.
+<p align="center">
+  <a href="https://github.com/beepometer/eve-board-computer/releases/latest"><img src="https://img.shields.io/github/v/release/beepometer/eve-board-computer?label=download&color=d9a441" alt="Download the latest release"></a>
+  <img src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-2b3440" alt="Windows, macOS and Linux">
+  <img src="https://img.shields.io/badge/price-free-2b3440" alt="Free">
+  <img src="https://img.shields.io/badge/telemetry-none-2b3440" alt="No telemetry">
+</p>
 
-## Download & quick start
+![The board: a camp warning on the route ahead, the watched route, the next deadlines, orders that need a look and the last fight](docs/images/board.png)
 
-On macOS, follow the [Mac quick start](#mac-quick-start).
+## What you get
 
-1. **Download.** Get `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases) and extract it, or [build from source](#build). Run `eve-board-computer.exe` and open the board from the tray icon.
-2. **Sign in.** Open **Settings → Characters**, choose **Connect EVE**, and sign in through EVE SSO.
-3. **Set a route.** In **Route**, enter a destination and click **Check**. Choose **Set destination & watch** and confirm the waypoints.
-4. **Connect your Assistant.** Open **Settings → Assistant**. Set up Claude Code or Codex, download the Claude Desktop bundle, or copy the command for another stdio client. For manual setup, use the full path to `eve-board-computer-mcp.exe` with no arguments. Keep it next to `eve-board-computer.exe`.
+- **Gate camp warnings on your route.** Kill reports and intel channels are matched to the gates ahead of you. [Route & gates](#route--gates)
+- **Autopilot that stops before a camp.** When a camp is reported on the next gate, the board stops your autopilot and tells you to hold. If a safe detour exists, it sets it for you. [Camps on autopilot](#camps-on-autopilot)
+- **Tackle and danger on your phone.** Scrambled, pointed, under fire, hull and cap running out, next to the gates ahead. [Phone board](#phone-board)
+- **Local and D-scan read for you.** Copy Local, D-scan or probe results in EVE and see who is dangerous and what they fly. [Scans](#scans)
+- **A review of every fight.** Damage in and out, tackle, tank and your exit, from your own combat log. [Fights](#fights)
+- **Orders, hauls and contracts.** What to reprice, what is worth hauling, which contracts are under value. [Trading](#trading)
+- **One list of deadlines for all your alts.** Skill queues, industry, PI, contracts, wars. [Timers](#timers--alts)
+- **Your game state for an AI assistant, if you use one.** Claude, Codex or any MCP client can read the board and answer with your real fit, skills and market. [Assistant](#assistant-optional)
 
-## Mac quick start
+It is free and open source. It uses CCP's official ESI and the log files your EVE client writes. It does not read the game's memory, send keys or clicks to it, or change its files. [Is it allowed?](#is-it-allowed)
 
-Install the .NET 10 SDK. From the checkout, build and start the headless engine. These examples use the SDK under `~/.dotnet`.
+## Install
 
-```bash
-~/.dotnet/dotnet build EveBoardComputer.sln -c Release
-APP="$PWD/src/EveBoardComputer/bin/Release/net10.0/eve-board-computer.dll"
-~/.dotnet/dotnet "$APP" --computer
-```
+**You need** an EVE client set to English, and nothing else to install. Downloads are on the [Releases](https://github.com/beepometer/eve-board-computer/releases/latest) page.
 
-**Claude Code.** Run these commands from a second terminal in the checkout. Claude starts the MCP process, which can start the engine on demand. [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp)
+**Windows 10 or 11 (64-bit)**
 
-```bash
-APP="$PWD/src/EveBoardComputer/bin/Release/net10.0/eve-board-computer.dll"
-claude mcp add --transport stdio --scope user eve-board-computer \
-  -- "$HOME/.dotnet/dotnet" "$APP" --mcp
-claude mcp get eve-board-computer
-```
+1. Download `eve-board-computer-win-x64.zip` and extract it anywhere.
+2. Run `eve-board-computer.exe`. The app is not code-signed, so Windows SmartScreen may stop it the first time: choose **More info → Run anyway**.
 
-**Claude Desktop.** Merge the entry below into `~/Library/Application Support/Claude/claude_desktop_config.json`. Use your absolute `dotnet` and DLL paths, then quit and reopen Claude Desktop. [Desktop configuration](https://py.sdk.modelcontextprotocol.io/get-started/real-host/)
+**macOS**
 
-```json
-{
-  "mcpServers": {
-    "eve-board-computer": {
-      "command": "/Users/you/.dotnet/dotnet",
-      "args": [
-        "/Users/you/Code/eve-board-computer/src/EveBoardComputer/bin/Release/net10.0/eve-board-computer.dll",
-        "--mcp"
-      ]
-    }
-  }
-}
-```
+1. Download `eve-board-computer-osx-arm64.zip` (Apple Silicon) or `eve-board-computer-osx-x64.zip` (Intel), extract it and move **EVE Board Computer.app** to **Applications**.
+2. Double-click it. The app is not notarized, so macOS will refuse the first time: click **Done**, open **System Settings → Privacy & Security**, scroll to **Security** and click **Open Anyway**, then **Open**. macOS remembers this for that copy of the app. [More on macOS](docs/mac.md)
 
-**EVE login.** Ask Claude to run `eve_auth_login` and sign in through EVE SSO in your Mac browser. The first login requests the read scope set used by character-data tools. Approve action scopes separately as needed. The default callback is `http://localhost:8642/callback`. If the browser stays closed, open the authorization URL from the tool on the same Mac while MCP is running. In the default catalogue, call `eve_auth_login` with `{"arguments":{}}`. Verify the login with `eve_catalog_read` using `{"name":"eve_auth_status","arguments":{}}` and check the engine with `eve_computer` using `{"action":"status"}`.
+**Linux (preview)**
 
-**Phone.** With the engine running, issue a PIN from the second terminal.
+Download `eve-board-computer-linux-x64.tar.gz`, extract it and run `./install.sh`. [More on Linux](docs/linux.md)
 
-```bash
-~/.dotnet/dotnet "$APP" --pair-phone
-```
+**Then, on any of them**
 
-Open a printed LAN URL on a phone on the same trusted network and enter the PIN. LAN mode uses plain HTTP. Prefer Tailscale when connecting from outside your own network. On the Mac, the default local URL is `http://127.0.0.1:8790/`. A PIN lasts 15 minutes and pairs one device. Run the command again for another device. Set `"WebUi": false` in `computer.json` to stop sharing.
+1. **Connect EVE.** Choose **Connect EVE** and sign in through CCP's EVE login in your browser. The first start also downloads EVE's static data in the background.
+2. **Watch a route.** In **Route**, enter a destination and choose **Check**, then **Set destination & watch**.
 
-For userspace Tailscale, set `"WebUiTailscale": true` in `computer.json` and forward the web UI port to loopback in Tailscale. If `tailscaled` uses a custom socket, set `TS_SOCKET` to its path in the environment that starts `--computer`. Run `--pair-phone` and open the printed Tailscale URL from a phone on the same tailnet. Set `"WebUiTailscale": false` to switch back to LAN sharing.
+The board lives in the system tray (the menu bar on a Mac) and keeps running when you close the window.
 
-**Speech.** Set `"Voice": true` in `computer.json`. Use `"SpeechVoice": "George"` (default), `"Nicole"`, or `"System"`. George and Nicole download the Kokoro model on first use and use system speech while it installs. Try `eve_computer_write` with `{"arguments":{"action":"say","text":"Board computer ready."}}`. Set `"Voice": false` to mute.
+To check a download, compare its SHA-256 with the `.sha256` file next to it on the release page.
 
-**Data.** The default folder is `~/Library/Application Support/EVE Board Computer/`. It contains `computer.json`, `computer-private.json`, `tokens.json`, `webui-sessions.json`, `history/`, `sde/sde.zip` and its caches, and `wormholes/`. The engine downloads missing static data in the background. EVE logs default to `~/Documents/EVE/logs`. If Claude Desktop cannot read those logs, check its macOS Documents access.
+**Update:** download the new version and replace the old one. Your settings and logins live elsewhere and stay.<br>
+**Remove:** quit from the tray icon and delete the app and its data folder ([where it is](docs/configuration.md#where-the-files-are)). To withdraw the app's access at CCP, use the [third-party applications page](https://community.eveonline.com/support/third-party-applications/).
 
-`DataPath` or `EVEBC_DATA` changes the data root, `Computer__DataPath` the settings folder, `Sde__Path` the archive folder, `EveSso__TokenFile` the token file, and `EveLogs__Path` the folder containing `Gamelogs` and `Chatlogs`. Use matching overrides in the terminal and in Claude's MCP environment. Use `0700` permissions for custom data and settings folders.
+## Route & gates
 
-## How auto reroute works
+![Shortest and Safer routes side by side, with the evidence for a likely camp on one gate](docs/images/route.png)
+
+- Compare **Shortest** and **Safer** by jumps, security and what was reported on each gate.
+- Every warning shows its evidence: which side of the gate, the source, how old it is, how many kills over what span.
+- **Watch only** warns you on the route you picked and leaves your in-game waypoints alone. **Set destination & watch** also sets the waypoints.
+- Reports from your intel channels count too. Set the channels and system aliases in **Settings → Alerts → Intel channels**.
+- Warnings appear on the board, as a desktop notification, on your phone, and spoken if you turn on **Speak urgent alerts**.
+
+### Camps on autopilot
+
+On a route the board set, a fresh camp report ahead of you does one of two things:
+
+- **Camp brake:** if the camp is on your next gate and there is no way around, the board stops autopilot before you jump and tells you to hold. It cues you to go again once the warning clears and kill reports cover both sides of the gate.
+- **Auto reroute:** if there is a detour that is covered by kill reports as well as your route and adds no low-sec or null-sec jumps, the board sets it as your waypoints.
+
+Either way autopilot stops, because EVE disengages it whenever waypoints change. The board tells you when that happens and reminds you to re-engage. You decide when to go; the board never undocks, jumps or warps for you. Both switches are on the **Route** page.
+
+<details>
+<summary>How auto reroute decides</summary>
 
 ```mermaid
 flowchart TD
@@ -81,134 +91,121 @@ flowchart TD
     D --> F["Show the avoided gate, jump change and Stop on PC and phone"]
 ```
 
-**Stop** turns off further reroutes for that route and keeps the current waypoints.
+- **Stop** turns off further reroutes for that route and keeps the current waypoints.
+- If EVE keeps stopping at waypoints, turn off **Disable Autopilot at each Waypoint** in the game.
+- Camp brake needs engaged autopilot and your permission for the board to set waypoints.
 
-EVE disengages autopilot when the board writes waypoints. On a watched route, the board tells you when autopilot stops and reminds you to re-engage. If EVE keeps stopping at pinned waypoints, turn off **Disable Autopilot at each Waypoint** in the game.
+</details>
 
-**Camp brake** is on by default. If the board cannot reroute around a camp on the next gate, it can resend its current waypoint queue to disengage autopilot. This requires a route the board set, waypoint permission, and engaged autopilot. The board tells you to hold. It cues you to re-engage once the camp warning clears and the killfeed has coverage on both sides of the gate since the brake. Control it separately from Auto reroute on the **Route** page, with `CampBrake` in `computer.json`, or with `campBrake` in `eve_computer_write` using `action="configure"`.
+## Phone board
 
-## Your assistant, with your game state
+<p>
+  <img src="docs/images/phone-tackle.png" width="300" alt="Phone showing a scram, the hostile ship and the watched route">
+  <img src="docs/images/phone-route.png" width="300" alt="Phone showing the route, jumps left and the next gates with no kills reported">
+</p>
 
-These examples use Demo Pilot and sample prices. The tool calls show what your Assistant can check with your own character and current market data.
+Keep your phone next to the keyboard as a second screen.
 
-### Cut the cost of my Confessor
+- **Scrambled**, **Pointed** and **Under fire** as your combat log records them. **Hull** appears when you have under 30 seconds left, **Cap** when your capacitor is about to run dry.
+- The route, jumps left and the next gates. Green **NO KILLS** means the gate was checked and nothing was reported, not that nobody looked.
+- Camp evidence and reroute decisions, with **Stop**.
 
-> My Confessor costs too much to lose. Make it cheaper but nearly as good.
+Pair under **Settings → Phone**: scan the QR code and enter the PIN. The phone needs to be on the same network as the computer, or on your [Tailscale](https://tailscale.com) network if you want it to work from anywhere.
 
-- `eve_fit_stats(fit="current", skills="mine")` · Demo Pilot’s fitted Confessor and stats in all three modes.
-- `eve_fit_stats(fit=<budget fit>, skills="mine")` · Simulated the four T2 swaps with the same skills.
-- `eve_price_check(view="quote", hub="amarr", items=<current fit>)` · 402M ISK to replace.
-- `eve_fit_check(eft=<budget fit>, hub="amarr")` · 96.1M ISK to replace. Demo Pilot can fly it now.
+**Notifications on the phone.** Over Tailscale with HTTPS turned on (**Settings → Phone → Enable HTTPS**), tap the bell on the phone board and the phone gets alerts while you are away from the keyboard, with no extra app. On an iPhone, add the board to the Home Screen first. Pick which alerts in **Settings → Alerts**.
 
-**Keep the Confessor.** Spend 3.56M ISK on Heat Sink II, 200mm Steel Plates II, Small Armor Repairer II and 1MN Afterburner II. Keep 50 of your 492 nanite paste aboard. Sharpshooter DPS goes from 449 to 439, Defense EHP from 11.1k to 10.9k, and cap is stable at 39%. Rep drops from 94 to 76 EHP/s and Propulsion speed from 943 to 835 m/s. Amarr buy orders quote 149.8M ISK before tax for the four takeoffs.
+## Scans
 
-For other owned ships, `eve_me_ships(view="eligibility")` checks hull and module requirements. Use `view="inventory"` with `itemId` and `detail="eft"` to export a fit.
+![Local, D-scan and probe results read from the clipboard](docs/images/scans.png)
 
-### Compare VNI fits
+Copy Local, D-scan or probe results in EVE, then choose **Analyze clipboard**. On Windows you can turn on **Watch EVE clipboard** and the board picks up each copy from your pilot's client by itself.
 
-> How does my Confessor compare with recent Vexor Navy Issue fits?
-
-- `eve_computer(action="status")` · Demo Pilot in Amarr.
-- `eve_fit_stats(fit="current", skills="mine")` · 11k EHP in Defense and 337 paper DPS with Conflag.
-- `eve_duel(ship="Vexor Navy Issue")` · Three recent VNI loss fits, each with a scram.
-- For a recorded encounter, use `eve_computer(action="debrief")` to find its ID, then `eve_computer(action="fight", id=<encounter ID>)`. Use `eve_logs_gamelog(view="summary")` for session totals.
-
-The three sampled fits have 26–30k EHP against the Confessor’s damage mix. One has a neutralizer. The tank-time estimates use constant repair rates. In Amarr, aggressing without a legal PvP flag brings CONCORD.
-
-### Haul from Amarr to Jita
-
-> I've got 100M and 5,000 m³ of cargo. What's worth hauling from Amarr to Jita right now? If it's worth the trip, set my destination.
-
-- `eve_me_market_fees(location_id=60003760)` · 7.5% sales tax at Jita 4-4.
-- `eve_haul_planner(from="amarr", to="jita", budget=100000000, cargo=5000)` · Four SARO Enforcement Boosters, 4 m³ (30 Nov 2026).
-- `eve_get_market_orders(regionId=10000002, typeId=98137, locationId=60003760, orderType="buy")` · Jita bid at 13.89M ISK for up to 14.
-- `eve_route_danger(view="risk", character="Demo Pilot", origin="Amarr", destination="60003760", flag="shortest")` · 11 jumps via Ahbazon (0.4), with zero reported PvP kills there in three hours.
-- After you approve that path and its low-sec jumps, `eve_set_destination(character="Demo Pilot", destination="60003760", checkedRoute=<summary.checked_route>, allowInsecureRoute=true)` sets the checked path. For a long path, pass `summary.checked_route_ref` as `checkedRouteRef`.
-
-**Take the four boosters in your Council Diplomatic Shuttle.** They fit in its 10 m³ hold. Spend 36.136M ISK in Amarr VIII and instant-sell at Jita 4-4 for 15.257M ISK profit after sales tax.
-
-## Route & gates
-
-- Compare **Shortest** and **Safer** by jump count, security and gate reports.
-- Check which side of the gate the report covers, its source and age, and how many kills it counts over what span.
-- The phone's green **NO KILLS** cue means every listed gate has killfeed coverage and no kills were reported in the checked window.
-- Choose **Watch only** to get warnings on the route you picked and keep your in-game waypoints.
-- Gate reports from watched intel channels feed route warnings. System intel from those channels goes to the **Inbox**.
-- On Windows, use **Settings → Alerts → Intel channels** to match channel names, add system aliases, or paste a sample line to see how the board reads it.
-- Set `"SystemReports": true` in `computer.json` for a report when you enter a system. It shows reported player kills and adds the ESI hourly totals when available.
-- Ask `eve_wormhole_shortcut` for a route through Thera or Turnur. It gives the entry signature and the signature to scan inside the hub for your exit, when available.
-
-![Shortest and Safer routes from Amamake to Dammalin, with evidence for a likely camp on the Gulmorogod side of the Amamake gate](docs/images/gate-evidence.png)
-
-## Combat on your phone
-
-- See **Scrambled**, **Pointed**, or **Under fire** from your combat log alongside upcoming gates. **Hull** appears when the estimate drops under 30 seconds. **Cap** appears when modules inferred active from the fit and combat log are projected to run the capacitor dry within 45 seconds.
-- Check route progress, camp evidence and reroute decisions.
-- Choose **LAN** or **Tailscale** under **Settings → Phone**, then select **Pair phone**. Scan the QR code or open the address and enter the four-digit PIN. LAN mode uses plain HTTP on your local network. Prefer Tailscale when connecting from outside your own network.
-- Automatic away push is Windows-only.
-
-<img src="docs/images/phone-tackle.png" width="400" alt="Paired phone showing a logged scram attempt, the hostile ship and the watched route">
+- **Local:** who arrived and left since your last copy, and which pilots have a dangerous record or are on your red list, with the ships they were last seen in.
+- **D-scan:** ships by type, what appeared since the last scan, and combat probes.
+- **Probe:** signatures and sites by kind.
 
 ## Fights
 
-- Graph damage dealt and taken from your combat log, including fights you escape.
-- Follow contact, tackle and your exit in the fight timeline. Review tank, hit quality, range, capacitor and NPC estimates after the fight. Tank estimates account for logged remote repairs on the layer they restored.
-- Ask `eve_mission_plan` to compare incoming damage and tank time wave by wave for your fit. The planner keeps spawn ranges like “2–3” from the mission guide.
+![A fight from the combat log: damage dealt and taken, tackle, and the exit](docs/images/fights.png)
 
-![Logged damage and a fight timeline showing contact with a Svipul, a scram attempt, and a jump out](docs/images/fight-review.png)
+- Every fight from your combat log, including the ones you got out of.
+- Damage dealt and taken over time, with contact, tackle and your exit on the timeline.
+- Estimates after the fight: how close your tank came, how well your guns were hitting and at what range, capacitor, and what your opponent's hull usually fits.
 
 ## Trading
 
-- Compare **Reprice**, **Wait** and **Hold** with units ahead, recent fills and the estimated relist fee.
-- Track realized P&L after fees across your trading alts.
-- Compare hub quotes and check the gates for a haul from **Trading → Opportunities**. A haul quote goes stale as soon as a supporting order expires. Use **Quote** again before relying on its prices.
+![Orders that need a decision, with units ahead, recent fills and the relist fee](docs/images/trading.png)
 
-### Public contracts
+- **Orders:** which orders were undercut or outbid, and whether to **Reprice**, **Wait** or **Hold**, with units ahead of you, your recent fills and the relist fee.
+- **Performance:** realized profit after fees across your trading alts.
+- **Opportunities → Hubs / Haul:** compare hub prices, quote a haul for your budget and cargo, and check the gates on the way.
+- **Opportunities → Contracts:** search public contracts, compare the price with the value of the contents and open the listing in EVE. Contract data comes from EVE Ref and is refreshed about every 30 minutes, so check the listing before accepting.
 
-Open **Trading → Opportunities → Contracts** on Windows to search for items, compare the price with the value of the contents, and open a listing in EVE. An Assistant can use `eve_contract_deals` to look near you and within three jumps of each selected hub.
+## Timers & alts
 
-Searches and contract watches default to **EVE Ref**. Its public contract snapshots include the contents and are published about every 30 minutes. The board filters the snapshot locally, and `eve_contract_deals` shows its age. Check the listing in EVE before accepting, since availability can change between snapshots.
+![Deadlines, order exceptions and contract matches across characters](docs/images/timers.png)
 
-To switch sources, use **Settings → Characters → Contract source** on Windows, set `"ContractSource": "Esi"` in `computer.json`, or call `eve_computer_write` with `action="configure"` and `contractSource="Esi"`. Use `EveRef` to switch back.
+- Add characters in **Settings → Characters** and mark your trading alts.
+- Skill queue, industry, PI and contract deadlines for all of them in one list.
+- War, attack, kill and structure notifications for your alts, with the alt's name.
+- Undercut and outbid orders, and matches for your contract watches. Open one to jump to it in **Trading**.
+- Optional push to your phone while you are away from the keyboard: from the phone board itself, or through an [ntfy](https://ntfy.sh) topic. Set it up in **Settings → Alerts**.
 
-In ESI mode, the board prefetches contracts around Jita and Amarr in the background. Searches in busy areas or across many systems can return partial results for hours, so check the reported coverage. If results say **Board paused**, resume the board to continue fetching.
+## Assistant (optional)
 
-## Alts & timers
+The board works without any AI. If you use Claude, Codex or another MCP client, connect it under **Settings → Assistant** and it can read your live game state and, with your approval, set destinations, save fits and more.
 
-- Add characters and mark your trading alts in **Settings → Characters**.
-- See skill queue, industry, PI and contract deadlines across signed-in characters.
-- Important war, attack, kill and structure notifications for watched alts appear in **Inbox** and **History** with the alt's name. They require notification access for the alt.
-- Open an undercut or outbid in **Timers** to jump to that order in **Trading**.
+> **You:** My Confessor costs too much to lose. Make it cheaper but nearly as good.
+>
+> **Assistant:** Keep the Confessor. Swap four modules to Tech II for 3.56M ISK: DPS goes from 449 to 439, EHP from 11.1k to 10.9k, cap stays stable. The fit costs 96M ISK to replace instead of 402M, and you can fly it now.
 
-## Assistant on the board
+> **You:** I've got 100M and 5,000 m³ of cargo. What's worth hauling from Amarr to Jita right now?
+>
+> **Assistant:** Four SARO Enforcement Boosters: 36.1M ISK in Amarr, 15.3M ISK profit in Jita after tax. 11 jumps through Ahbazon (0.4), no kills reported there in three hours. Set your destination?
 
-- Use **Copy question** on a fight, scan, order or haul, then paste it into your Assistant.
-- The default MCP profile lists flight tools and actions. Use `eve_lookup` for sourced answers, with `detail="wiki_results"` to find EVE University articles or `detail="wiki_text"` to read the top article's extract. Use `eve_tool_index` to find other tools and get their call syntax.
-- Use `eve_build_cost` to estimate a blueprint's materials and job cost, or `eve_get_sovereignty` to check who holds a system.
-- Read saved debriefs in **Fights** and haul plans in **Trading**. Receipts show who set a destination or changed a watch and what happened.
-- Arm an assistant’s camp watch in **Route**. The board sends matches to the PC, phone, or both while your assistant is closed.
+- **Copy question** on a fight, scan, order or haul puts the facts on the clipboard, ready to paste into your assistant.
+- An assistant can arm a camp watch in **Route**. The board keeps watching and alerts you after the assistant is closed.
+- Receipts show what an assistant did: who set a destination or changed a watch, and what happened.
 
-Set `EVEBC_MCP_CATALOGUE=native` in the MCP server environment at startup to list every enabled tool directly. Both profiles accept comma-separated canonical names in `EVEBC_MCP_ALLOW` and `EVEBC_MCP_DENY` to restrict discovery and calls. Use native if your client applies per-read-tool rules by name.
+[Worked examples with the tool calls](docs/assistant.md) · [Tool list options](docs/configuration.md#assistant-tool-list)
 
 ## Is it allowed?
 
-Log-driven features such as tackle cues, fight reviews and autopilot detection require the EVE client language to be set to English. The app reads EVE’s own log files and uses CCP’s official ESI for waypoints. [Project scope](CONTRIBUTING.md#game-client) · [CCP’s ESI waypoint example](https://developers.eveonline.com/blog/explore-eves-data-using-the-esi-ui) · [CCP third-party policies](https://support.eveonline.com/hc/en-us/articles/8564030965660-Third-Party-Policies)
+- **In-game actions go through ESI**, CCP's official API. Setting waypoints is [CCP's own ESI example](https://developers.eveonline.com/blog/explore-eves-data-using-the-esi-ui). The game decides what ESI may do, and you approve each permission at CCP's login.
+- **What happens around you comes from files your client writes** (combat and chat logs), from what you copy to the clipboard, and from public kill reports.
+- **Nothing touches the client.** No memory reading, no key or mouse input, no changed game files, no overlay. Autopilot stays EVE's own autopilot: the board only changes the waypoints, the same as setting a destination from a website.
+
+[CCP's third-party policies](https://support.eveonline.com/hc/en-us/articles/8564030965660-Third-Party-Policies) · [Project scope](CONTRIBUTING.md#game-client)
 
 ## Privacy
 
-- The app stores its data and reads game logs locally. On Windows, revoke paired phones in **Settings → Phone**.
-- Windows DPAPI encrypts refresh tokens for your Windows user. On macOS, `tokens.json` contains readable refresh tokens and has `0600` permissions. Access tokens stay in memory.
-- EVE-CYNO camp cross-checks send only region names. Matching to your watched gates happens on your computer.
-- Your MCP client receives the tool results it requests, including chat lines from log tools. The client controls what goes to its provider. [Data access and outgoing connections](SECURITY.md)
+- Your data stays on your computer. No account, no telemetry.
+- Logins are EVE SSO refresh tokens, encrypted for your Windows user or kept in the macOS Keychain. On Linux they are a file only you can read. Remove a character in **Settings → Characters**.
+- The app talks to CCP, to public kill and market services, and to nothing else. [Every outgoing connection](SECURITY.md#outgoing-connections)
+- An assistant receives what it asks the board for, including chat lines from your logs. Where that goes next is up to the assistant you chose.
+- Paired phones can be revoked in **Settings → Phone**. On the LAN the phone board uses plain HTTP, so use it on a network you trust.
 
-## Build
+## Questions
 
-For macOS, see [Mac quick start](#mac-quick-start). Windows builds require the .NET 10 SDK. [Development and test data](CONTRIBUTING.md)
+**Do I need an AI subscription?** No. Everything on this page except the Assistant section works on its own.
+
+**Why does it ask for so many permissions at login?** Signing in asks once, per character, for read access to your character and corporation data (location, skills, wallet, assets, orders, industry, contracts, notifications, mail and more), plus two permissions to act: setting your destination and opening an order or contract in your client. That one approval covers everything the board does. An assistant asks separately, at the moment it needs it, before it can save fittings, send mail, or change contacts, fleets or calendar replies.
+
+**Does it work with several clients at once?** Yes. Add each character, pick the one the board follows on **Ship**, and the others are watched as alts.
+
+**My client is not in English.** Tackle cues, fight reviews and autopilot detection read the logs and need an English client. Routes, trading and timers work in any language.
+
+**The warning said camp and there was nobody there.** Reports come from kills and chat, so they describe the recent past. Every warning shows its age and evidence so you can judge it.
+
+**Where do I ask or report a bug?** [Open an issue](https://github.com/beepometer/eve-board-computer/issues).
+
+## More
+
+[Configuration](docs/configuration.md) · [macOS](docs/mac.md) · [Linux](docs/linux.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing and building](CONTRIBUTING.md)
 
 ```powershell
 dotnet build EveBoardComputer.sln -c Release
 dotnet test EveBoardComputer.sln -c Release
-dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
 ```
 
 ## Credits
