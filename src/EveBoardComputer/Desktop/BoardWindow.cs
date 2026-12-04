@@ -24,6 +24,11 @@ internal sealed partial class BoardWindow : Window
     private Action? _refresh;
     private PhonePage? _phone;
     private bool _refreshing;
+    private readonly RouteDraft _routeDraft = new();
+    private readonly MissionDraft _missionDraft = new();
+    private readonly BoardSample.RouteExample? _routeSample;
+    private RoutePage? _route;
+    private MissionPage? _mission;
 
     internal BoardWindow(IServiceProvider services, string? sample = null, string page = "Ship")
     {
@@ -32,6 +37,8 @@ internal sealed partial class BoardWindow : Window
         Background = Back; FontFamily = Font; FontSize = Body; Foreground = Ink;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         _data = new(services, sample);
+        _routeSample = BoardSample.SeedRoute(sample, _data.Now, _routeDraft, _missionDraft);
+        if (sample?.StartsWith("route-mission-") == true) page = "Mission";
         var body = new DockPanel { Width = PageWidth, HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(18, 18, 38, 12) };
         DockPanel.SetDock(_notice, Dock.Bottom);
@@ -47,11 +54,28 @@ internal sealed partial class BoardWindow : Window
         }
     }
 
+    public void OpenRoute(string? origin, string? destination, RouteOptions? options = null)
+    {
+        _routeDraft.Open(origin, destination, options ?? new());
+        Navigate("Route", null, null, reopenRoute: true);
+    }
+
     internal void Navigate(string page) => Navigate(page, null, null);
 
-    private void Navigate(string page, (long Pilot, long Order)? order, string? review)
+    private void Navigate(string page, (long Pilot, long Order)? order, string? review, bool reopenRoute = false)
     {
+        var mission = page == "Mission";
+        if (!reopenRoute && (page == "Route" && _route is not null || mission && _mission is not null))
+        {
+            _refresh?.Invoke();
+            return;
+        }
+        if (mission) page = "Route";
         _page?.Cancel();
+        _route?.Dispose();
+        _route = null;
+        _mission?.Dispose();
+        _mission = null;
         _page?.Dispose();
         _page = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var orderExceptions = page == "Order exceptions";
@@ -71,9 +95,19 @@ internal sealed partial class BoardWindow : Window
         switch (page)
         {
             case "Ship":
-                var ship = new ShipPage(_data, Navigate, Run, Feedback, token);
+                var ship = new ShipPage(_data, Navigate, OpenRoute, Run, Feedback, token);
                 content = ship.View;
                 _refresh = ship.Refresh;
+                break;
+            case "Route" when mission:
+                _mission = new MissionPage(_data, _missionDraft, this, Feedback, token);
+                content = _mission.View;
+                _refresh = _mission.Refresh;
+                break;
+            case "Route":
+                _route = new RoutePage(_data, _routeDraft, () => Navigate("Mission"), Run, Feedback, token, _routeSample);
+                content = _route.View;
+                _refresh = _route.Refresh;
                 break;
             case "Trading":
                 var orders = new OrdersPage(_data, Run, this, token, orderExceptions, order);
@@ -178,6 +212,8 @@ internal sealed partial class BoardWindow : Window
     {
         _timer.Stop();
         _lifetime.Cancel();
+        _route?.Dispose();
+        _mission?.Dispose();
         _phone?.Dispose();
         _page?.Dispose();
         _lifetime.Dispose();

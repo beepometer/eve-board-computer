@@ -35,7 +35,17 @@ internal static class DesktopRender
         new("Fights", "fights-killmail"), new("Fights", "fights-scroll"), new("Settings", "settings-phone-pairing"), new("Settings", "settings-phone-lan"),
         new("Settings", "settings-phone"), new("Settings", "settings-phone-paired"), new("Settings", "settings-phone-unavailable"),
         new("Settings", "settings-phone-https-available"), new("Settings", "settings-phone-https-unavailable"),
-        new("Settings", "settings-phone-https-certificatesoff"), new("Settings", "settings-phone-https-portinuse")
+        new("Settings", "settings-phone-https-certificatesoff"), new("Settings", "settings-phone-https-portinuse"),
+        new("Route", "route", Full: true), new("Route", "route-shortest", Full: true), new("Route", "route-public", Full: true),
+        new("Route", "route-checking", Full: true), new("Route", "route-detour", Full: true), new("Route", "route-confirm-detour", Full: true),
+        new("Route", "route-confirm", Full: true), new("Route", "route-confirm-low-sec", Full: true), new("Route", "route-watching"),
+        new("Route", "route-unavailable"), new("Route", "route-off-route"), new("Route", "route-assistant"),
+        new("Route", "route-assistant-watch-proposed", Full: true), new("Route", "route-assistant-watch-armed", Full: true),
+        new("Route", "route-assistant-watch-paused", Full: true), new("Route", "route-confirm-auto-reroute-off", Full: true),
+        new("Route", "route-reroute-auto"), new("Route", "route-reroute-stopped"), new("Route", "route-reroute-security"),
+        new("Route", "route-reroute-evidence"), new("Route", "route-reroute-stop-retry"), new("Route", "route-multibox", Full: true),
+        new("Route", "route-mission-variants"), new("Route", "route-mission-preview"), new("Route", "route-mission-tracked"),
+        new("Route", "route-mission-picker-open"), new("Route", "route-mission-level-open")
     ];
 
     internal static void Save(IServiceProvider services, string folder)
@@ -66,7 +76,12 @@ internal static class DesktopRender
                 if (example.Full && window.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
                     window.Height += Math.Ceiling(Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
                 Dispatcher.UIThread.RunJobs();
-                if (example.Name.EndsWith("-picker-open"))
+                if (example.Name is "route-mission-level-open" or "route-mission-picker-open")
+                {
+                    var pickerName = example.Name == "route-mission-level-open" ? "mission-level" : "mission-variant";
+                    window.GetVisualDescendants().OfType<ComboBox>().Single(p => p.Name == pickerName).IsDropDownOpen = true;
+                }
+                else if (example.Name.EndsWith("-picker-open"))
                     window.GetVisualDescendants().OfType<ComboBox>().Single().IsDropDownOpen = true;
                 using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException($"No frame for {example.Name}");
                 frame.Save(Path.Combine(folder, $"window-{example.Name}{(example.Full ? "-full" : "")}.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
