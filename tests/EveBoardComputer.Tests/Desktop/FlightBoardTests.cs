@@ -202,7 +202,7 @@ public sealed class FlightBoardTests
 
     [Fact]
     public Task TimerCoverageSortsAcrossPilotsAndRecoveryRestoresChecks() =>
-        OnBoard("timers-inbox", "Timers", (computer, window) =>
+        OnBoard("timers-limited-access", "Timers", (computer, window) =>
         {
             Assert.Equal("Timers, selected, 7 to review", Rail(window, "Timers"));
             Assert.Equal("Trading, 2 to review", Rail(window, "Trading"));

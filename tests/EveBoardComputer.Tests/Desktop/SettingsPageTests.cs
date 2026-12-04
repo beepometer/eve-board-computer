@@ -120,13 +120,13 @@ public sealed class SettingsPageTests
     });
 
     [Fact]
-    public Task TimersDataAccessOpensTheCharacterGrants() => OnBoard("timers", window =>
+    public Task TimersDataAccessOpensTheCharacterGrants() => OnBoard("timers-limited-access", window =>
     {
         window.Navigate("Timers");
         window.UpdateLayout();
         Click(window, "Data access");
         Assert.Contains(Buttons(window), b => AutomationProperties.GetName(b) == "Characters, selected");
-        Assert.Contains(Buttons(window), b => AutomationProperties.GetName(b) == "Data access · Demo Trader");
+        Assert.True(Assert.Single(Buttons(window), b => AutomationProperties.GetName(b) == "Data access · Demo Trader").IsEnabled);
     });
 
     [Theory]
@@ -206,7 +206,7 @@ public sealed class SettingsPageTests
     [Fact]
     public void RosterMarksFollowedTradingAndScopedAccessSeparately()
     {
-        var pilots = BoardSample.SettingsCharacters("settings-characters", Now);
+        var pilots = BoardSample.SettingsCharacters("settings-characters-limited-access", Now);
         var config = new ComputerConfig { Character = "demo trader", TradingAlts = [2], ContractSource = ContractSource.Esi };
         var state = CharactersProjection.Build(pilots, config, null);
         Assert.Equal("Add character", state.ConnectLabel);
@@ -215,7 +215,11 @@ public sealed class SettingsPageTests
         Assert.True(state.Rows[1].TradingAlt);
         Assert.True(state.Rows[1].HasOrderAccess);
         Assert.False(state.Rows[2].HasOrderAccess);
-        Assert.All(state.Rows, row => Assert.False(row.HasDataAccess));
+        Assert.True(state.Rows[0].HasDataAccess);
+        Assert.False(state.Rows[1].HasDataAccess);
+        Assert.False(state.Rows[2].HasDataAccess);
+        var readOnly = pilots[0] with { Scopes = SsoOptions.DefaultReadScopes.ToList() };
+        Assert.False(Assert.Single(CharactersProjection.Build([readOnly], config, null).Rows).HasDataAccess);
         Assert.True(CharactersProjection.Build([], config, "Keychain locked", true).SecretUnavailable);
     }
 

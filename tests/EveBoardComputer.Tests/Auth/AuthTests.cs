@@ -5,9 +5,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Desktop;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tests.Computer.Replay;
 using EveBoardComputer.Tools;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Auth;
@@ -469,6 +472,7 @@ public sealed class AuthTests : IDisposable
     [Theory]
     [InlineData(null)]
     [InlineData("publicData esi-skills.read_skills.v1")]
+    [InlineData("publicData esi-ui.write_waypoint.v1")]
     public async Task LoginGuidanceListsConfiguredPermissions(string? scopes)
     {
         var options = new SsoOptions { ClientId = "client-123", Scopes = scopes, TokenFile = Path.Combine(_dir, "tokens.bin") };
@@ -480,6 +484,73 @@ public sealed class AuthTests : IDisposable
         Assert.Equal(expected, result.RootElement.GetProperty("requested_scopes").Deserialize<string[]>());
         var writes = expected.Intersect(SsoOptions.ActionScopes).ToArray();
         Assert.Equal(writes, result.RootElement.GetProperty("write_scopes").Deserialize<string[]>());
+    }
+
+    [Theory]
+    [InlineData("board")]
+    [InlineData("assistant")]
+    [InlineData("waypoint")]
+    public async Task SignInRequestsOnlyTheScopesNeededForItsEntryPoint(string entryPoint)
+    {
+        const string waypoint = "esi-ui.write_waypoint.v1";
+        const string openWindow = "esi-ui.open_window.v1";
+        string[] expected = entryPoint switch
+        {
+            "board" => [.. SsoOptions.DefaultReadScopes, waypoint, openWindow],
+            "waypoint" => [.. SsoOptions.DefaultReadScopes, waypoint],
+            _ => [.. SsoOptions.DefaultReadScopes]
+        };
+        using var available = new TcpListener(IPAddress.Loopback, 0);
+        available.Start();
+        var port = ((IPEndPoint)available.LocalEndpoint).Port;
+        available.Stop();
+        var options = new SsoOptions
+        {
+            ClientId = "client-123", CallbackPort = port, TokenFile = Path.Combine(_dir, "tokens.bin"),
+            Scopes = entryPoint == "board" ? "publicData" : null
+        };
+        var store = new TokenStore(options, null);
+        var opened = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var ssoHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("fresh", scopes: expected))));
+        var sso = new EveSsoService(options, store, ssoHttp, NullLogger<EveSsoService>.Instance, null, url => opened.TrySetResult(url));
+        var now = DateTime.UtcNow;
+        using var replay = new ReplayEngine(now, new() { Enabled = false }, configure: b =>
+        {
+            b.Services.AddSingleton(store);
+            b.Services.AddSingleton(sso);
+        });
+        var data = new BoardData(replay.Services, null);
+        using var stop = new CancellationTokenSource(TestTimeout);
+        var assistant = entryPoint == "assistant" ? AuthTools.Login(sso, stop.Token) : null;
+        Task? board = null;
+        if (entryPoint == "board")
+            board = BoardSignIn.ConnectAsync(data, null, _ => { }, stop.Token);
+        else if (entryPoint == "waypoint")
+        {
+            store.Upsert(new StoredCharacter(1, "Pilot", "previous", SsoOptions.DefaultReadScopes.ToList(), now));
+            await data.Roster.RefreshAsync().WaitAsync(stop.Token);
+            board = new RouteActions(data, () => null).Grant(1, _ => { }, stop.Token);
+        }
+
+        var signIn = board ?? assistant!;
+        Assert.Same(opened.Task, await Task.WhenAny(opened.Task, signIn).WaitAsync(stop.Token));
+        var url = new Uri(await opened.Task);
+        var query = System.Web.HttpUtility.ParseQueryString(url.Query);
+        using var callbackHttp = new HttpClient(new HttpClientHandler { UseProxy = false });
+        using var response = await callbackHttp.GetAsync($"{options.CallbackUrl}?code=code&state={query["state"]}", stop.Token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await signIn.WaitAsync(stop.Token);
+
+        Assert.Equal(expected, query["scope"]!.Split(' '));
+        Assert.Equal(expected, Assert.Single(store.Load()).Scopes);
+        if (board is Task<bool> granted) Assert.True(await granted);
+        if (assistant is not null)
+        {
+            using var result = JsonDocument.Parse(await assistant);
+            Assert.Equal("logged_in", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal(expected, result.RootElement.GetProperty("requested_scopes").Deserialize<string[]>());
+            Assert.Empty(result.RootElement.GetProperty("write_scopes").EnumerateArray());
+        }
     }
 
     [Fact]

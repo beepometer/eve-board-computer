@@ -21,7 +21,7 @@ internal sealed record CharactersProjection(CharacterSettingsRow[] Rows, string?
         var followed = PositionFeature.PickCharacter(pilots, config);
         var rows = pilots.Select(pilot => new CharacterSettingsRow(pilot, followed?.CharacterId == pilot.CharacterId,
             config.TradingAlts.Contains(pilot.CharacterId), pilot.Scopes.Contains(TradingOrderService.OrdersScope),
-            SsoOptions.DefaultReadScopes.All(pilot.Scopes.Contains))).ToArray();
+            BoardSignIn.Scopes.All(pilot.Scopes.Contains))).ToArray();
         return new(rows, recovery, secretUnavailable, config.ContractSource);
     }
 
@@ -124,14 +124,14 @@ internal sealed class CharactersPage(SettingsContext context, Action railChanged
         AutomationProperties.SetName(alt, $"Trading alt · {pilot.Name}");
         var orders = Button("Order access", _busy ? null : () => Work(async () =>
         {
-            var granted = await BoardSignIn.GrantAsync(context.Data, context.Owner, pilot, [TradingOrderService.OrdersScope], context.Feedback, context.Stop);
+            var granted = await BoardSignIn.GrantAsync(context.Data, context.Owner, pilot, BoardSignIn.Scopes, context.Feedback, context.Stop);
             if (granted is not null && !row.Following && context.Data.Pilot?.CharacterId != pilot.CharacterId)
                 context.Save(c => c.TradingAlts.Add(pilot.CharacterId));
         }));
         AutomationProperties.SetName(orders, $"Order access · {pilot.Name}");
         Control trading = row.HasOrderAccess ? alt : row.TradingAlt ? Column(alt, orders) : orders;
         var access = Button("Data access", row.HasDataAccess || _busy ? null : () => Work(() =>
-            BoardSignIn.GrantAsync(context.Data, context.Owner, pilot, SsoOptions.DefaultReadScopes, context.Feedback, context.Stop)));
+            BoardSignIn.GrantAsync(context.Data, context.Owner, pilot, BoardSignIn.Scopes, context.Feedback, context.Stop)));
         AutomationProperties.SetName(access, $"Data access · {pilot.Name}");
         var remove = Button("Remove", _busy ? null : () => Work(async () =>
         {
