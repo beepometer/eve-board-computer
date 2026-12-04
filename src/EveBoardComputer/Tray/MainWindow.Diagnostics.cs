@@ -35,30 +35,8 @@ internal sealed partial class MainWindow
 
         _refreshPage += () =>
         {
-            var demoDownload = _computer.IsDemo && _demoFirstRun && !_demoDataFailed && !_demoDataReady;
-            var progress = demoDownload ? "Downloading · 42%" : _setup.Progress;
-            var percent = demoDownload ? 42 : _setup.DownloadPercent;
-            var failed = _computer.IsDemo ? _demoFirstRun && _demoDataFailed : _setup.DownloadProblem is not null;
-            var starting = !_computer.IsDemo && !_computer.WhenActive.IsCompleted;
-            bool? dataReady = _computer.IsDemo ? !_demoFirstRun || _demoDataReady
-                : progress is null && !failed && !starting ? RefreshDataState() : null;
-            dataStatus.Text = percent is { } percentDone && progress is not null ? $"Downloading · {percentDone}%"
-                : progress ?? (failed ? "Download failed" : starting ? "Starting…" : dataReady switch
-                {
-                    true => "Ready",
-                    false => "Waiting for download",
-                    null => "Checking…"
-                });
-            dataStatus.ForeColor = progress is not null ? Theme.Cyan : failed ? Theme.Bad : dataReady == true ? Theme.Good : Theme.Dim;
-            retry.Visible = progress is null && failed;
-            problem.Text = retry.Visible ? (_computer.IsDemo ? "Connection timed out" : _setup.DownloadProblem) ?? "" : "";
+            problem.Text = RefreshDataDownload(dataStatus, retry, meter) ?? "";
             problem.Visible = problem.Text.Length > 0;
-            meter.Visible = progress is not null;
-            if (progress is not null)
-            {
-                meter.Style = percent is null ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
-                if (percent is { } value) meter.Value = value;
-            }
 
             if (pilot is null) return;
             RefreshLogState(pilot);
@@ -77,6 +55,35 @@ internal sealed partial class MainWindow
             };
         };
         return readiness;
+    }
+
+    private string? RefreshDataDownload(Label status, Button retry, ProgressBar meter)
+    {
+        var demo = _computer.IsDemo;
+        var demoDownload = demo && _demoFirstRun && !_demoDataFailed && !_demoDataReady;
+        var progress = demo ? demoDownload ? "Downloading" : null : _setup.Progress;
+        var percent = demo ? demoDownload ? 42 : (int?)null : _setup.DownloadPercent;
+        var problem = demo ? _demoFirstRun && _demoDataFailed ? "Connection timed out" : null : _setup.DownloadProblem;
+        var starting = !demo && !_computer.WhenActive.IsCompleted;
+        var ready = demo ? !_demoFirstRun || _demoDataReady
+            : progress is null && problem is null && !starting ? RefreshDataState() : null;
+        status.Text = percent is { } done && progress is not null ? $"Downloading · {done}%"
+            : progress ?? (problem is not null ? "Download failed" : starting ? "Starting…" : ready switch
+            {
+                true => "Ready",
+                false => "Waiting for download",
+                null => "Checking…"
+            });
+        status.ForeColor = progress is not null ? Theme.Cyan : problem is not null ? Theme.Bad : ready == true ? Theme.Good : Theme.Dim;
+        var canRetry = progress is null && problem is not null;
+        retry.Visible = canRetry;
+        meter.Visible = progress is not null;
+        if (progress is not null)
+        {
+            meter.Style = percent is null ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
+            if (percent is { } value) meter.Value = value;
+        }
+        return canRetry ? problem : null;
     }
 
     private Control KillfeedDiagnostics()

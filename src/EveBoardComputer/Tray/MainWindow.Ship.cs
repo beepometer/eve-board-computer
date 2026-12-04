@@ -13,22 +13,25 @@ internal sealed partial class MainWindow
     private bool _demoQuietShip;
     private bool _demoDockedShip;
     private bool _demoUndockCharge;
+    private bool _demoSingleOrder;
 
     internal void ShowFirstRunDemo(bool failed, bool ready = false)
     {
         _demoFirstRun = true;
         _demoDataFailed = failed;
         _demoDataReady = ready;
-        if (failed || ready) ShowSetting("Diagnostics");
-        else ShowPage("Ship");
+        ShowPage("Ship");
     }
 
-    internal void ShowConnectedDemo(bool quiet = false, bool docked = false, bool undockCharge = false)
+    internal void ShowConnectedDemo(bool quiet = false, bool docked = false, bool undockCharge = false, bool singleOrder = false)
     {
         _demoFirstRun = false;
         _demoQuietShip = quiet;
         _demoDockedShip = docked;
         _demoUndockCharge = undockCharge;
+        _demoSingleOrder = singleOrder;
+        _demoReroute = null;
+        _demoRoute = docked ? null : DemoShipRoute(camp: !quiet && !undockCharge);
         ShowPage("Ship");
     }
 
@@ -39,9 +42,7 @@ internal sealed partial class MainWindow
         var characters = Characters();
         if (Followed(characters) is not { } pilot)
         {
-            var connect = Column(card: true);
-            connect.Controls.AddRange([Section("No pilot"), Action("Connect EVE", LoginAsync, primary: true)]);
-            page.Controls.Add(connect);
+            page.Controls.Add(SetupCard());
             return page;
         }
 
@@ -89,6 +90,7 @@ internal sealed partial class MainWindow
         profile.Controls.AddRange([Row(pilotControl, status), shipRow, locationRow, lastAction]);
         page.Controls.Add(profile);
         page.Controls.Add(FlightMissionCard(pilot.CharacterId));
+        page.Controls.Add(ShipBoard(pilot.CharacterId));
 
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var stop = cancellation.Token;
@@ -189,11 +191,23 @@ internal sealed partial class MainWindow
             : !fix.Online ? "Offline" : fix.ConfirmedDocked(now) ? "Docked"
             : fix.HasCurrentPosition(now) && fix.Docked == false ? "In space" : "Position unknown";
 
+    private RouteFeature.WatchedRoute DemoShipRoute(bool camp)
+    {
+        var at = _computer.UtcNow.AddMinutes(-2);
+        return camp
+            ? new("Huola", "watching", 3, ["Auga", "Kourmonen", "Huola"],
+                [new("Auga", "the Amamake gate", 1, "arrival", "likely_camp",
+                    at.AddMinutes(-5), at, "Killmails", "3 observed losses") { Kills = 3 }],
+                null, WatchOnly: false) { Checked = [true, true, false] }
+            : new("Rens", "watching", 3, ["Osoggur", "Abudban", "Rens"], [], null, WatchOnly: false)
+                { Checked = [true, true, false] };
+    }
+
     private static Alert DemoTackle()
     {
         var at = DateTime.UtcNow.AddSeconds(-4);
         return new(at, 2, "combat", "Scrambled", RuleId: "fight.tackle",
-            Delivery: new("demo-alt-tackle", 3, "Scrambled", 3, "Demo Hauler", "Dal",
+            Delivery: new("demo-alt-tackle", 4, "Scrambled", 3, "Demo Hauler", "Dal",
                 at, at.AddSeconds(20), at.AddMinutes(5), Source: "Hostile Pilot · Demo Ship"));
     }
 

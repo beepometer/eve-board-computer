@@ -61,8 +61,8 @@ internal sealed partial class MainWindow
     }
 
     private RouteFeature.RerouteState? PilotReroute(long pilotId)
-        => _computer.IsDemo ? pilotId == 2 && _demoMultibox
-            ? new(null, DemoReroute("auto") with { PilotId = 2, Pilot = "Demo Scout" })
+        => _computer.IsDemo ? pilotId == 3 && _demoMultibox
+            ? new(null, DemoReroute("auto") with { PilotId = 3, Pilot = "Demo Scout" })
             : pilotId == 1 ? _demoReroute : null
             : _computer.Feature<RouteFeature>()?.RerouteView(_computer.PilotFixFor(pilotId));
 
@@ -72,7 +72,7 @@ internal sealed partial class MainWindow
     {
         _demoMultibox = true;
         ShowRerouteDemo(null);
-        _demoRoute = new("Rens", "watching", 3, ["Amamake", "Dal", "Rens"], [], null, WatchOnly: false);
+        _demoRoute = DemoShipRoute(camp: false);
         ShowPage("Ship");
     }
 
@@ -90,10 +90,12 @@ internal sealed partial class MainWindow
         "auto" => new(1, "Demo Pilot", "Rerouted", "Avoided Auga / Amamake gate", "+2 jumps · -1 low-sec",
             StopRouteId: Guid.Parse("16700000-0000-0000-0000-000000000011")),
         "evidence" => new(1, "Demo Pilot", RouteFeature.NotRerouted, "Osoggur / Amamake gate",
-            "2 jumps ahead", Reason: RouteFeature.NoSaferRoute),
+            "2 jumps ahead", Reason: RouteFeature.NoSaferRoute, Crossing: 2, CampSystem: "Osoggur", CampSide: "arrival"),
         "security" => new(1, "Demo Pilot", RouteFeature.NotRerouted, "Osoggur / Amamake gate",
-            "2 jumps ahead · Detour +3 · 2 low-sec", Reason: RouteFeature.AddsLowSec),
-        _ => new(1, "Demo Pilot", "Likely camp", "Auga / Amamake gate")
+            "2 jumps ahead · Detour +3 · 2 low-sec", Reason: RouteFeature.AddsLowSec,
+            Crossing: 2, CampSystem: "Osoggur", CampSide: "arrival"),
+        _ => new(1, "Demo Pilot", "Likely camp", "Auga / Amamake gate", Reason: RouteFeature.Stopped,
+            Crossing: 2, CampSystem: "Auga", CampSide: "arrival")
     };
 
     internal void ShowRerouteDemo(string? state)
@@ -105,9 +107,14 @@ internal sealed partial class MainWindow
             _ => new(DemoReroute(state), null)
         };
         _routeOrigin = "Vard";
-        _routeDestination = "Rens";
-        _demoRoute = state is null ? null : new RouteFeature.WatchedRoute("Rens", "watching", 3,
-            state is "security" or "evidence" ? ["Amamake", "Osoggur", "Rens"] : ["Amamake", "Dal", "Rens"],
+        _routeDestination = state == "stopped" ? "Huola" : "Rens";
+        _demoRoute = state is null ? null : new RouteFeature.WatchedRoute(_routeDestination, "watching",
+            state == "stopped" ? 4 : 3, state switch
+            {
+                "security" or "evidence" => ["Amamake", "Osoggur", "Rens"],
+                "stopped" => ["Amamake", "Auga", "Kourmonen"],
+                _ => ["Amamake", "Dal", "Rens"]
+            },
             [], null, WatchOnly: false)
         {
             AutoRerouteStopped = state == "stopped",

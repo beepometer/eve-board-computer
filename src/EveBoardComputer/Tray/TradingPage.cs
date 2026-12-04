@@ -39,6 +39,25 @@ internal sealed partial class MainWindow
         ShowPage("Trading");
     }
 
+    private void OpenOrderException(WatchersFeature.TradingInboxOrder order)
+    {
+        if (_computer.IsDemo) ShowTradingDemo(order.PilotId == 2 ? "alt" : "review");
+        else OpenTradingOrder(order.PilotId, order.OrderId);
+    }
+
+    private void OpenTradingExceptions()
+    {
+        if (_computer.IsDemo) LoadTradingDemo("exceptions");
+        _basisDraft = null;
+        _allTraders = true;
+        _allOrders = false;
+        _tradingPilotId = null;
+        _tradingSelection = null;
+        _locatingTradingOrder = false;
+        _tradingView = TradingView.Orders;
+        ShowPage("Trading");
+    }
+
     private StoredCharacter? TradingPilot() => _computer.IsDemo ? Followed(Characters())
         : Computer.PositionFeature.PickCharacter(Characters(), _computer.Config);
 
@@ -188,6 +207,7 @@ internal sealed partial class MainWindow
         var loading = false;
         var updatingRows = false;
         var resizingRows = false;
+        var rowSizingQueued = false;
         long? followedId = null;
         var initialRoster = TradingRoster();
         IReadOnlyList<StoredCharacter> target = _allTraders ? initialRoster
@@ -253,8 +273,8 @@ internal sealed partial class MainWindow
         BindAction(allFilter, () => SetOrderFilter(true));
         grid.SelectionChanged += (_, _) => { if (!updatingRows) UpdateActions(); };
         grid.CellPainting += PaintOrderCell;
-        grid.HandleCreated += (_, _) => SizeOrderRows();
-        grid.ColumnWidthChanged += (_, _) => { if (!updatingRows) SizeOrderRows(); };
+        grid.HandleCreated += (_, _) => QueueOrderRowSizing();
+        grid.ColumnWidthChanged += (_, _) => { if (!updatingRows) QueueOrderRowSizing(); };
         Task SetOrderFilter(bool all)
         {
             _allOrders = all;
@@ -615,7 +635,7 @@ internal sealed partial class MainWindow
                     ? "Orders unavailable" : review?.Orders.Count > 0 ? "No orders need review" : "No open orders";
                 if (shown.Length > 0)
                 {
-                    SizeOrderRows();
+                    QueueOrderRowSizing();
                     grid.CurrentCell = _locatingTradingOrder && index < 0 ? null : grid.Rows[Math.Max(0, index)].Cells[0];
                     if (grid.CurrentCell is null) grid.ClearSelection();
                     if (previous >= 0 && previous < shown.Length && index >= previous)
@@ -630,10 +650,20 @@ internal sealed partial class MainWindow
             UpdateActions();
         }
 
+        void QueueOrderRowSizing()
+        {
+            // Fill columns can resize several times in one layout pass. Apply row heights after it.
+            if (!grid.IsHandleCreated || rowSizingQueued || resizingRows || grid.Rows.Count == 0) return;
+            rowSizingQueued = true;
+            grid.BeginInvoke(() =>
+            {
+                rowSizingQueued = false;
+                if (!grid.IsDisposed) SizeOrderRows();
+            });
+        }
+
         void SizeOrderRows()
         {
-            // Measure against the live grid's DPI without forcing a native handle during layout.
-            if (!grid.IsHandleCreated || resizingRows || grid.Rows.Count == 0) return;
             resizingRows = true;
             try
             {
@@ -645,7 +675,8 @@ internal sealed partial class MainWindow
                     {
                         var cell = row.Cells[i];
                         if (cell.Tag is not OrderCell detail) continue;
-                        var width = Math.Max(1, grid.Columns[i].Width - Px(16));
+                        var width = grid.Columns[i].Width - Px(16);
+                        if (width < Px(24)) continue; // The column is still being laid out.
                         var top = TextHeight(graphics, (string?)cell.Value, Theme.Body, width);
                         var bottom = TextHeight(graphics, detail.Bottom, Theme.Small, width);
                         height = Math.Max(height, top + bottom + Px(8));
@@ -925,6 +956,11 @@ internal sealed partial class MainWindow
             || grid.Rows[e.RowIndex].Cells[e.ColumnIndex].Tag is not OrderCell cell) return;
         e.Paint(e.CellBounds, DataGridViewPaintParts.Background | DataGridViewPaintParts.SelectionBackground | DataGridViewPaintParts.Border);
         var bounds = Rectangle.Inflate(e.CellBounds, -Px(8), 0);
+        if (bounds.Width < Px(24))
+        {
+            e.Handled = true;
+            return;
+        }
         var value = (string?)e.Value;
         var bottom = cell.Bottom;
         var primaryHeight = e.ColumnIndex < 3 ? TextHeight(graphics, value, Theme.Body, bounds.Width) : Px(16);
@@ -1011,6 +1047,13 @@ internal sealed partial class MainWindow
         _exitPrices[(2, 6)] = 43_000m;
         IReadOnlyList<TradingOrderReview> rows = state switch
         {
+            "exceptions" =>
+            [
+                Row(1, "Large Skill Injector", false, 921_500_000m, 919_900_000m, 8, 29, TradingOrderStatus.Undercut,
+                    basis: 6_100_000_000m, ahead: 34),
+                Row(6, "Nanite Repair Paste", true, 38_500m, null, 1_000, 51, TradingOrderStatus.Outbid,
+                    TradingBookCoverage.Stale, alt: true)
+            ],
             "review" or "buy" or "basis" =>
             [
                 Row(1, "Large Skill Injector", false, 921_500_000m, 919_900_000m, 8, 29, TradingOrderStatus.Undercut,

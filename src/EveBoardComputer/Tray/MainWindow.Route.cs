@@ -45,7 +45,7 @@ internal sealed partial class MainWindow
 
     private RouteFeature.WatchedRoute? WatchedRoute(long characterId)
     {
-        if (_computer.IsDemo) return _demoMultibox && characterId == 2
+        if (_computer.IsDemo) return _demoMultibox && characterId == 3
             ? new("Hek", "watching", 4, ["Votice", "Arifsdald", "Hek"], [], null, WatchOnly: false)
                 { Checked = [true, true, false] }
             : characterId == 1 ? _demoRoute : null;

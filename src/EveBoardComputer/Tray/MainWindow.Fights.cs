@@ -65,6 +65,18 @@ internal sealed partial class MainWindow
         ShowPage("Fights");
     }
 
+    private FightReview[] DemoFightReviews() =>
+    [
+        Demo<FightReview>("fight"),
+        WebUiDemo.Detail<FightReview>("fight-partial", _computer.UtcNow.AddMinutes(-18)) with { System = "Vard" },
+        Demo<FightReview>("loss")
+    ];
+
+    private TrustFeature.EncounterSummary[] FightEncounters(IEnumerable<FightReview> demos)
+        => _computer.IsDemo ? demos.Select(f => new TrustFeature.EncounterSummary(f.Id, f.PilotId, f.Pilot,
+            f.Ship, f.System, f.At, f.Outcome)).OrderByDescending(f => f.At).ToArray()
+            : _computer.Feature<TrustFeature>()?.Encounters() ?? [];
+
     private Control FightsPage()
     {
         var page = Page();
@@ -74,12 +86,7 @@ internal sealed partial class MainWindow
         page.Controls.Add(heading);
         var trust = _computer.Feature<TrustFeature>();
         var characters = Characters();
-        var demos = _computer.IsDemo ? new[]
-        {
-            Demo<FightReview>("fight"),
-            WebUiDemo.Detail<FightReview>("fight-partial", _computer.UtcNow.AddMinutes(-18)) with { System = "Vard" },
-            Demo<FightReview>("loss")
-        } : [];
+        var demos = _computer.IsDemo ? DemoFightReviews() : [];
         FightReview? Load(string id) => _computer.IsDemo ? demos.FirstOrDefault(f => f.Id == id) : trust?.Review(id);
         string PilotName(long? id, string? name) => name ?? characters.FirstOrDefault(c => c.CharacterId == id)?.Name ?? "—";
 
@@ -121,9 +128,7 @@ internal sealed partial class MainWindow
 
         void Update()
         {
-            var rows = _computer.IsDemo ? demos.Select(f => new TrustFeature.EncounterSummary(f.Id, f.PilotId, f.Pilot,
-                f.Ship, f.System, f.At, f.Outcome)).OrderByDescending(f => f.At).ToArray()
-                : trust?.Encounters() ?? [];
+            var rows = FightEncounters(demos);
             if (initialized && rows.SequenceEqual(previous))
             {
                 var selected = _reviewId ?? rows.FirstOrDefault()?.Id;

@@ -85,19 +85,26 @@ public static class TrayApp
                 StartPosition = FormStartPosition.Manual, ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None
             };
             window.Show();
-            Capture("ship");
+            window.ShowConnectedDemo();
+            Capture("ship", fullPage: false);
             window.ShowFirstRunDemo(failed: false);
             Capture("first-run");
             window.ShowSetting("Diagnostics");
             Capture("settings-diagnostics-downloading");
             window.ShowFirstRunDemo(failed: true);
+            Capture("first-run-retry");
+            window.ShowSetting("Diagnostics");
             Capture("settings-diagnostics-retry");
             window.ShowFirstRunDemo(failed: false, ready: true);
+            Capture("first-run-ready");
+            window.ShowSetting("Diagnostics");
             Capture("settings-diagnostics-ready");
             window.ShowConnectedDemo(quiet: true, docked: true);
             Capture("ship-docked-confessor");
             window.ShowConnectedDemo(undockCharge: true);
             Capture("ship-undock-no-charges");
+            window.ShowConnectedDemo(quiet: true, singleOrder: true);
+            Capture("ship-single-order");
             window.ShowConnectedDemo(quiet: true);
             Capture("ship-quiet");
             computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
@@ -108,6 +115,8 @@ public static class TrayApp
             window.ShowConnectedDemo(quiet: true);
             Capture("ship-assistant");
             window.DemoAssistant = MainWindow.AssistantDemo.None;
+            ClickRow("ship-board-orders");
+            Capture("trading-ship-orders");
             foreach (var state in new[] { "scans", "variants", "preview", "tracked", "flight" })
             {
                 window.ShowPrepDemo(state);

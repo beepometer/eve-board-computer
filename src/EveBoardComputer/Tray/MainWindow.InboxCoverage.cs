@@ -13,7 +13,7 @@ internal sealed partial class MainWindow
         if (!_computer.IsDemo) return _computer.Feature<WatchersFeature>()?.TradingChecks() ?? [];
         if (_computer.Config is not { Enabled: true, Watchers: true }) return [];
         var now = new DateTimeOffset(_computer.UtcNow);
-        return
+        WatchersFeature.TradingInboxPilot[] checks =
         [
             new(1, "Demo Pilot", now.UtcDateTime.AddMinutes(-2), "ready",
                 [new(1, "Demo Pilot", 1, "Large Skill Injector", "Jita IV - Moon 4", "Undercut", 921_500_000, 919_900_000,
@@ -22,30 +22,36 @@ internal sealed partial class MainWindow
                 [new(2, "Demo Trader", 6, "Nanite Repair Paste", "Jita IV - Moon 4", "Outbid", 38_500, null,
                     now.AddMinutes(-12), now.AddDays(2), now.AddMinutes(-7), now.AddMinutes(-7), now.AddMinutes(-2), "stale")])
         ];
+        return _demoSingleOrder ? [checks[1]] : checks;
+    }
+
+    private WatchersFeature.PilotDeadlines[] InboxDeadlines(DateTime now)
+    {
+        if (!_computer.IsDemo) return _computer.Feature<WatchersFeature>()?.Deadlines() ?? [];
+        if (_computer.Config is not { Enabled: true, Watchers: true }) return [];
+        return
+        [
+            new(1, "Demo Pilot", [new("Skills", now, now, "ready", [new("training", now.AddHours(6))]),
+                new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"),
+                    new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")])]),
+            new(2, "Demo Trader", [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)]),
+                new("Contracts", now, now, "ready", [new("contract_due", now.AddHours(4), Subject: "Jita delivery")]),
+                new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
+                new("Skills", now, now.AddMinutes(-42), "stale", []),
+                new("PI", default, null, "permission_required", [])])
+        ];
     }
 
     private void RefreshInboxCoverage(FlowLayoutPanel into, ref string previous)
     {
-        var watchers = _computer.Feature<WatchersFeature>();
         var now = _computer.UtcNow;
         var config = _computer.Config;
         var active = _computer.Summary.Active;
-        var deadlines = watchers?.Deadlines() ?? [];
+        var deadlines = InboxDeadlines(now);
         var orders = InboxTradingChecks();
         var matches = _computer.Feature<ContractWatchFeature>()?.Matches() ?? [];
         if (_computer.IsDemo && config is { Enabled: true, Watchers: true })
         {
-            deadlines =
-            [
-                new(1, "Demo Pilot", [new("Skills", now, now, "ready", [new("training", now.AddHours(6))]),
-                    new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"),
-                        new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")])]),
-                new(2, "Demo Trader", [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)]),
-                    new("Contracts", now, now, "ready", [new("contract_due", now.AddHours(4), Subject: "Jita delivery")]),
-                    new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
-                    new("Skills", now, now.AddMinutes(-42), "stale", []),
-                    new("PI", default, null, "permission_required", [])])
-            ];
             matches =
             [
                 new(1, "Demo Pilot", now.AddMinutes(-10), "ready",
@@ -124,11 +130,8 @@ internal sealed partial class MainWindow
                         : $"{order.Station} · {Price(order.Price)} ISK"
                         : order.Station;
                     card.Controls.Add(InboxRow(order.Item, meta, EveTime.Age(order.At.UtcDateTime, now),
-                        status ?? new(order.Status, Theme.Bad), open: () =>
-                        {
-                            if (_computer.IsDemo) ShowTradingDemo(order.PilotId == 2 ? "alt" : "review");
-                            else OpenTradingOrder(group.PilotId, order.OrderId);
-                        }).Also(row => row.Name = $"inbox-order-{group.PilotId}-{order.OrderId}"));
+                        status ?? new(order.Status, Theme.Bad), open: () => OpenOrderException(order))
+                        .Also(row => row.Name = $"inbox-order-{group.PilotId}-{order.OrderId}"));
                 }
                 if (group.Items.Length == 0 && group.State == "ready")
                     card.Controls.Add(InboxRow("No exceptions", color: Theme.Dim));
