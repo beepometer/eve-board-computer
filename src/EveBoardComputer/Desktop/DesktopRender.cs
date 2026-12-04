@@ -21,7 +21,7 @@ internal static class DesktopRender
         new("Ship", "ship-undock-no-charges"), new("Ship", "ship-quiet"), new("Ship", "ship-assistant"), new("Ship", "ship-muted"),
         new("Ship", "ship-trigger", Full: true), new("Ship", "ship-reroute-auto", Full: true), new("Ship", "ship-reroute-security"),
         new("Ship", "ship-reroute-evidence"), new("Ship", "ship-reroute-stopped"), new("Ship", "ship-multibox", Full: true),
-        new("Ship", "ship-pilot-picker-open"), new("Trading", "trading-orders"), new("Trading", "trading-all"),
+        new("Ship", "ship-pilot-picker-open", Picker: "Followed pilot"), new("Trading", "trading-orders"), new("Trading", "trading-all"),
         new("Trading", "trading-buy"), new("Trading", "trading-orders-ask"), new("Trading", "trading-buy-ask"), new("Trading", "trading-unchecked"), new("Trading", "trading-ownership"),
         new("Trading", "trading-missing-basis"), new("Trading", "trading-alt"), new("Ship", "trading-ship-orders"),
         new("Timers", "timers-order"), new("Timers", "timers-order-alt"),
@@ -50,6 +50,18 @@ internal static class DesktopRender
         new("Settings", "settings-phone"), new("Settings", "settings-phone-paired"), new("Settings", "settings-phone-unavailable"),
         new("Settings", "settings-phone-https-available"), new("Settings", "settings-phone-https-unavailable"),
         new("Settings", "settings-phone-https-certificatesoff"), new("Settings", "settings-phone-https-portinuse"),
+        new("Settings", "settings-characters"), new("Settings", "settings-characters-signed-out"),
+        new("Settings", "settings-characters-keychain"), new("Settings", "settings-contract-source-open", Picker: "Contract source"),
+        new("Settings", "settings-alerts"), new("Settings", "settings-alerts-no-phones"), new("Settings", "settings-alerts-paired"),
+        new("Settings", "settings-alerts-setup"), new("Settings", "settings-alerts-enabled", Full: true), new("Settings", "settings-alerts-ntfy"),
+        new("Settings", "settings-alerts-muted", Full: true), new("Settings", "settings-voice"), new("Settings", "settings-voice-open", Picker: "Voice"),
+        new("Settings", "settings-intel-channels-test", Full: true), new("Settings", "settings-intel-channels-cooldown", Full: true),
+        new("Settings", "settings-intel-channels-expired", Full: true),
+        new("Settings", "settings-assistant"), new("Settings", "settings-assistant-prompt"), new("Settings", "settings-prompt-picker-open", Picker: "Prompt"),
+        new("Settings", "settings-diagnostics", Full: true), new("Settings", "settings-diagnostics-downloading", Full: true),
+        new("Settings", "settings-diagnostics-retry", Full: true), new("Settings", "settings-diagnostics-ready", Full: true),
+        new("Settings", "settings-modules", Full: true), new("Settings", "settings-diagnostics-wide", 1044, 708, Full: true),
+        new("Settings", "settings-static-data-dialog", 440, 130),
         new("Route", "route", Full: true), new("Route", "route-shortest", Full: true), new("Route", "route-public", Full: true),
         new("Route", "route-checking", Full: true), new("Route", "route-detour", Full: true), new("Route", "route-confirm-detour", Full: true),
         new("Route", "route-confirm", Full: true), new("Route", "route-confirm-low-sec", Full: true), new("Route", "route-watching"),
@@ -59,7 +71,7 @@ internal static class DesktopRender
         new("Route", "route-reroute-auto"), new("Route", "route-reroute-stopped"), new("Route", "route-reroute-security"),
         new("Route", "route-reroute-evidence"), new("Route", "route-reroute-stop-retry"), new("Route", "route-multibox", Full: true),
         new("Route", "route-mission-variants"), new("Route", "route-mission-preview"), new("Route", "route-mission-tracked"),
-        new("Route", "route-mission-picker-open"), new("Route", "route-mission-level-open")
+        new("Route", "route-mission-picker-open", Picker: "Mission variant"), new("Route", "route-mission-level-open", Picker: "Mission level")
     ];
 
     internal static void Save(IServiceProvider services, string folder)
@@ -79,6 +91,12 @@ internal static class DesktopRender
             var window = example.Name == "scans-question"
                 ? QuestionActions.Preview(board, board.Run, ScansPage.Question(BoardSample.Scans(computer.UtcNow).Single(s => s.Kind == "D-scan")))
                 : board;
+            if (example.Name == "settings-static-data-dialog")
+            {
+                var download = new StaticDataDialog();
+                download.Present("Downloading static data · 42%", 42);
+                window = download;
+            }
             window.WindowDecorations = WindowDecorations.None;
             window.Width = example.Width;
             window.Height = example.Height;
@@ -92,14 +110,13 @@ internal static class DesktopRender
                     window.Height += Math.Ceiling(Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
                 Dispatcher.UIThread.RunJobs();
                 if (example.Picker is { } name)
-                    window.GetVisualDescendants().OfType<ComboBox>().Single(p => AutomationProperties.GetName(p) == name).IsDropDownOpen = true;
-                else if (example.Name is "route-mission-level-open" or "route-mission-picker-open")
                 {
-                    var pickerName = example.Name == "route-mission-level-open" ? "mission-level" : "mission-variant";
-                    window.GetVisualDescendants().OfType<ComboBox>().Single(p => p.Name == pickerName).IsDropDownOpen = true;
+                    var picker = window.GetVisualDescendants().OfType<ComboBox>()
+                        .Single(p => p.IsEffectivelyVisible && AutomationProperties.GetName(p) == name);
+                    picker.Focus();
+                    picker.IsDropDownOpen = true;
+                    Dispatcher.UIThread.RunJobs();
                 }
-                else if (example.Name.EndsWith("-picker-open"))
-                    window.GetVisualDescendants().OfType<ComboBox>().Single().IsDropDownOpen = true;
                 using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException($"No frame for {example.Name}");
                 frame.Save(Path.Combine(folder, $"window-{example.Name}{(example.Full ? "-full" : "")}.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
             }

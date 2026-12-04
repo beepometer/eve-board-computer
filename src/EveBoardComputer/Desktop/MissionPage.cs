@@ -100,9 +100,9 @@ internal sealed class MissionPage : IDisposable
         _content.Children.Clear();
         if (_draft.PilotId is not { } pilotId)
         {
-            _content.Children.Add(Async("Connect EVE", () => Load(async ct =>
+            _content.Children.Add(Async(BoardSignIn.ConnectLabel, () => Load(async ct =>
             {
-                await new RouteActions(_data, () => _window).SignIn(null, _feedback, ct);
+                await BoardSignIn.ConnectAsync(_data, _window, _feedback, ct);
                 Refresh();
             }, timeout: false), true));
         }

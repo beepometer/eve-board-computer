@@ -221,7 +221,7 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate,
         if (progress is not null) status.Children.Add(new ProgressBar { Value = percent ?? 0, IsIndeterminate = percent is null,
             Width = 186, Height = 5, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 3, 0, 0) });
         View.Children.Add(Card(Section("Setup"),
-            SetupRow("EVE character", Caption("Disconnected"), BoardControls.Action("Connect EVE", () => run(() => Login()), true)),
+            SetupRow("EVE character", Caption("Disconnected"), BoardControls.Action(BoardSignIn.ConnectLabel, () => navigate("Characters"), true)),
             SetupRow("Game data", status, failed ? BoardControls.Action("Retry", () => run(() => setup.EnsureRequiredAsync(stop))) : new Border()),
             SetupRow("Phone", Caption(paired ? "Paired" : "Unpaired", paired ? Good : Dim), BoardControls.Action("Pair", () => navigate("Pair phone"))),
             SetupRow("Assistant", Caption(assistant ? "Configured" : "Unconfigured", assistant ? Good : Dim), BoardControls.Action("Set up", () => navigate("Assistant")))));
@@ -235,15 +235,15 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate,
         return row;
     }
 
-    private async Task Login(StoredCharacter? pilot = null)
+    private async Task Login(StoredCharacter pilot)
     {
         if (data.Demo || _signingIn) return;
         _signingIn = true;
         try
         {
             var sso = data.Get<EveSsoService>();
-            var login = await Task.Run(() => pilot is null ? sso.BeginLogin()
-                : sso.BeginLogin(pilot.CharacterId, pilot.Scopes.Concat(SsoOptions.WithScopeDependencies([ShipScope]))), stop);
+            var login = await Task.Run(() => sso.BeginLogin(pilot.CharacterId, pilot.Scopes.Concat(SsoOptions.WithScopeDependencies([ShipScope])),
+                expectedGrant: pilot.GrantId), stop);
             if (stop.IsCancellationRequested) return;
             feedback(login.BrowserOpened ? "CCP sign-in pending" : login.Url);
             var result = await login.Completion.WaitAsync(stop);

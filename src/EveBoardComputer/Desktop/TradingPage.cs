@@ -253,9 +253,9 @@ internal sealed class TradingPage
         var header = TradingHeaderProjection.Build(_review?.Summary, _data.Now, _days);
         _cards.Content = TradingHeader.Cards(header, _days);
         var target = Target();
-        var connect = target.Count == 0 && (!_orders.IsLocating || _data.Pilots.Count == 0) ? BoardControls.Action("Connect EVE", () => _run(async () =>
+        var connect = target.Count == 0 && (!_orders.IsLocating || _data.Pilots.Count == 0) ? BoardControls.Action(BoardSignIn.ConnectLabel, () => _run(async () =>
         {
-            if (await _eve.SignIn(_stop, _feedback)) Refresh();
+            if (await _eve.Connect(_stop, _feedback)) Refresh();
         })) : null;
         switch (_tab)
         {

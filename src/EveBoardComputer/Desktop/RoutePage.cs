@@ -59,7 +59,7 @@ internal sealed partial class RoutePage : IDisposable
         _destination = RouteInput("Destination", 340, Back);
         _check = Async("Check", Check, true);
         _check.Width = 96;
-        _connect = Async("Connect EVE", Connect);
+        _connect = Async(BoardSignIn.ConnectLabel, Connect);
         _connect.Margin = new Thickness(0, 4, 0, 4);
         _launch = draft.Options.Haul is null
             ? Card(InputRow(Field("Origin", 114), _origin), InputRow(Field("Destination", 114), _destination, _check), _connect)
@@ -412,7 +412,7 @@ internal sealed partial class RoutePage : IDisposable
         if (stop.IsCancellationRequested) return;
         _busy = true;
         Refresh();
-        try { await _actions.SignIn(null, Say, stop); }
+        try { await _actions.Connect(Say, stop); }
         finally { Finish(stop); }
     }
 

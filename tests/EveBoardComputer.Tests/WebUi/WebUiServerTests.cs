@@ -583,6 +583,7 @@ public sealed class WebUiServerTests : IDisposable
         b.Configuration["EveSso:TokenFile"] = Path.Combine(_folder, "tokens.bin");
         b.Configuration["Computer:DataPath"] = _folder;
         b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+        b.Services.AddSingleton(sp => new TokenStore(sp.GetRequiredService<SsoOptions>(), null));
         return b.Services.BuildServiceProvider();
     }
 

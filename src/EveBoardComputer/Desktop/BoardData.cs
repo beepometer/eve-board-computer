@@ -19,7 +19,8 @@ internal sealed class BoardData(IServiceProvider services, string? sample)
         : Get<AssistantActivity>().Clients().Any(c => c.LastUsed is not null);
     internal bool Multibox => Sample is "ship-multibox" or "ship-pilot-picker-open" or "route-multibox";
     internal IReadOnlyList<StoredCharacter> Pilots => Demo
-        ? Sample!.StartsWith("first-run") || Sample is "trading-signed-out" or "route-public" ? [] : BoardSample.Pilots(Now, Multibox)
+        ? Sample!.StartsWith("first-run", StringComparison.Ordinal) || Sample is "trading-signed-out" or "route-public"
+            || BoardSample.SettingsSignedOut(Sample) ? [] : BoardSample.Pilots(Now, Multibox)
         : Roster.Current?.Characters ?? [];
     internal StoredCharacter? Pilot => Pilots.FirstOrDefault(p => string.Equals(p.Name, Computer.Config.Character, StringComparison.OrdinalIgnoreCase)) ?? Pilots.FirstOrDefault();
 

@@ -29,7 +29,7 @@ public sealed class MarketAdvisorToolsTests
         var market = new MarketService(esi);
         var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(options, new TokenStore(options, null), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
         handler.Queue500().QueueJsonResponse(Array.Empty<object>()).QueueJsonResponse(new[] { Order(1, 100, 10) })
             .QueueJsonResponse(Array.Empty<object>()).QueueJsonResponse(Array.Empty<object>());
@@ -89,7 +89,7 @@ public sealed class MarketAdvisorToolsTests
         var market = new MarketService(esi);
         var login = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var auth = new EveSsoService(login, new TokenStore(login), http, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(login, new TokenStore(login, null), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
 
         using var build = JsonDocument.Parse(await EconomyTools.BuildCost(data.Service, market,
@@ -115,7 +115,7 @@ public sealed class MarketAdvisorToolsTests
         var market = new MarketService(esi);
         var login = new SsoOptions { ClientId = needsOwnedBlueprint ? "test-client" : "", TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var store = new TokenStore(login);
+        var store = new TokenStore(login, null);
         var auth = new EveSsoService(login, store, http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
         if (needsOwnedBlueprint)
@@ -148,7 +148,7 @@ public sealed class MarketAdvisorToolsTests
         var market = new MarketService(esi);
         var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(options, new TokenStore(options, null), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
         handler.QueueJsonResponse(new[]
         {
@@ -185,7 +185,7 @@ public sealed class MarketAdvisorToolsTests
                 : Array.Empty<IndustrySystem>());
         using var http = new HttpClient();
         var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
-        var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(options, new TokenStore(options, null), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
 
         var allRequestsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -368,7 +368,7 @@ public sealed class MarketAdvisorToolsTests
         var market = new MarketService(esi);
         var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
         using var authHttp = new HttpClient();
-        var auth = new EveSsoService(options, new TokenStore(options), authHttp, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(options, new TokenStore(options, null), authHttp, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
         handler.QueueJsonResponse(new[] { new { type_id = typeId, average_price = 100_000 } })
             .Queue500().QueueJsonResponse(Array.Empty<object>());
@@ -489,7 +489,7 @@ public sealed class MarketAdvisorToolsTests
         var market = new MarketService(esi);
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var tokens = new TokenStore(options);
+        var tokens = new TokenStore(options, null);
         tokens.Upsert(new StoredCharacter(1, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow));
         var auth = new EveSsoService(options, tokens, http, NullLogger<EveSsoService>.Instance);
         auth.SeedAccessToken(1, "test-token", TimeSpan.FromMinutes(20));
@@ -515,7 +515,7 @@ public sealed class MarketAdvisorToolsTests
         var market = new MarketService(esi);
         var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(options, new TokenStore(options, null), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
         handler.QueueJsonResponse(new[] { Order(1, 1000, 1) })
             .QueueJsonResponse(new[] { Order(2, 100, 1), Order(3, 200, 99) });

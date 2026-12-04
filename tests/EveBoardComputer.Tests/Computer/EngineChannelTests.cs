@@ -100,7 +100,7 @@ public class EngineChannelTests : IDisposable
         using var esiClient = esi;
         using var ssoHttp = new HttpClient();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
-        var tokens = new TokenStore(options);
+        var tokens = new TokenStore(options, null);
         tokens.Upsert(new StoredCharacter(id, "Demo Pilot", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow));
         var sso = new EveSsoService(options, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);
         sso.SeedAccessToken(id, "test-token", TimeSpan.FromMinutes(20));
@@ -167,7 +167,7 @@ public class EngineChannelTests : IDisposable
         using var esiClient = esi;
         using var ssoHttp = new HttpClient();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
-        var tokens = new TokenStore(options);
+        var tokens = new TokenStore(options, null);
         tokens.Upsert(new StoredCharacter(id, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow));
         var sso = new EveSsoService(options, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);
         sso.SeedAccessToken(id, "test-token", TimeSpan.FromMinutes(20));
@@ -265,7 +265,7 @@ public class EngineChannelTests : IDisposable
             using var esiClient = esi;
             http.QueueResponse(HttpStatusCode.NoContent);
             var ssoOptions = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(folder.FullName, "tokens.bin") };
-            var tokens = new TokenStore(ssoOptions);
+            var tokens = new TokenStore(ssoOptions, null);
             tokens.Upsert(new StoredCharacter(characterId, "Test Pilot", "refresh", ["esi-ui.write_waypoint.v1"], DateTimeOffset.UtcNow));
             using var ssoHttp = new HttpClient();
             var sso = new EveSsoService(ssoOptions, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);

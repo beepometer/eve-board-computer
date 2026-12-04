@@ -19,7 +19,7 @@ internal sealed record PhoneProjection(string Status, bool Available, string? Ad
     }
 }
 
-internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>> run, CancellationToken stop, string section = "Phone", Action<string?>? feedback = null) : IDisposable
+internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>> run, CancellationToken stop, Action diagnostics) : IDisposable
 {
     internal StackPanel View { get; } = Page();
     private readonly WebUiServer _web = data.Get<WebUiServer>();
@@ -27,7 +27,9 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
     private HashSet<string> _devicesAtPin = [];
     private bool _pending, _demoLan = data.Sample == "settings-phone-lan";
     private Bitmap? _bitmap;
-    private (PhoneProjection State, bool Scope, bool Pending, TailscaleServe.State? Serve, string Devices, string Section)? _previous;
+    private readonly Dictionary<string, TextBlock> _ages = [];
+    private readonly DateTime _demoLastSeen = data.Now;
+    private (PhoneProjection State, bool Scope, bool Pending, TailscaleServe.State? Serve, string Devices)? _previous;
 
     internal void StartPairing()
     {
@@ -71,33 +73,22 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
         var address = demo && bound && serve == TailscaleServe.State.Serving ? $"https://{BoardSample.PhoneHost}"
             : !bound ? null : networks.FirstOrDefault(a => WebUiServer.InScope(a.Kind, tailscale)).Url;
         var pin = demo ? pairingDemo ? BoardSample.PairPin : null : _pin is not null && WebUiAccess.IsCurrentPin(_pin) ? _pin : null;
-        List<WebUiAccess.Session> devices = demo ? paired ? [new("", "Demo phone", data.Now, data.Now)] : [] : WebUiAccess.Sessions();
+        List<WebUiAccess.Session> devices = demo ? paired ? [new("", "Demo phone", _demoLastSeen, _demoLastSeen)] : [] : WebUiAccess.Sessions();
         if (!demo && _pin is not null && pin is null && devices.Any(d => !_devicesAtPin.Contains(d.Hash))) _pin = null;
         var state = PhoneProjection.Build(enabled, data.Computer.Summary.Active, bound, demo && !bound ? "Port unavailable" : _web.Problem,
             address, pin, pin is null ? null : demo ? BoardSample.PairSecret : WebUiAccess.QrSecret(pin));
-        var devicesKey = string.Join('|', devices.Select(x => $"{x.Hash}:{x.Device}:{EveTime.Age(x.LastSeen, data.Now)}"));
-        if (_previous == (state, tailscale, _pending, serve, devicesKey, section)) return;
-        _previous = (state, tailscale, _pending, serve, devicesKey, section);
-        View.Children.Clear(); _bitmap?.Dispose(); _bitmap = null;
-        View.Children.Add(Heading("Settings"));
-        var tabs = Row();
-        foreach (var name in new[] { "Characters", "Phone", "Alerts", "Assistant", "Diagnostics" })
-            tabs.Children.Add(BoardControls.Action(name, () => { section = name; Refresh(); }, name == section));
-        tabs.Margin = new Thickness(0, 4, 0, 16);
-        View.Children.Add(tabs);
-        if (section == "Characters")
-        {
-            View.Children.Add(CharacterDataAccess.Create(data, window, run, feedback ?? (_ => { }),
-                () => { _previous = null; Refresh(); }, stop));
-            return;
-        }
-        if (section != "Phone") return;
+        foreach (var device in devices)
+            if (_ages.TryGetValue(device.Hash, out var age)) age.Text = LastSeen(device, data.Now);
+        var devicesKey = string.Join('|', devices.OrderByDescending(x => x.LastSeen).Select(x => $"{x.Hash}:{x.Device}"));
+        if (_previous == (state, tailscale, _pending, serve, devicesKey)) return;
+        _previous = (state, tailscale, _pending, serve, devicesKey);
+        View.Children.Clear(); _bitmap?.Dispose(); _bitmap = null; _ages.Clear();
         var body = Column(Row(Field(state.Status, 130), BoardControls.Action("LAN", () => Scope(false), !tailscale),
             BoardControls.Action("Tailscale", () => Scope(true), tailscale)));
         ((TextBlock)((StackPanel)body.Children[0]).Children[0]).Foreground = state.Available ? Good : enabled ? Warn : Dim;
         body.Spacing = 6;
         body.Margin = new Thickness(0, 4, 0, 2);
-        if (state.Status == "Unavailable") body.Children.Add(BoardControls.Action("Diagnostics", () => { section = "Diagnostics"; Refresh(); }));
+        if (state.Status == "Unavailable") body.Children.Add(BoardControls.Action("Diagnostics", diagnostics));
         if (serve == TailscaleServe.State.Available)
             body.Children.Add(BoardControls.Action("Enable HTTPS", () => run(async () =>
             {
@@ -137,7 +128,9 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
             var sessions = Column(Section("Paired devices"));
             foreach (var device in devices.OrderByDescending(s => s.LastSeen))
             {
-                var info = Column(Caption(device.Device, Ink), Caption($"Last seen · {EveTime.Age(device.LastSeen, data.Now)}"));
+                var age = Caption(LastSeen(device, data.Now));
+                _ages.Add(device.Hash, age);
+                var info = Column(Caption(device.Device, Ink), age);
                 sessions.Children.Add(Row(info, BoardControls.Action("Revoke", () => run(() =>
                 {
                     if (!demo && data.Computer.Summary.Active) WebUiAccess.SignOut(device.Hash);
@@ -159,6 +152,8 @@ internal sealed class PhonePage(BoardData data, Window window, Action<Func<Task>
             return Task.CompletedTask;
         })));
     }
+
+    private static string LastSeen(WebUiAccess.Session device, DateTime now) => $"Last seen · {EveTime.Age(device.LastSeen, now)}";
 
     private void Scope(bool tailscale) => run(() =>
     {

@@ -70,7 +70,7 @@ public sealed class DestinationResolverTests
         var sde = await sdeService.GetAsync();
         var (client, esi) = TestEsiClientFactory.Create();
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
-        var store = new TokenStore(options);
+        var store = new TokenStore(options, null);
         var pilot = new StoredCharacter(PilotId, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow);
         store.Upsert(pilot);
         var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
