@@ -40,7 +40,8 @@ internal sealed class TradingPage
     internal ContentControl View { get; } = Host();
 
     internal TradingPage(BoardData data, Action<Func<Task>> run, Window window, Action<string?> feedback, Action<HaulTrip> route,
-        CancellationToken stop, bool openExceptions = false, (long Pilot, long Order)? order = null, ContractMatch? contract = null)
+        CancellationToken stop, bool openExceptions = false, (long Pilot, long Order)? order = null, ContractMatch? contract = null,
+        TradingHaulReturn? haul = null)
     {
         _data = data; _stop = stop; _run = run; _feedback = feedback;
         _eve = new(data, window);
@@ -72,13 +73,18 @@ internal sealed class TradingPage
             _tab = Tab.Opportunities;
         }
 
-        var mode = contract is not null ? OpportunityMode.Contracts : data.Sample switch
+        if (haul is not null)
+        {
+            _selectedPilot = haul.PickerPilotId;
+            _tab = Tab.Opportunities;
+        }
+        var mode = haul is not null ? OpportunityMode.Haul : contract is not null ? OpportunityMode.Contracts : data.Sample switch
         {
             "trading-contracts" or "trading-contract-error" or "trading-contract-region-open" => OpportunityMode.Contracts,
             { } sample when sample.StartsWith("trading-haul", StringComparison.Ordinal) => OpportunityMode.Haul,
             _ => OpportunityMode.Hubs
         };
-        _opportunities = new(data, window, run, _eve, SinglePilot, route, stop, mode, contract);
+        _opportunities = new(data, window, run, _eve, SinglePilot, route, stop, mode, contract, haul);
         Control[] parts = [_header, _cards, _tabs, _body];
         for (var i = 0; i < parts.Length; i++)
         {
@@ -92,6 +98,8 @@ internal sealed class TradingPage
         if (data.Sample == "trading-sale-basis" && _review?.Summary is { } summary)
             OpenBasis(summary.Performance.BasisGaps.Select(g => new LotBasisChoice(g, TradingPerformanceProjection.Name(summary.ItemNames, g.TypeId))).ToArray());
     }
+
+    internal TradingHaulReturn CaptureHaul(HaulTrip trip) => _opportunities.CaptureHaul(_selectedPilot, trip.PilotId);
 
     internal void Dispose()
     {

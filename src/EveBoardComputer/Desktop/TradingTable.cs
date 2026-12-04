@@ -89,6 +89,12 @@ internal sealed class TradingTable<TRow, TKey>(string name, Func<TRow, TKey> key
         _list.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault()?.ScrollToHome();
     }
 
+    internal void RestoreSelection(TKey selected)
+    {
+        _key = selected;
+        _hasKey = true;
+    }
+
     internal void Show(TRow[] rows, string empty, bool autoSelect, Control? emptyContent = null, bool showEmptyHeader = false)
     {
         if (!_rows.SequenceEqual(rows))

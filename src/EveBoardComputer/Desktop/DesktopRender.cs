@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Automation;
 using Avalonia.Headless;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using EveBoardComputer.Computer;
@@ -31,6 +32,9 @@ internal static class DesktopRender
         new("Trading", "trading-closed"), new("Trading", "trading-performance-scroll", 868, 512),
         new("Trading", "trading-hubs"), new("Trading", "trading-haul"), new("Trading", "trading-contracts"), new("Trading", "trading-contract-match"),
         new("Trading", "trading-haul-plan"), new("Trading", "trading-haul-saved-only"), new("Trading", "trading-haul-below-floor"),
+        new("Trading", "trading-haul-route", Full: true), new("Trading", "trading-haul-route-shortest", Full: true),
+        new("Trading", "trading-haul-watch"), new("Trading", "trading-haul-off-route"),
+        new("Trading", "trading-haul-plan-route", Full: true),
         new("Trading", "trading-haul-origin-open", Picker: "Origin"),
         new("Trading", "trading-haul-destination-open", Picker: "Destination"),
         new("Trading", "trading-contract-region-open", Picker: "Pickup region"),
@@ -45,7 +49,17 @@ internal static class DesktopRender
         new("Fights", "fights-killmail"), new("Fights", "fights-scroll"), new("Settings", "settings-phone-pairing"), new("Settings", "settings-phone-lan"),
         new("Settings", "settings-phone"), new("Settings", "settings-phone-paired"), new("Settings", "settings-phone-unavailable"),
         new("Settings", "settings-phone-https-available"), new("Settings", "settings-phone-https-unavailable"),
-        new("Settings", "settings-phone-https-certificatesoff"), new("Settings", "settings-phone-https-portinuse")
+        new("Settings", "settings-phone-https-certificatesoff"), new("Settings", "settings-phone-https-portinuse"),
+        new("Route", "route", Full: true), new("Route", "route-shortest", Full: true), new("Route", "route-public", Full: true),
+        new("Route", "route-checking", Full: true), new("Route", "route-detour", Full: true), new("Route", "route-confirm-detour", Full: true),
+        new("Route", "route-confirm", Full: true), new("Route", "route-confirm-low-sec", Full: true), new("Route", "route-watching"),
+        new("Route", "route-unavailable"), new("Route", "route-off-route"), new("Route", "route-assistant"),
+        new("Route", "route-assistant-watch-proposed", Full: true), new("Route", "route-assistant-watch-armed", Full: true),
+        new("Route", "route-assistant-watch-paused", Full: true), new("Route", "route-confirm-auto-reroute-off", Full: true),
+        new("Route", "route-reroute-auto"), new("Route", "route-reroute-stopped"), new("Route", "route-reroute-security"),
+        new("Route", "route-reroute-evidence"), new("Route", "route-reroute-stop-retry"), new("Route", "route-multibox", Full: true),
+        new("Route", "route-mission-variants"), new("Route", "route-mission-preview"), new("Route", "route-mission-tracked"),
+        new("Route", "route-mission-picker-open"), new("Route", "route-mission-level-open")
     ];
 
     internal static void Save(IServiceProvider services, string folder)
@@ -73,11 +87,17 @@ internal static class DesktopRender
                 window.Show();
                 window.SetRenderScaling(1);
                 Dispatcher.UIThread.RunJobs();
+                if (BoardSample.HasHaulRoute(example.Name)) OpenHaulState(board, example.Name);
                 if (example.Full && window.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
                     window.Height += Math.Ceiling(Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
                 Dispatcher.UIThread.RunJobs();
                 if (example.Picker is { } name)
                     window.GetVisualDescendants().OfType<ComboBox>().Single(p => AutomationProperties.GetName(p) == name).IsDropDownOpen = true;
+                else if (example.Name is "route-mission-level-open" or "route-mission-picker-open")
+                {
+                    var pickerName = example.Name == "route-mission-level-open" ? "mission-level" : "mission-variant";
+                    window.GetVisualDescendants().OfType<ComboBox>().Single(p => p.Name == pickerName).IsDropDownOpen = true;
+                }
                 else if (example.Name.EndsWith("-picker-open"))
                     window.GetVisualDescendants().OfType<ComboBox>().Single().IsDropDownOpen = true;
                 using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException($"No frame for {example.Name}");
@@ -89,6 +109,23 @@ internal static class DesktopRender
                 window.Close();
                 if (window != board) board.Close();
             }
+        }
+    }
+
+    private static void OpenHaulState(BoardWindow board, string name)
+    {
+        Click(name == "trading-haul-plan-route" ? "haul-plan-route" : "opportunity-action");
+        if (name == "trading-haul-route-shortest") Click("route-shortest");
+        if (name is "trading-haul-watch" or "trading-haul-off-route") Click("haul-watch");
+        if (name == "trading-haul-off-route") board.DeviateHaulWatchSample();
+        Dispatcher.UIThread.RunJobs();
+
+        void Click(string id)
+        {
+            var button = board.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && b.Name == id);
+            if (!button.IsEffectivelyEnabled) throw new InvalidOperationException($"{id} is disabled for {name}");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
         }
     }
 }

@@ -16,6 +16,9 @@ using ContractMatch = EveBoardComputer.Computer.ContractWatchFeature.ContractMat
 
 namespace EveBoardComputer.Desktop;
 
+internal sealed record TradingHaulReturn(long? PickerPilotId, long TaxPilotId, OpportunityInput? Input,
+    OpportunityResult? Result, long? SelectedKey, Guid? PlanId);
+
 internal sealed class TradingOpportunitiesPage
 {
     private sealed record QuoteRow(OpportunityRow Quote, TradingCell[] Cells);
@@ -77,7 +80,8 @@ internal sealed class TradingOpportunitiesPage
     internal Grid View { get; } = new() { RowDefinitions = new("34,53,Auto,*,37") };
 
     internal TradingOpportunitiesPage(BoardData data, Window window, Action<Func<Task>> run, TradingEveActions eve,
-        Func<StoredCharacter?> pilot, Action<HaulTrip> route, CancellationToken stop, OpportunityMode mode, ContractMatch? match)
+        Func<StoredCharacter?> pilot, Action<HaulTrip> route, CancellationToken stop, OpportunityMode mode, ContractMatch? match,
+        TradingHaulReturn? haul)
     {
         _data = data; _window = window; _run = run; _eve = eve; _pilot = pilot; _route = route; _stop = stop;
         _mode = mode;
@@ -100,7 +104,18 @@ internal sealed class TradingOpportunitiesPage
             View.Children.Add(parts[i]);
         }
         View.DetachedFromVisualTree += (_, _) => { if (_stop.IsCancellationRequested) Dispose(); };
-        if (data.Demo) SetupSample();
+        if (haul is null)
+        {
+            if (data.Demo) SetupSample();
+        }
+        else if (haul.TaxPilotId == _pilotId)
+        {
+            State.Input = haul.Input;
+            State.Result = haul.Result;
+            if (haul.SelectedKey is { } key) State.Table.RestoreSelection(key);
+            _planId = haul.PlanId;
+            _previousTrip = haul.Result?.Rows.FirstOrDefault(row => row.Key == haul.SelectedKey)?.Trip;
+        }
         if (match is not null) State.Result = Match(match, data.Now);
         SelectMode(mode);
         if (data.Sample == "trading-contract-error")
@@ -109,6 +124,9 @@ internal sealed class TradingOpportunitiesPage
             UpdateActions();
         }
     }
+
+    internal TradingHaulReturn CaptureHaul(long? pickerPilotId, long taxPilotId) =>
+        new(pickerPilotId, taxPilotId, _readForm?.Invoke() ?? State.Input, State.Result, Selected?.Key, _planId);
 
     internal void SetActive(bool active)
     {
@@ -488,9 +506,7 @@ internal sealed class TradingOpportunitiesPage
         {
             _planVersion = version;
             _plans = _data.Demo
-                ? _data.Sample is "trading-haul-plan" or "trading-haul-saved-only" or "trading-haul-below-floor"
-                    ? SavedHaulProjection.ForPilot([TradingOpportunitySample.Plan(now, _data.Sample == "trading-haul-saved-only",
-                        _data.Sample == "trading-haul-below-floor")], owner.CharacterId) : []
+                ? BoardSample.HaulPlan(_data.Sample, now) is { } demo ? SavedHaulProjection.ForPilot([demo], owner.CharacterId) : []
                 : SavedHaulProjection.ForPilot(board?.Results(owner.CharacterId, AssistantBoard.HaulPlan) ?? [], owner.CharacterId);
         }
         if (_previousTrip != trip)

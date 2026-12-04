@@ -148,7 +148,7 @@ internal static class TradingOpportunityProjection
     private static OpportunityCell Money(double? value, bool profit = false, bool quoted = true, int decimals = 0, string sub = "") =>
         new(Amount(value, decimals), sub, quoted, profit ? value switch { > 0 => "good", < 0 => "bad", _ => null } : null, value?.ToString("N2"));
 
-    private static string Amount(double? value, int decimals) => value switch
+    internal static string Amount(double? value, int decimals = 0) => value switch
     {
         null => "—",
         { } n when Math.Abs(n) >= 1e12 => $"{n / 1e12:0.##} T",

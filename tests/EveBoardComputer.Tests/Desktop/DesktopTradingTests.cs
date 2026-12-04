@@ -126,10 +126,12 @@ public sealed class DesktopTradingTests
         Assert.Equal(1, previous.PilotId);
         Assert.Equal(2860, previous.Quote.Units);
         Assert.Equal((TradeHubs.All[0], TradeHubs.All[1]), (previous.Origin, previous.Destination));
+        Click(Button(window, "‹ Haul"));
         Click(Button(window, "Review route"));
         Assert.Equal(previous.Quote, handedOff!.Quote);
         Assert.NotNull(handedOff.SavedPlan);
 
+        Click(Button(window, "‹ Haul"));
         var pilot = Picker(window, "Trading character");
         pilot.SelectedItem = "Demo Trader";
         window.UpdateLayout();
@@ -139,6 +141,89 @@ public sealed class DesktopTradingTests
         Assert.Equal("0", Input(window, "Freight ISK").Text);
         Assert.False(previous.CanCheckRoute(2, Now));
         Assert.False(previous.CanCheckRoute(null, Now));
+    });
+
+    [Fact]
+    public Task HaulRouteActionsRequireFollowingTheQuotePilot() => OnBoard("trading-haul", (window, replay) =>
+    {
+        Click(Button(window, "Check route"));
+        Assert.Contains("Executable depth · 2,865 buy / 2,860 sell    ·    Sales tax · Demo Pilot", Labels(window));
+        Assert.True(Button(window, "Watch only").IsEnabled);
+        Assert.True(Button(window, "Set destination & watch").IsEnabled);
+
+        var computer = replay.Get<BoardComputer>();
+        computer.Settings.Freeze(new ComputerConfig { Character = "Demo Trader" });
+        window.Navigate("Route");
+        Assert.Contains("Follow Demo Pilot", Labels(window));
+        Assert.False(Button(window, "Watch only").IsEnabled);
+        Assert.False(Button(window, "Set destination & watch").IsEnabled);
+
+        computer.Settings.Freeze(new ComputerConfig { Character = "Demo Pilot" });
+        window.Navigate("Route");
+        Assert.True(Button(window, "Watch only").IsEnabled);
+        Assert.True(Button(window, "Set destination & watch").IsEnabled);
+    });
+
+    [Fact]
+    public Task ReturningFromHaulKeepsTheQuoteBoundToTheTaxPilot() => OnBoard("trading-haul", (window, replay) =>
+    {
+        var list = Assert.Single(Visible<WholeRowListBox>(window));
+        list.SelectedIndex = 1;
+        var trips = new List<HaulTrip>();
+        window.HaulRouteRequested += trips.Add;
+        Click(Button(window, "Check route"));
+        Assert.Equal("Hobgoblin II", Assert.Single(trips).Quote.Item);
+        Click(Button(window, "‹ Haul"));
+        Assert.Equal(1, Assert.Single(Visible<WholeRowListBox>(window)).SelectedIndex);
+        Click(Button(window, "Check route"));
+        Assert.Equal(2, trips.Count);
+        Assert.Same(trips[0].Quote, trips[1].Quote);
+        Assert.Equal(1, trips[1].PilotId);
+
+        replay.Get<BoardComputer>().Settings.Freeze(new ComputerConfig { Character = "Demo Trader" });
+        Click(Button(window, "‹ Haul"));
+        Assert.Equal("Demo Trader", Picker(window, "Trading character").SelectedItem);
+        Assert.Contains("No quotes", Labels(window));
+        Assert.False(Button(window, "Check route").IsEnabled);
+    });
+
+    [Fact]
+    public Task HaulQuoteCanExpireOnRouteAndStaysExpiredOnReturn() => OnBoard("trading-haul", (window, replay) =>
+    {
+        Click(Button(window, "Check route"));
+        Assert.Contains("99.81 M ISK", Labels(window));
+        replay.Time.Advance(TimeSpan.FromMinutes(4));
+        window.Navigate("Route");
+        Assert.Contains("Quote stale", Labels(window));
+        Assert.DoesNotContain("99.81 M ISK", Labels(window));
+        Click(Button(window, "‹ Haul"));
+        Assert.False(Button(window, "Check route").IsEnabled);
+        Assert.Equal(0, Assert.Single(Visible<WholeRowListBox>(window)).SelectedIndex);
+    });
+
+    [Fact]
+    public Task HaulRouteComparesPathsAndShowsTheWatchGoingOffRoute() => OnBoard("trading-haul", (window, _) =>
+    {
+        Click(Button(window, "Check route"));
+        Assert.Contains("34 jumps", Labels(window));
+        Click(Button(window, "Shortest"));
+        Assert.Contains("Ahbazon / Hykkota gate", Labels(window));
+        Assert.Contains("+12 jumps", Labels(window));
+        Click(Button(window, "Safer"));
+        Assert.DoesNotContain("Ahbazon / Hykkota gate", Labels(window));
+
+        Click(Button(window, "Watch only"));
+        Assert.Contains("34 jumps · Watch only", Labels(window));
+        Assert.Contains("Perimeter", Labels(window));
+        Assert.True(Button(window, "Stop watch").IsEnabled);
+        Assert.DoesNotContain(Visible<Button>(window), b => Equals(b.Content, "Check"));
+        window.DeviateHaulWatchSample();
+        Assert.Contains("Watch only · Off route", Labels(window));
+        Assert.True(Button(window, "Check").IsEnabled);
+        Assert.DoesNotContain("Perimeter", Labels(window));
+
+        Click(Visible<Button>(window).Single(b => AutomationProperties.GetName(b) == "Route, selected"));
+        Assert.NotNull(Input(window, "Origin"));
     });
 
     [Fact]
@@ -255,6 +340,12 @@ public sealed class DesktopTradingTests
         Assert.NotNull(handoff.SavedPlan?.HaulRoute);
         Assert.Equal(handoff.SavedPlan!.ObjectRef, handoff.Quote.QuoteId);
         Assert.Equal(handoff.SavedPlan.PilotId, handoff.PilotId);
+        Assert.Contains(state, Labels(window));
+        Assert.Contains(handoff.Quote.Item, Labels(window));
+        Assert.Contains($"{handoff.Origin.Name}  →  {handoff.Destination.Name}", Labels(window));
+        Assert.Contains(Labels(window), t => t.StartsWith("Saved quote · ", StringComparison.Ordinal));
+        Assert.Contains(handoff.SavedPlan.Conclusion, Labels(window));
+        Assert.True(Button(window, "Watch only").IsEnabled);
     });
 
     [Fact]

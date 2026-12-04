@@ -12,7 +12,8 @@ using static EveBoardComputer.Desktop.BoardControls;
 
 namespace EveBoardComputer.Desktop;
 
-internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<Func<Task>> run, Action<string?> feedback, CancellationToken stop)
+internal sealed class ShipPage(BoardData data, Action<string> navigate,
+    Action<string?, string?, RouteOptions?> openRoute, Action<Func<Task>> run, Action<string?> feedback, CancellationToken stop)
 {
     internal StackPanel View { get; } = Page();
     private string? _previous, _hull;
@@ -116,10 +117,10 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<F
         if (mission?.Next is { } trigger)
             View.Children.Add(Card(Spaced(Caption(mission.Title)), Spaced(Label(trigger.Trigger, Subtitle, Warn)),
                 Caption(string.Join(" · ", new[] { trigger.Pocket, trigger.Wave, trigger.Effect }.OfType<string>())),
-                Spaced(BoardControls.Action("Mission", () => navigate("Route")))));
+                Spaced(BoardControls.Action("Mission", () => navigate("Mission")))));
         for (var i = 0; i < ship.Cards.Length; i += 2)
-            View.Children.Add(Cells("*,8,*", Status(ship.Cards[i]), new Border(),
-                i + 1 < ship.Cards.Length ? Status(ship.Cards[i + 1]) : new Border()));
+            View.Children.Add(Cells("*,8,*", Status(ship.Cards[i], watch), new Border(),
+                i + 1 < ship.Cards.Length ? Status(ship.Cards[i + 1], watch) : new Border()));
     }
 
     private async Task ReadHull(StoredCharacter pilot)
@@ -155,7 +156,7 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<F
         return true;
     }
 
-    private Control Status(StatusCard card)
+    private Control Status(StatusCard card, RouteFeature.WatchedRoute? watch)
     {
         var contents = Column();
         var title = Cells("*,Auto", Label(card.Name, Subtitle), Label("›", Subtitle, Cyan));
@@ -170,7 +171,11 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<F
             right.VerticalAlignment = VerticalAlignment.Top;
             contents.Children.Add(Cells("*,Auto", left, right));
         }
-        var button = BoardControls.Action(card.Name, () => navigate(card.Name == "Orders" ? "Order exceptions" : card.Destination));
+        var button = BoardControls.Action(card.Name, () =>
+        {
+            if (card.Name == "Route") openRoute(null, watch?.Destination, new(ShowPlanner: false));
+            else navigate(card.Name == "Orders" ? "Order exceptions" : card.Destination);
+        });
         button.Content = contents; button.Height = double.NaN;
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch; button.VerticalContentAlignment = VerticalAlignment.Top;
         button.HorizontalAlignment = HorizontalAlignment.Stretch; button.VerticalAlignment = VerticalAlignment.Stretch;
