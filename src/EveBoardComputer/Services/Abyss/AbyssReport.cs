@@ -66,10 +66,6 @@ internal sealed partial record AbyssReportEvent(DateTime At, AbyssEventKind Kind
     private static partial Regex LootNotice();
 }
 
-internal sealed record AbyssReportSample(DateTimeOffset At, double? ShieldPct = null, double? ArmorPct = null,
-    double? HullPct = null, double? CapPct = null, double? SpeedMps = null, AbyssReportTarget[]? Targets = null, string? Source = null);
-internal sealed record AbyssReportTarget(string Name, long? TypeId = null, double? DistanceM = null);
-
 internal sealed record AbyssDamageReport(string Actor, long Damage, int Hits, int Misses, double? Dps,
     long? MaxDamage10S, Dictionary<string, int> Quality, DateTime FirstShotAt, DateTime LastShotAt, bool Npc, string? Weapon = null);
 internal sealed record AbyssEwarEvent(DateTime At, string Kind, double? NeutralizedGj);
@@ -85,7 +81,7 @@ internal sealed record AbyssReportClock(DateTime EntryObservedAt, string? EntryS
     string? EndSource, int BudgetS, double? UsedS, double? UsedLowerBoundS, double? ObservedLootWindowS);
 internal sealed record AbyssReportLoss(long? KillmailId, string? KillmailUrl, string? Cause, string? Evidence);
 internal sealed record AbyssRunReport(AbyssReportClock Clock, AbyssReportRoom[] Rooms, AbyssCombatReport Combat,
-    AbyssReportLoss? Loss, AbyssCargoReport Cargo, AbyssReportSample[] Samples)
+    AbyssReportLoss? Loss, AbyssCargoReport Cargo)
 {
     internal const string TimingEvidence = "Combat spans first to last logged NPC contact in each room. Quiet time includes travel and loot. Loot windows span logged cache and container activity. Actual looting duration is unknown.";
     internal const string KillEvidence = "Last outgoing hit before a name stops appearing, with later NPC activity or room progression. Target swaps, range, missing logs and identical names make kills uncertain.";
@@ -133,7 +129,7 @@ internal sealed record AbyssRunReport(AbyssReportClock Clock, AbyssReportRoom[] 
             rooms, Summarize(assignedEvents.OrderBy(e => e.At).ToArray(), combatSeconds.Count > 0 ? combatSeconds.Sum() : null),
             run.Outcome == "lost" ? new(run.LossKillmailId, run.LossKillmailId is { } id ? $"https://zkillboard.com/kill/{id}/" : null,
                 run.LossCause, run.LossCauseEvidence) : null,
-            AbyssCargoReport.Initial(run), run.ReportSamples ?? []);
+            AbyssCargoReport.Initial(run));
     }
 
     private static double? Span(AbyssReportEvent[] events)

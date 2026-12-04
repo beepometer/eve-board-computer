@@ -2,8 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <TargetFramework Condition="$([MSBuild]::IsOSPlatform('Windows'))">net10.0-windows10.0.19041.0</TargetFramework>
-    <DefineConstants Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$(TestAbyssHudOcr)' == 'true'">$(DefineConstants);TEST_ABYSS_HUD_OCR</DefineConstants>
+    <TargetFramework Condition="$([MSBuild]::IsOSPlatform('Windows'))">net10.0-windows</TargetFramework>
     <RootNamespace>EveBoardComputer.Tests</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -32,7 +31,6 @@
   <ItemGroup>
     <!-- Recorded logs and killfeed for the replay tests -->
     <None Update="Computer\Replay\*.txt;Computer\Replay\*.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Services\Fixtures\Hud\*.bmp" CopyToOutputDirectory="PreserveNewest" />
     <!-- Recorded zKillboard answers (hazard prior) -->
     <None Update="Services\Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" />
