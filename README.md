@@ -118,7 +118,7 @@ Pair under **Settings → Phone**: scan the QR code and enter the PIN. The phone
 
 ![Local, D-scan and probe results read from the clipboard](docs/images/scans.png)
 
-Copy Local, D-scan or probe results in EVE, then choose **Analyze clipboard**, or turn on **Watch EVE clipboard** and the board picks up each copy.
+Copy Local, D-scan or probe results in EVE, then choose **Analyze clipboard**. On Windows you can turn on **Watch EVE clipboard** and the board picks up each copy from your pilot's client by itself.
 
 - **Local:** who arrived and left since your last copy, and which pilots have a dangerous record or are on your red list, with the ships they were last seen in.
 - **D-scan:** ships by type, what appeared since the last scan, and combat probes.
@@ -201,7 +201,7 @@ The board works without any AI. If you use Claude, Codex or another MCP client, 
 
 ## More
 
-[Configuration](docs/configuration.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing and building](CONTRIBUTING.md)
+[Configuration](docs/configuration.md) · [macOS](docs/mac.md) · [Linux](docs/linux.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing and building](CONTRIBUTING.md)
 
 ```powershell
 dotnet build EveBoardComputer.sln -c Release
