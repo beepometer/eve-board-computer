@@ -1,5 +1,6 @@
 using System.Globalization;
 using Avalonia.Controls;
+using Avalonia.Automation;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -10,7 +11,7 @@ namespace EveBoardComputer.Desktop;
 
 internal static class DesktopRender
 {
-    internal sealed record Case(string Page, string Name, int Width = 888, int Height = 608, bool Full = false);
+    internal sealed record Case(string Page, string Name, int Width = 888, int Height = 608, bool Full = false, string? Picker = null);
     internal static readonly Case[] Cases =
     [
         new("Ship", "ship"), new("Ship", "ship-maximized", 1024, 768),
@@ -24,7 +25,16 @@ internal static class DesktopRender
         new("Trading", "trading-missing-basis"), new("Trading", "trading-alt"), new("Trading", "trading-ship-orders"),
         new("Trading", "timers-order"), new("Trading", "timers-order-alt"),
         new("Trading", "trading-orders-minimum", 868, 512), new("Trading", "trading-orders-wide", 1044, 708),
-        new("Trading", "trading-empty"), new("Trading", "trading-signed-out"), new("Trading", "trading-pilot-picker-open"),
+        new("Trading", "trading-empty"), new("Trading", "trading-signed-out"), new("Trading", "trading-pilot-picker-open", Picker: "Trading character"),
+        new("Trading", "trading-add-basis"), new("Trading", "trading-sale-basis"),
+        new("Trading", "trading-performance"), new("Trading", "trading-partial"), new("Trading", "trading-missing-journal"),
+        new("Trading", "trading-closed"), new("Trading", "trading-performance-scroll", 868, 512),
+        new("Trading", "trading-hubs"), new("Trading", "trading-haul"), new("Trading", "trading-contracts"), new("Trading", "trading-contract-match"),
+        new("Trading", "trading-haul-plan"), new("Trading", "trading-haul-saved-only"), new("Trading", "trading-haul-below-floor"),
+        new("Trading", "trading-haul-origin-open", Picker: "Origin"),
+        new("Trading", "trading-haul-destination-open", Picker: "Destination"),
+        new("Trading", "trading-contract-region-open", Picker: "Pickup region"),
+        new("Trading", "trading-haul-stale"), new("Trading", "trading-contract-error"),
         new("Fights", "fights-viewport"), new("Fights", "fights", Full: true), new("Fights", "fights-partial", Full: true),
         new("Fights", "fights-share", Full: true), new("Fights", "fights-ask", Full: true), new("Fights", "fights-debrief", Full: true),
         new("Fights", "fights-killmail"), new("Fights", "fights-scroll"), new("Settings", "settings-phone-pairing"), new("Settings", "settings-phone-lan"),
@@ -52,7 +62,9 @@ internal static class DesktopRender
                 if (example.Full && window.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
                     window.Height += Math.Ceiling(Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
                 Dispatcher.UIThread.RunJobs();
-                if (example.Name.EndsWith("-picker-open"))
+                if (example.Picker is { } name)
+                    window.GetVisualDescendants().OfType<ComboBox>().Single(p => AutomationProperties.GetName(p) == name).IsDropDownOpen = true;
+                else if (example.Name.EndsWith("-picker-open"))
                     window.GetVisualDescendants().OfType<ComboBox>().Single().IsDropDownOpen = true;
                 using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException($"No frame for {example.Name}");
                 frame.Save(Path.Combine(folder, $"window-{example.Name}{(example.Full ? "-full" : "")}.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);

@@ -14,7 +14,7 @@ internal sealed class BoardData(IServiceProvider services, string? sample)
     internal string? Sample { get; } = sample;
     internal bool Demo => Sample is not null;
     internal DateTime Now => Computer.UtcNow;
-    internal bool AssistantConnected => Demo ? Sample is "trading-orders-ask" or "trading-buy-ask" or "fights-ask" or "fights-debrief" or "ship-assistant"
+    internal bool AssistantConnected => Demo ? Sample is "trading-orders-ask" or "trading-buy-ask" or "trading-haul-plan" or "trading-haul-below-floor" or "fights-ask" or "fights-debrief" or "ship-assistant"
         : Get<AssistantActivity>().Clients().Any(c => c.LastUsed is not null);
     internal bool Multibox => Sample is "ship-multibox" or "ship-pilot-picker-open";
     internal IReadOnlyList<StoredCharacter> Pilots => Demo

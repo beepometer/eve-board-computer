@@ -23,6 +23,8 @@ internal sealed class BoardWindow : Window
     private string _destination = "";
     private Action? _refresh;
     private PhonePage? _phone;
+    private TradingPage? _trading;
+    internal event Action<HaulTrip>? HaulRouteRequested;
     private bool _refreshing;
 
     internal BoardWindow(IServiceProvider services, string? sample = null, string page = "Ship")
@@ -47,7 +49,13 @@ internal sealed class BoardWindow : Window
         }
     }
 
-    internal void Navigate(string page)
+    internal void Navigate(string page) => Navigate(page, null, null);
+
+    internal void OpenTradingOrder(long pilotId, long orderId) => Navigate("Trading", (pilotId, orderId), null);
+
+    internal void OpenTradingContract(ContractWatchFeature.ContractMatch match) => Navigate("Trading", null, match);
+
+    private void Navigate(string page, (long Pilot, long Order)? order, ContractWatchFeature.ContractMatch? contract)
     {
         _page?.Cancel();
         _page?.Dispose();
@@ -60,6 +68,8 @@ internal sealed class BoardWindow : Window
         _destination = page;
         _phone?.Dispose();
         _phone = null;
+        _trading?.Dispose();
+        _trading = null;
         _refresh = null;
         Feedback(null);
         var token = _page.Token;
@@ -72,9 +82,9 @@ internal sealed class BoardWindow : Window
                 _refresh = ship.Refresh;
                 break;
             case "Trading":
-                var orders = new OrdersPage(_data, Run, this, token, orderExceptions);
-                content = orders.View;
-                _refresh = orders.Refresh;
+                _trading = new TradingPage(_data, Run, this, Feedback, RequestHaulRoute, token, orderExceptions, order, contract);
+                content = _trading.View;
+                _refresh = _trading.Refresh;
                 break;
             case "Fights":
                 var fights = new FightsPage(_data, this, Run);
@@ -92,6 +102,12 @@ internal sealed class BoardWindow : Window
         RefreshRail();
         _refresh?.Invoke();
         if (pairing) StartPairing();
+    }
+
+    private void RequestHaulRoute(HaulTrip trip)
+    {
+        if (HaulRouteRequested is { } open) open(trip);
+        else if (!_data.Demo) Feedback("Route unavailable");
     }
 
     internal void StartPairing() => _phone?.StartPairing();
@@ -163,6 +179,7 @@ internal sealed class BoardWindow : Window
         _timer.Stop();
         _lifetime.Cancel();
         _phone?.Dispose();
+        _trading?.Dispose();
         _page?.Dispose();
         _lifetime.Dispose();
     }
