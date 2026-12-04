@@ -47,6 +47,10 @@ internal sealed partial class BoardWindow : Window
             Margin = new Thickness(18, 18, 38, 12) };
         DockPanel.SetDock(_notice, Dock.Bottom);
         _notice.IsVisible = false;
+        DockPanel.SetDock(_banner, Dock.Top);
+        _banner.Children.Add(_routeBanner);
+        _banner.Children.Add(_alertBanner);
+        body.Children.Add(_banner);
         body.Children.Add(_notice);
         body.Children.Add(_host);
         Content = Cells("132,*", new Border { Background = Surface, Padding = new Thickness(10, 18, 10, 0), Child = _rail }, body);

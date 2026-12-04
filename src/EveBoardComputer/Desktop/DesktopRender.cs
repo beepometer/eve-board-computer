@@ -12,9 +12,18 @@ namespace EveBoardComputer.Desktop;
 
 internal static class DesktopRender
 {
-    internal sealed record Case(string Page, string Name, int Width = 888, int Height = 608, bool Full = false, string? Picker = null);
+    internal sealed record Case(string Page, string Name, int Width = 888, int Height = 608, bool Full = false, string? Picker = null)
+    {
+        internal string FileName => (Page == "Tray" ? "" : "window-") + Name + (Full ? "-full" : "") + ".png";
+    }
     internal static readonly Case[] Cases =
     [
+        new("Tray", "tray-menu", 144, 136), new("Tray", "tray-muted", 144, 136),
+        new("Tray", "tray-reroute-auto", 354, 133), new("Tray", "tray-reroute-stopped", 354, 111),
+        new("Tray", "tray-reroute-evidence", 354, 92), new("Tray", "tray-reroute-security", 354, 107),
+        new("Settings", "settings-diagnostics-no-logs", Full: true),
+        new("Settings", "settings-alerts-voice-commands"), new("Scans", "scans-clipboard-watch", Full: true),
+        new("Tray", "tray-reroute-retry", 354, 133), new("Ship", "ship-notification-banner"),
         new("Ship", "ship"), new("Ship", "ship-maximized", 1024, 768),
         new("Ship", "first-run"), new("Ship", "first-run-maximized", 1024, 768), new("Ship", "first-run-retry"),
         new("Ship", "first-run-ready"), new("Ship", "ship-docked-confessor"), new("Ship", "ship-single-order"),
@@ -88,9 +97,12 @@ internal static class DesktopRender
             });
             var board = new BoardWindow(services, example.Name, example.Page);
             board.OpenSampleState(example.Name);
+            if (example.Name == "ship-notification-banner")
+                _ = board.ShowBanner(BoardNotice.From(BoardSample.Reroute("auto")), () => { }, CancellationToken.None);
             var window = example.Name == "scans-question"
                 ? QuestionActions.Preview(board, board.Run, ScansPage.Question(BoardSample.Scans(computer.UtcNow).Single(s => s.Kind == "D-scan")))
                 : board;
+            if (example.Page == "Tray") window = BoardTray.Sample(example.Name);
             if (example.Name == "settings-static-data-dialog")
             {
                 var download = new StaticDataDialog();
@@ -118,7 +130,7 @@ internal static class DesktopRender
                     Dispatcher.UIThread.RunJobs();
                 }
                 using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException($"No frame for {example.Name}");
-                frame.Save(Path.Combine(folder, $"window-{example.Name}{(example.Full ? "-full" : "")}.png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
+                frame.Save(Path.Combine(folder, example.FileName), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
             }
             finally
             {

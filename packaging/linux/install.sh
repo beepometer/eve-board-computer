@@ -11,6 +11,25 @@ app_dir=$data_home/$id
 bin=$HOME/.local/bin/eve-board-computer
 desktop=$data_home/applications/$id.desktop
 icon=$data_home/icons/hicolor/256x256/apps/$id.png
+config_home=${XDG_CONFIG_HOME:-$HOME/.config}
+case $config_home in
+    /*) ;;
+    *) config_home=$HOME/.config ;;
+esac
+autostart=$config_home/autostart/$id.desktop
+
+desktop_exec_path() {
+    # Exec expands field codes and applies both desktop-entry and command quoting.
+    local path=$1
+    path=${path//\\/\\\\\\\\}
+    path=${path//\"/\\\\\"}
+    path=${path//\$/\\\\\$}
+    path=${path//\`/\\\\\`}
+    path=${path//%/%%}
+    path=${path//$'\n'/\\n}
+    path=${path//$'\r'/\\r}
+    printf '"%s"' "$path"
+}
 
 case ${1:-install} in
     install)
@@ -25,21 +44,23 @@ case ${1:-install} in
         ln -sfnT -- "$app_dir/eve-board-computer" "$bin"
         install -m 644 -- "$app_dir/$id.png" "$icon"
 
-        # Exec expands field codes and applies both desktop-entry and command quoting.
-        exec_path=$app_dir/eve-board-computer
-        exec_path=${exec_path//\\/\\\\\\\\}
-        exec_path=${exec_path//\"/\\\\\"}
-        exec_path=${exec_path//\$/\\\\\$}
-        exec_path=${exec_path//\`/\\\\\`}
-        exec_path=${exec_path//%/%%}
+        exec_path=$(desktop_exec_path "$app_dir/eve-board-computer")
         while IFS= read -r line; do
             case $line in
-                Exec=*) printf 'Exec="%s" --desktop\n' "$exec_path" ;;
+                Exec=*) printf 'Exec=%s --desktop\n' "$exec_path" ;;
                 *) printf '%s\n' "$line" ;;
             esac
         done < "$app_dir/$id.desktop" > "$desktop"
         ;;
     uninstall)
+        # Preserve startup entries that point at a separate source or extracted build.
+        if [[ -f "$autostart" && -d "$app_dir" ]]; then
+            apphost=$(readlink -f -- "$app_dir/eve-board-computer")
+            exec_path=$(desktop_exec_path "$apphost")
+            if grep -Fxq -- "Exec=$exec_path \"--desktop\"" "$autostart"; then
+                rm -- "$autostart"
+            fi
+        fi
         if [[ $(readlink -- "$bin" 2>/dev/null || true) == "$app_dir/eve-board-computer" ]]; then
             rm -- "$bin"
         fi

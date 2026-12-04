@@ -10,7 +10,7 @@ internal static partial class BoardSample
     internal static readonly DateTime SettingsTime = new(2026, 12, 4, 8, 19, 11, DateTimeKind.Utc);
 
     internal static bool SettingsSignedOut(string? sample) => sample is "settings-characters-signed-out" or "settings-characters-keychain"
-        or "settings-diagnostics-downloading" or "settings-diagnostics-retry" or "settings-diagnostics-ready";
+        or "settings-diagnostics-no-logs" or "settings-diagnostics-downloading" or "settings-diagnostics-retry" or "settings-diagnostics-ready";
 
     internal static StoredCharacter[] SettingsCharacters(string? sample, DateTime now) =>
         SettingsSignedOut(sample) || sample == "trading-signed-out" || sample?.StartsWith("first-run", StringComparison.Ordinal) == true ? [] :
@@ -20,7 +20,7 @@ internal static partial class BoardSample
     internal static ComputerConfig SettingsAlerts(string? sample)
         => sample is "settings-alerts-ntfy" or "settings-alerts-muted" or "settings-alerts-enabled"
             ? new() { Voice = true, PushUrl = "https://ntfy.sh/demo", PushEvents = AwayAlerts.Deadlines | AwayAlerts.Gate }
-            : new() { Voice = sample is "settings-voice" or "settings-voice-open" };
+            : new() { Voice = sample is "settings-voice" or "settings-voice-open", VoiceCommands = sample == "settings-alerts-voice-commands" };
 
     internal static string[] SettingsPhones(string? sample) =>
         sample is "settings-alerts-paired" or "settings-alerts-enabled" or "settings-alerts-setup" or "settings-alerts-muted"

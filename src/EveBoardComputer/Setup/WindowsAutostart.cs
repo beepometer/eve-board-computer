@@ -4,11 +4,11 @@ using Microsoft.Win32;
 namespace EveBoardComputer.Setup;
 
 /// <summary>Start the board through the current user's Run key.</summary>
-internal sealed class WindowsAutostart : IAutostart
+internal sealed class WindowsAutostart(string mode = "--tray") : IAutostart
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "EVE Board Computer";
-    private static string Command => $"\"{Environment.ProcessPath}\" --tray";
+    private string Command => string.Join(" ", StartupCommand.Arguments(mode).Select(arg => arg == mode ? arg : $"\"{arg}\""));
 
     public string Label => "Start with Windows";
 
@@ -23,7 +23,7 @@ internal sealed class WindowsAutostart : IAutostart
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKey);
             if (value) key.SetValue(ValueName, Command);
-            else key.DeleteValue(ValueName, throwOnMissingValue: false);
+            else if (Enabled) key.DeleteValue(ValueName, throwOnMissingValue: false);
         }
     }
 }

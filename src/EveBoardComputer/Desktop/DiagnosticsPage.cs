@@ -124,7 +124,7 @@ internal sealed class DiagnosticsPage
         })), _addresses);
         var version = typeof(DiagnosticsPage).Assembly.GetName().Version?.ToString(3);
         var system = Column();
-        if (SystemAutostart.Current is { } start)
+        if (SystemAutostart.Desktop is { } start)
             system.Children.Add(Line(32, Check(start.Label, !context.Data.Demo && ReadAutostart(start), value => SetAutostart(start, value))));
         system.Children.Add(Line(44, Field($"Version {version}"), Button("Report a problem", () =>
             context.Open(SettingsContext.Repository + "/issues"))));
@@ -151,7 +151,8 @@ internal sealed class DiagnosticsPage
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            _context.Feedback("Could not save startup settings");
+            _context.Feedback(ex is UnauthorizedAccessException && start is MacLoginItem ? "Allow EVE Board Computer in Login Items"
+                : "Could not save startup settings");
             return false;
         }
     }
@@ -176,8 +177,14 @@ internal sealed class DiagnosticsPage
         _build.Text = $"Build {build}";
 
         var pilot = _firstRun ? null : _context.Data.Pilot;
-        _logRow.IsVisible = pilot is not null;
-        if (pilot is not null)
+        var missing = _context.Data.Sample == "settings-diagnostics-no-logs" || !demo && !_logs.Exists;
+        _logRow.IsVisible = pilot is not null || missing;
+        if (missing)
+        {
+            Bind(_log, new("Logs folder not found · Set EveLogs__Path", "Pending"));
+            ToolTip.SetTip(_log, _logs.Root);
+        }
+        else if (pilot is not null)
         {
             var status = demo ? DiagnosticStatus.Logs(EveLogService.GameLogState.Detected, now.AddSeconds(-14), now) : GameLog(pilot, now);
             Bind(_log, status);

@@ -148,10 +148,15 @@ public sealed class DesktopBoardTests
             Assert.Empty(await stdout);
             foreach (var c in DesktopRender.Cases)
             {
-                using var image = SKBitmap.Decode(Path.Combine(output, $"window-{c.Name}{(c.Full ? "-full" : "")}.png"));
+                using var image = SKBitmap.Decode(Path.Combine(output, c.FileName));
                 Assert.NotNull(image);
                 Assert.Equal(c.Width, image.Width);
                 Assert.True(image.Height >= c.Height);
+                if (c.Page == "Tray")
+                {
+                    Assert.Equal(new SKColor(44, 56, 72), image.GetPixel(c.Width - 1, 0));
+                    continue;
+                }
                 Assert.Equal(c.Name is "scans-question" or "settings-static-data-dialog" ? new SKColor(14, 18, 24) : new SKColor(22, 28, 37), image.GetPixel(0, 0));
                 Assert.Equal(new SKColor(14, 18, 24), image.GetPixel(c.Width - 1, 0));
             }

@@ -15,7 +15,8 @@ using System.Text.Json;
 //                                    exits if another engine host is active, steps aside when the tray starts
 //   --pair-phone (Mac)             → get a one-time PIN from the active engine
 var renderIndex = Array.IndexOf(args, "--render-desktop");
-var desktopMode = !args.Contains("--mcp") && (args.Contains("--desktop") || renderIndex >= 0);
+var desktopMode = !args.Contains("--mcp") && (args.Contains("--desktop") || renderIndex >= 0
+    || args.Length == 0 && EveBoardComputer.Setup.MacBoard.Bundled);
 if (desktopMode && renderIndex >= 0 && renderIndex + 1 >= args.Length)
 {
     Console.Error.WriteLine("--render-desktop requires an output folder.");
@@ -67,7 +68,14 @@ catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
 #if WINDOWS
 if (trayMode)
     builder.AddTray();
+if (desktopMode && renderIndex < 0)
+{
+    builder.Services.AddSingleton<Func<EveBoardComputer.Desktop.IVoiceCommands>>(sp => () => new EveBoardComputer.Setup.WindowsBoardVoice(sp));
+    builder.Services.AddSingleton<EveBoardComputer.Desktop.IClipboardWatch>(sp =>
+        EveBoardComputer.Setup.WindowsClipboardWatch.Listen(sp, sp.GetRequiredService<ILogger<EveBoardComputer.Setup.WindowsClipboardWatch>>())!);
+}
 #endif
+if (desktopMode && renderIndex < 0) builder.Logging.AddProvider(new FileLoggerProvider(Path.Combine(DataPaths.Root, "app.log")));
 // Data folder (DataPathOptions) and the downloaded data sets' caches, shared by the engine, tools and tray
 EveBoardComputer.Sde.StaticDataServices.AddDataServices(builder.Services, DataPaths.Current);
 

@@ -1,31 +1,50 @@
 #if WINDOWS
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using EveBoardComputer.Computer;
+using EveBoardComputer.Desktop;
+using Avalonia;
+using Avalonia.Controls;
 
-namespace EveBoardComputer;
+namespace EveBoardComputer.Setup;
 
-internal sealed class WindowsDesktopAlert : IDisposable
+internal sealed class WindowsDesktopAlert : IDesktopAlerts
 {
-    private readonly NotifyIcon _icon = new() { Icon = SystemIcons.Application, Text = "EVE Board Computer" };
-    private Alert? _current;
-
-    internal WindowsDesktopAlert(Action<Alert> open)
+    public async Task ShowAsync(BoardNotice notice, Action invoke, CancellationToken stop)
     {
-        _icon.BalloonTipClicked += (_, _) =>
+        if (notice.Route is not null)
         {
-            if (_current is { } alert) open(alert);
-        };
-        _icon.BalloonTipClosed += (_, _) => _icon.Visible = false;
+            Window? popup = null;
+            popup = BoardTray.Popup(notice, invoke, () => popup!.Close());
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            popup.Closed += (_, _) => closed.TrySetResult();
+            var working = popup.Screens.Primary?.WorkingArea;
+            if (working is { } area)
+            {
+                var scale = popup.Screens.Primary!.Scaling;
+                var card = (Avalonia.Controls.Control)popup.Content!;
+                card.Measure(new Avalonia.Size(354, double.PositiveInfinity));
+                popup.Position = new PixelPoint(area.Right - (int)(366 * scale),
+                    area.Bottom - (int)((card.DesiredSize.Height + 12) * scale));
+            }
+            popup.Opened += (_, _) =>
+            {
+                if (popup.TryGetPlatformHandle() is { } handle)
+                    SetWindowLong(handle.Handle, -20, GetWindowLong(handle.Handle, -20) | 0x08000000); // WS_EX_NOACTIVATE
+            };
+            popup.Show();
+            try { await closed.Task.WaitAsync(stop); }
+            finally { popup.Close(); }
+        }
+        else
+        {
+            using var balloon = new NotifyIcon { Icon = SystemIcons.Application, Text = "EVE Board Computer", Visible = true };
+            balloon.BalloonTipClicked += (_, _) => { if (notice.Button is not null) invoke(); };
+            balloon.ShowBalloonTip(5000, notice.Title, notice.Detail.Length > 250 ? notice.Detail[..250] + "…" : notice.Detail, ToolTipIcon.Warning);
+            await Task.Delay(Timeout.Infinite, stop);
+        }
     }
-
-    internal void Show(Alert alert, string title, string detail)
-    {
-        _current = alert;
-        _icon.Visible = true;
-        _icon.ShowBalloonTip(5000, title, detail, ToolTipIcon.Warning);
-    }
-
-    public void Dispose() => _icon.Dispose();
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint window, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong(nint window, int index, int value);
 }
 #endif
