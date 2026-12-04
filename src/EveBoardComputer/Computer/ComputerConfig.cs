@@ -115,8 +115,6 @@ public sealed class ComputerConfig
     public int AutopilotReminderSeconds { get; set; } = 20;
     public HashSet<long> ShortestRoutePilots { get; set; } = [];
     public bool ChatIntel { get; set; } = true;
-    /// <summary>Record read-only own-ship HUD samples during Abyss runs in the Windows tray.</summary>
-    public bool AbyssHudSampling { get; set; } = OperatingSystem.IsWindows();
     public bool CombatAlerts { get; set; } = true;
     public bool SystemReports { get; set; }
     public bool Watchers { get; set; } = true;

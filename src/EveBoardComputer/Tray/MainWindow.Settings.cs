@@ -132,9 +132,6 @@ internal sealed partial class MainWindow
                 source.SelectedIndex = _computer.Config.ContractSource == ContractSource.Esi ? 1 : 0;
         };
         card.Controls.Add(Row(Field("Contract source", 170), source));
-        if (AbyssEnabled)
-            card.Controls.Add(Toggle("Record Abyss HUD (alpha)", _computer.Config.AbyssHudSampling,
-                enabled => Set(c => c.AbyssHudSampling = enabled)));
         return card;
     }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Removed the experimental Abyss HUD recorder.
+
 ## 1.0.1 — 2026-12-03
 
 ### Assistant
