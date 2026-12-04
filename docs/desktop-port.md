@@ -29,7 +29,7 @@ Names below omit `window-` and `.png` unless a different prefix is given. A full
 | Route | route-mission-{variants,preview,tracked}, route-mission-picker-open, route-mission-level-open | `ShowPrepDemo(suffix)`; pickers use variants / Mission variant and filters / Mission level |
 | Scans | scans, scans-share, scans-ask, scans-question | `ShowPrepDemo("scans")`; open D-scan Share; connected assistant + `ShowPage("Scans")`; `CreateScanPreviewDemo()` dialog |
 | Fights | fights, fights-viewport, fights-share, fights-ask, fights-debrief | `OpenFights()`, full and viewport; click Share; reopen with connected or saved assistant |
-| Fights | fights-partial, fights-killmail, fights-scroll | `ShowPartialReviewDemo()`, `ShowLossDemo()`, `ShowFightScrollDemo()` (viewport). Optional fights-abyss-run uses `ShowLastAbyssRun()` when Abyss is enabled |
+| Fights | fights-partial, fights-killmail, fights-scroll | `ShowPartialReviewDemo()`, `ShowLossDemo()`, `ShowFightScrollDemo()` (viewport) |
 | Trading | trading-ship-orders, timers-order, timers-order-alt | Open ship-board-orders after quiet, or `ShowTimers()` and open inbox-order-1-1 / inbox-order-2-6 |
 | Trading | trading-{orders,buy,unchecked,ownership,missing-basis,all,alt,empty,signed-out} | `ShowTradingDemo` states review, buy, unchecked, ownership, basis, all, alt, empty, signed-out respectively |
 | Trading | trading-orders-ask, trading-buy-ask, trading-add-basis | Connected assistant + review / buy. In basis click order-lot-basis |
