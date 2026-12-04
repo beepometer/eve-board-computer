@@ -88,6 +88,8 @@ public static class TrayApp
             Capture("ship");
             window.ShowFirstRunDemo(failed: false);
             Capture("first-run");
+            window.ShowSetting("Characters");
+            Capture("settings-characters-signed-out");
             window.ShowSetting("Diagnostics");
             Capture("settings-diagnostics-downloading");
             window.ShowFirstRunDemo(failed: true);

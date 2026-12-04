@@ -40,33 +40,25 @@ public sealed class AbyssEvidenceTests : IDisposable
     private static AbyssLoadout Loadout => new("fixture", Hull, 3754864, "destroyer", "defense", [], [], []);
 
     [Fact]
-    public void SampleFlushUpdatesOnlyItsRunAndRehydratesHistoricalReports()
+    public void ClosingAnotherRunPreservesTheEarlierReport()
     {
         var history = new AbyssHistory(Options);
         var map = Map();
-        var firstSample = new AbyssReportSample(Start.AddSeconds(5), ShieldPct: 60);
         history.Observe(Pilot, "a", [Log(0, "You entered Abyssal Deadspace"),
             Log(30, "You successfully exited the Abyssal Deadspace")], map, Abyss, Start.AddSeconds(30));
-        history.AppendReportSamples(Pilot, Start, [firstSample]);
         var oldPath = Assert.Single(Directory.GetFiles(Path.Combine(_temp.FullName, $"abyss-runs-{Pilot}"), "*.json"));
         File.SetLastWriteTimeUtc(oldPath, Start);
         var historical = File.ReadAllText(oldPath);
 
         var next = Start.AddSeconds(60);
         history.Observe(Pilot, "a", [Log(60, "You entered Abyssal Deadspace"),
-            Log(90, "You successfully exited the Abyssal Deadspace")], map, Abyss, Start.AddSeconds(90));
-        var sample = new AbyssReportSample(next.AddSeconds(5), ShieldPct: 75);
-        history.AppendReportSamples(Pilot, next, [sample]);
+            Log(100, "You successfully exited the Abyssal Deadspace")], map, Abyss, Start.AddSeconds(100));
 
         Assert.Equal(Start, File.GetLastWriteTimeUtc(oldPath));
         Assert.Equal(historical, File.ReadAllText(oldPath));
-        var currentPath = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(oldPath)!, "*.json"), path => path != oldPath);
-        using var stored = JsonDocument.Parse(File.ReadAllText(currentPath));
-        Assert.Equal(1, stored.RootElement.GetProperty("ReportSamples").GetArrayLength());
-        Assert.False(stored.RootElement.GetProperty("Report").TryGetProperty("Samples", out _));
         var runs = new AbyssHistory(Options).Runs(Pilot);
-        Assert.Collection(runs, run => Assert.Equal(firstSample, Assert.Single(run.Report!.Samples)),
-            run => Assert.Equal(sample, Assert.Single(run.Report!.Samples)));
+        Assert.Collection(runs, run => Assert.Equal((Start, 30d), (run.Start, run.Report!.Clock.UsedS)),
+            run => Assert.Equal((next, 40d), (run.Start, run.Report!.Clock.UsedS)));
     }
 
     [Theory]
@@ -114,8 +106,6 @@ public sealed class AbyssEvidenceTests : IDisposable
         history.Observe(Pilot, "a", [Log(5, "10 from Ephialtes Lancer - Hits", "combat"),
             Log(15, "You jumped through the Transfer Conduit"), Log(16, "20 from Ephialtes Dissipator - Hits", "combat")],
             map, Abyss, Start.AddSeconds(16));
-        var sample = new AbyssReportSample(Start.AddSeconds(17), ShieldPct: 60);
-        history.AppendReportSamples(Pilot, inferred, [sample]);
 
         history.Observe(Pilot, "a", [Log(second, notice)], map, Abyss, Start.AddSeconds(18));
         var run = Assert.Single(new AbyssHistory(Options).Runs(Pilot));
@@ -124,7 +114,6 @@ public sealed class AbyssEvidenceTests : IDisposable
         Assert.Equal(entry, run.Start);
         Assert.Equal(Start.AddSeconds(16), run.LastEvidence);
         Assert.Equal(Loadout.Key, run.Fit?.Key);
-        Assert.Equal(sample, Assert.Single(run.ReportSamples!));
         Assert.Collection(run.Rooms, first => Assert.Equal((1, entry, "entry_log", 10L),
                 (first.Index, first.Start, first.StartSource, first.DamageTaken)),
             secondRoom => Assert.Equal((2, Start.AddSeconds(15), "transfer_log", 20L),
