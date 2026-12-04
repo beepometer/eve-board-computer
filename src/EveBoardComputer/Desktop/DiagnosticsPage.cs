@@ -87,9 +87,10 @@ internal sealed class DiagnosticsPage
 
     internal Control View { get; }
 
-    internal DiagnosticsPage(SettingsContext context)
+    internal DiagnosticsPage(SettingsContext context, Action<string>? openTarget = null)
     {
         _context = context;
+        var open = openTarget ?? context.Open;
         _setup = context.Data.Get<DataSetup>();
         _logs = context.Data.Get<EveLogService>();
         _web = context.Data.Get<WebUiServer>();
@@ -104,17 +105,17 @@ internal sealed class DiagnosticsPage
         _build.Margin = new Thickness(0, 1, 0, 1);
         _problem.Margin = new Thickness(3, 3, 0, 6);
         var readiness = Card(Line(42, Field("Static data"), _data, _retry), _meter, _problem, _logRow, _build,
-            Line(46, _update, Button("Data folder", () => context.Open(context.Computer.DataFolder))));
+            Line(46, _update, Button("Data folder", () => open(context.Computer.DataFolder))));
         var feedNames = new[] { "zKillboard R2Z2", "EVE-KILL SSE", "EVE-KILL poll", "killmail.stream", "Backfill" };
         _feed = feedNames.Select(_ => Caption("")).ToArray();
         var killfeed = Card([Section("Killfeed"), .. feedNames.Select((name, i) => Line(42, Field(name, 148), _feed[i]))]);
         var journal = Button("Alerts", () =>
         {
-            if (context.Computer.Journal.Path is { } path) context.Open(path);
+            if (context.Computer.Journal.Path is { } path) open(path);
         });
         AutomationProperties.SetName(journal, "Alerts journal");
-        var logs = Card(Section("Logs"), Line(45, Button("EVE logs", () => context.Open(_logs.Root)),
-            journal, Button("App log", () => context.Open(Path.Combine(context.Computer.DataFolder, "app.log")))));
+        var logs = Card(Section("Logs"), Line(45, Button("EVE logs", () => open(_logs.Root)),
+            journal, Button("App log", () => open(Path.Combine(context.Data.Get<DataPathOptions>().Root, "app.log")))));
         var lead = Card(Section("Gate warning lead time"), Line(39, Field("Before logged jump", 132), _lead),
             Line(33, Check("Record locally", context.Data.Demo || context.Computer.Config.WarningLeadTime, value => context.Save(c => c.WarningLeadTime = value))));
         var port = Number("Phone port", context.Computer.Config.WebUiPort, 1024, 65535, width: 85);
@@ -127,7 +128,7 @@ internal sealed class DiagnosticsPage
         if (SystemAutostart.Desktop is { } start)
             system.Children.Add(Line(32, Check(start.Label, !context.Data.Demo && ReadAutostart(start), value => SetAutostart(start, value))));
         system.Children.Add(Line(44, Field($"Version {version}"), Button("Report a problem", () =>
-            context.Open(SettingsContext.Repository + "/issues"))));
+            open(SettingsContext.Repository + "/issues"))));
         View = Column(readiness, killfeed, logs, lead, connection, _modules, Card(system));
     }
 

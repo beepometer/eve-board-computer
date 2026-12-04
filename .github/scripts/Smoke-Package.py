@@ -95,7 +95,28 @@ def smoke(executable, launcher, workspace, screenshots):
     print(f"Validated {len(pngs)} desktop PNGs and MCP handshake")
 
 
+def check_linux_install_preserves_user_command(package, workspace):
+    workspace.mkdir()
+    home = workspace / "home"
+    data = home / ".local/share"
+    env = {**os.environ, "HOME": str(home), "XDG_DATA_HOME": str(data), "XDG_CONFIG_HOME": str(home / ".config")}
+    exe = home / ".local/bin/eve-board-computer"
+    exe.parent.mkdir(parents=True)
+    wrapper = b'#!/bin/sh\nexec /opt/board --profile my-pilot "$@"\n'
+    exe.write_bytes(wrapper)
+    exe.chmod(0o755)
+
+    run(str(package / "install.sh"), env=env)
+    installed = data / "io.github.beepometer.eve-board-computer"
+    assert (installed / "eve-board-computer").is_file()
+    assert not exe.is_symlink() and exe.read_bytes() == wrapper and exe.stat().st_mode & 0o111
+    run(str(installed / "install.sh"), "uninstall", env=env)
+    assert not installed.exists()
+    assert not exe.is_symlink() and exe.read_bytes() == wrapper and exe.stat().st_mode & 0o111
+
+
 def check_linux_install(package, workspace):
+    check_linux_install_preserves_user_command(package, workspace / "existing-command")
     home = workspace / "local home"
     data = home / "XDG data %"
     config = home / "XDG config"

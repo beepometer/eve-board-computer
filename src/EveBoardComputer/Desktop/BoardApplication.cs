@@ -39,7 +39,8 @@ internal sealed class BoardApplication(IHost host) : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
         {
             var computer = host.Services.GetRequiredService<BoardComputer>();
-            _window = new BoardWindow(host.Services);
+            void Quit() => lifetime.Shutdown();
+            _window = new BoardWindow(host.Services, quit: Quit);
             lifetime.MainWindow = _window;
             var icon = BoardTray.LoadIcon(false);
             _window.Icon = icon;
@@ -48,7 +49,7 @@ internal sealed class BoardApplication(IHost host) : Application
             var tray = new TrayIcon { Icon = icon, ToolTipText = "EVE Board Computer", Menu = menu, IsVisible = true };
             bool? muted = null;
             Action[] actions = [() => Reveal(), () => { Reveal(); _window.AnalyzeClipboard(); }, () => Reveal("Fights"),
-                ToggleMute, () => Reveal("Pair phone"), () => lifetime.Shutdown()];
+                ToggleMute, () => Reveal("Pair phone"), Quit];
             var labels = BoardTray.Labels(false);
             for (var i = 0; i < actions.Length; i++) Add(labels[i], actions[i]);
             void RefreshMute()
