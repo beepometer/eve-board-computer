@@ -189,7 +189,7 @@ The board works without any AI. If you use Claude, Codex or another MCP client, 
 
 **Do I need an AI subscription?** No. Everything on this page except the Assistant section works on its own.
 
-**Why does it ask for so many permissions at login?** The first login asks for read access to your character and corporation data (location, skills, wallet, assets, orders, industry, contracts, notifications, mail and more), so the pages and an assistant have something to read. Permissions to act in the game, such as setting waypoints, are asked for separately when you first use them.
+**Why does it ask for so many permissions at login?** Signing in asks once, per character, for read access to your character and corporation data (location, skills, wallet, assets, orders, industry, contracts, notifications, mail and more), plus two permissions to act: setting your destination and opening an order or contract in your client. That one approval covers everything the board does. An assistant asks separately, at the moment it needs it, before it can save fittings, send mail, or change contacts, fleets or calendar replies.
 
 **Does it work with several clients at once?** Yes. Add each character, pick the one the board follows on **Ship**, and the others are watched as alts.
 
