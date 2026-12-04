@@ -5,7 +5,7 @@ using EveBoardComputer.WebUi;
 
 namespace EveBoardComputer.Desktop;
 
-internal static class BoardSample
+internal static partial class BoardSample
 {
     internal const string PairPin = "0427", PhoneHost = "board.demo.ts.net";
     internal static readonly string PairSecret = new('a', 43);

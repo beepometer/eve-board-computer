@@ -12,6 +12,7 @@ using SkiaSharp;
 
 namespace EveBoardComputer.Tests.Desktop;
 
+[Collection("Avalonia desktop")]
 public sealed class DesktopBoardTests
 {
     private static readonly DateTime Now = new(2026, 11, 30, 9, 54, 0, DateTimeKind.Utc);
