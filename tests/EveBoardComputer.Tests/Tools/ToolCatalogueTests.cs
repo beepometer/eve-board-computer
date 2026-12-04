@@ -32,13 +32,12 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
         "eve_fleet_write", "eve_open_window", "eve_redlist", "eve_save_fitting", "eve_send_mail", "eve_set_contact"
     ];
 
-    private static readonly string[] AbyssTools = ["eve_abyss_check", "eve_abyss_last_run", "eve_abyss_room_detail"];
 
     [Fact]
     public async Task AllToolAnnotationsAreExplicitAndPreservedByTheCatalogue()
     {
         var native = new Dictionary<string, ToolAnnotations>();
-        await WithClient(Builder("native", abyssEnabled: true), async (client, ct) =>
+        await WithClient(Builder("native"), async (client, ct) =>
         {
             foreach (var tool in await client.ListToolsAsync(cancellationToken: ct))
             {
@@ -60,7 +59,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
         Assert.True(native["eve_contract_deals"].OpenWorldHint);
         Assert.True(native["eve_send_mail"].DestructiveHint);
 
-        await WithClient(Builder("compact", abyssEnabled: true), async (client, ct) =>
+        await WithClient(Builder("compact"), async (client, ct) =>
         {
             foreach (var tool in await client.ListToolsAsync(cancellationToken: ct))
             {
@@ -107,7 +106,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
 
             if (profile == "native")
             {
-                Assert.Equal(ToolSafetyAttribute.ToolMethods.Keys.Except(AbyssTools).Order(), tools.Select(tool => tool.Name).Order());
+                Assert.Equal(ToolSafetyAttribute.ToolMethods.Keys.Order(), tools.Select(tool => tool.Name).Order());
                 return;
             }
 
@@ -133,64 +132,25 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
         });
     }
 
-    [Theory]
-    [InlineData("native", false)]
-    [InlineData("native", true)]
-    [InlineData("compact", false)]
-    [InlineData("compact", true)]
-    public Task AbyssFlagControlsDiscoveryAndInstructions(string profile, bool enabled)
-        => WithClient(Builder(profile, enabled), async (client, ct) =>
-        {
-            if (enabled)
-                Assert.Contains("eve_abyss_check", client.ServerInstructions);
-            else
-                Assert.DoesNotContain("abyss", client.ServerInstructions, StringComparison.OrdinalIgnoreCase);
-
-            if (profile == "native")
-            {
-                var abyss = (await client.ListToolsAsync(cancellationToken: ct)).Where(tool => AbyssTools.Contains(tool.Name)).ToArray();
-                Assert.Equal(enabled ? AbyssTools : [], abyss.Select(tool => tool.Name).Order());
-                Assert.All(abyss, tool => Assert.StartsWith("Alpha: ", tool.ProtocolTool.Description));
-            }
-            else
-            {
-                var page = await CallIndex(client, ct, ("category", "abyss"));
-                var abyss = page.GetProperty("tools").EnumerateArray().ToArray();
-                Assert.Equal(enabled ? AbyssTools : [], abyss.Select(tool => tool.GetProperty("name").GetString()).Order());
-                Assert.All(abyss, tool => Assert.StartsWith("Alpha: ", tool.GetProperty("description").GetString()));
-            }
-        });
-
-    [Fact]
-    public Task CompactLookupReturnsAbyssRulesWithoutHttpOrPilot()
-        => WithClient(Builder("compact"), async (client, ct) =>
-        {
-            var response = Payload(await client.CallToolAsync("eve_lookup",
-                Args(("question", "How do Gamma filaments work?"), ("detail", "abyss")), cancellationToken: ct));
-            var excerpt = Assert.Single(response.GetProperty("excerpts").EnumerateArray());
-            Assert.Equal("Abyss entry rules", excerpt.GetProperty("source").GetString());
-            Assert.Contains("matching filament", excerpt.GetProperty("excerpt").GetString());
-        });
-
     [Fact]
     public async Task IndexPagesAllTiersAndResolvesEachToolToItsCallableEntry()
     {
-        await WithClient(Builder(abyssEnabled: true), async (client, ct) =>
+        await WithClient(Builder(), async (client, ct) =>
         {
             await client.ListToolsAsync(cancellationToken: ct);
             var overview = Payload(await client.CallToolAsync(CatalogueTools.IndexName, cancellationToken: ct));
-            Assert.Equal(86, overview.GetProperty("total").GetInt32());
-            Assert.Equal(86, overview.GetProperty("categories").EnumerateArray().Sum(category => category.GetProperty("count").GetInt32()));
+            Assert.Equal(83, overview.GetProperty("total").GetInt32());
+            Assert.Equal(83, overview.GetProperty("categories").EnumerateArray().Sum(category => category.GetProperty("count").GetInt32()));
 
-            var matches = await Index(("category", "ABYSS"), ("query", "room"), ("limit", 1));
+            var matches = await Index(("category", "ACTIVITIES"), ("query", "mission"), ("limit", 1));
             Assert.Equal(2, matches.GetProperty("total").GetInt32());
-            Assert.Equal("eve_abyss_room_detail", matches.GetProperty("tools")[0].GetProperty("name").GetString());
+            Assert.Equal("eve_mission_info", matches.GetProperty("tools")[0].GetProperty("name").GetString());
             string next = matches.GetProperty("next_cursor").GetString()!;
-            var second = await Index(("category", "abyss"), ("query", "room"), ("cursor", next));
-            Assert.Equal("eve_abyss_check", second.GetProperty("tools")[0].GetProperty("name").GetString());
+            var second = await Index(("category", "activities"), ("query", "mission"), ("cursor", next));
+            Assert.Equal("eve_mission_plan", second.GetProperty("tools")[0].GetProperty("name").GetString());
             Assert.False(second.TryGetProperty("next_cursor", out _));
             Assert.Contains("cursor", Error(await client.CallToolAsync(CatalogueTools.IndexName,
-                Args(("category", "market"), ("query", "room"), ("cursor", next)), cancellationToken: ct)));
+                Args(("category", "market"), ("query", "mission"), ("cursor", next)), cancellationToken: ct)));
 
             var entries = new List<JsonElement>();
             string? cursor = null;
@@ -203,16 +163,15 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
                 cursor = page.TryGetProperty("next_cursor", out var n) ? n.GetString() : null;
             } while (cursor is not null);
 
-            Assert.Equal(86, entries.Count);
-            Assert.Equal(86, entries.Select(entry => entry.GetProperty("name").GetString()).Distinct().Count());
-            Assert.Equal([12, 37, 37], entries.GroupBy(entry => entry.GetProperty("tier").GetString()).Select(group => group.Count()));
+            Assert.Equal(83, entries.Count);
+            Assert.Equal(83, entries.Select(entry => entry.GetProperty("name").GetString()).Distinct().Count());
+            Assert.Equal([12, 37, 34], entries.GroupBy(entry => entry.GetProperty("tier").GetString()).Select(group => group.Count()));
             int deferredReads = 0;
             foreach (var entry in entries)
             {
                 string name = entry.GetProperty("name").GetString()!;
                 var exact = await Index(("name", name));
                 Assert.Equal(name, exact.GetProperty("name").GetString());
-                if (AbyssTools.Contains(name)) Assert.StartsWith("Alpha: ", exact.GetProperty("description").GetString());
                 var invocation = exact.GetProperty("invocation");
                 var schema = exact.GetProperty("input_schema");
                 string call = invocation.GetProperty("tool").GetString()!;
@@ -249,7 +208,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
                 else
                     Assert.Contains("Unknown argument 'unrecognized_argument'", error);
             }
-            Assert.Equal(63, deferredReads);
+            Assert.Equal(60, deferredReads);
 
             Task<JsonElement> Index(params (string Key, object? Value)[] args)
                 => CallIndex(client, ct, args);
@@ -259,7 +218,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     [Fact]
     public async Task IndexPrefersAllWordsAcrossFieldsAndFallsBackToRankedPartialMatches()
     {
-        await WithClient(Builder(abyssEnabled: true), async (client, ct) =>
+        await WithClient(Builder(), async (client, ct) =>
         {
             var partial = await CallIndex(client, ct, ("query", "Mission\tagents"));
             Assert.Contains("eve_find_agents", Names(partial));
@@ -272,8 +231,8 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
             var wiki = await CallIndex(client, ct, ("query", "EVE University wiki"), ("category", "reference"));
             Assert.Equal(["eve_lookup"], Names(wiki));
 
-            var ranked = await CallIndex(client, ct, ("query", "abyss room unmatched"), ("category", "abyss"));
-            Assert.Equal(["eve_abyss_room_detail", "eve_abyss_check", "eve_abyss_last_run"], Names(ranked));
+            var ranked = await CallIndex(client, ct, ("query", "mission unmatched"), ("category", "activities"));
+            Assert.Equal(["eve_mission_info", "eve_mission_plan"], Names(ranked));
 
             var none = await CallIndex(client, ct, ("query", "unmatched xyz"));
             Assert.Empty(Names(none));
@@ -398,11 +357,10 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
         });
     }
 
-    private static HostApplicationBuilder Builder(string? profile = null, bool abyssEnabled = false)
+    private static HostApplicationBuilder Builder(string? profile = null)
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], DisableDefaults = true });
         if (profile is not null) b.Configuration["EVEBC_MCP_CATALOGUE"] = profile;
-        if (abyssEnabled) b.Configuration["Abyss:Enabled"] = "true";
         return b;
     }
 

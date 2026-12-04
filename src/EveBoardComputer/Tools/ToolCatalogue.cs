@@ -67,9 +67,6 @@ internal sealed class ToolCatalogue
         new("eve_skill_plan", "Skill Plan", ToolTier.Core, "training", "Plan skill prerequisites and training time for a linked or fresh pilot."),
         new("eve_wormhole_shortcut", "Wormhole Shortcut", ToolTier.Core, "navigation", "Find expiring EVE-Scout shortcuts that fit the ship."),
 
-        new("eve_abyss_check", "Abyssal Fit Check", ToolTier.Extended, "abyss", "Alpha: Simulate a fit against Abyssal rooms for a tier, weather and fleet size."),
-        new("eve_abyss_last_run", "Last Abyssal Run", ToolTier.Extended, "abyss", "Alpha: Read a pilot's last observed Abyssal run."),
-        new("eve_abyss_room_detail", "Abyssal Room Detail", ToolTier.Extended, "abyss", "Alpha: Inspect a room or case from a cached Abyssal prediction."),
         new("eve_auth_logout", "Unlink Pilot", ToolTier.Extended, "pilot", "Forget a pilot's stored login."),
         new("eve_calendar_respond", "Calendar RSVP", ToolTier.Extended, "pilot", "Respond to an EVE calendar invitation."),
         new("eve_computer_write", "Manage Board Computer", ToolTier.Extended, "board", "Configure the board, speak, change a watch or accept a trust proposal."),
@@ -109,7 +106,7 @@ internal sealed class ToolCatalogue
     private readonly Dictionary<string, Entry> _enabled;
     internal IReadOnlyList<Entry> Entries { get; }
 
-    public ToolCatalogue(IServiceProvider services, IConfiguration config, bool abyssEnabled)
+    public ToolCatalogue(IServiceProvider services, IConfiguration config)
     {
         var methods = ToolSafetyAttribute.ToolMethods;
         if (!methods.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(Listings.Select(listing => listing.Name)))
@@ -118,7 +115,6 @@ internal sealed class ToolCatalogue
         var allowed = ReadNames(config, "EVEBC_MCP_ALLOW");
         var denied = ReadNames(config, "EVEBC_MCP_DENY");
         Entries = Array.AsReadOnly(Listings
-            .Where(listing => abyssEnabled || listing.Category != "abyss")
             .Where(listing => (allowed is null || allowed.Contains(listing.Name)) && denied?.Contains(listing.Name) != true)
             .Select(listing =>
             {

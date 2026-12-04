@@ -21,7 +21,7 @@ public static class FitStats
     private const int ChargesPerCycle = 56, LoadedArmorRepairMultiplier = 1886;
     private const long NaniteRepairPaste = 28668;
 
-    internal static readonly (string Layer, int Hp, int[] Res)[] Layers =
+    private static readonly (string Layer, int Hp, int[] Res)[] Layers =
     [
         ("shield", ShieldHp, [271, 274, 273, 272]), // em, thermal, kinetic, explosive resonance
         ("armor", ArmorHp, [267, 270, 269, 268]),
@@ -175,10 +175,7 @@ public static class FitStats
                 application.Missile ? $"{application.FlightRangeM / 1000:0.#} km"
                     : $"{application.OptimalM / 1000:0.#} km + {application.FalloffM / 1000:0.#} km falloff, tracking {application.Tracking:0.###}")
             {
-                DamageByType = dmg, CycleSeconds = cycle, Slot = m.Flag, Application = application,
-                Spool = e.HasEffect(m, "targetDisintegratorAttack") ? WeaponSpool.Read(attr => G(m, attr)) : default,
-                ChainRangeM = vorton ? G(m, 3036) : 0,
-                ChainTargets = vorton ? (int)G(m, 3037) : 0
+                Application = application
             });
         }
 
@@ -192,7 +189,6 @@ public static class FitStats
         var flight = BestDroneFlight(drones, G(ship, DroneBandwidth), (int)Math.Max(0, G(e.Character, MaxActiveDrones)));
         double droneDps = 0, droneVolley = 0;
         var launched = new List<string>();
-        var droneWeapons = new List<DroneWeaponReport>();
         foreach (var (drone, count) in flight)
         {
             droneVolley += drone.Volley * count;
@@ -200,11 +196,6 @@ public static class FitStats
             if (drone.Cycle > 0)
                 for (var i = 0; i < 4; i++) byType[i] += drone.Damage[i] / drone.Cycle * count;
             launched.AddRange(Enumerable.Repeat(drone.Item.Name, count));
-            var d = drone.Item;
-            if (drone.Dps > 0)
-                droneWeapons.Add(new(d.Name, count, drone.Damage, drone.Cycle,
-                    new(false, G(d, Optimal), G(d, Falloff), G(d, Tracking), G(d, OptimalSigRadius), 0, 0, 0, 0),
-                    G(d, Velocity), G(d, 508), G(d, 416), G(d, Mass) * G(d, Agility) / 1_000_000));
         }
 
         // --- navigation (propulsion modules are hard-coded in the client) ---
@@ -255,8 +246,7 @@ public static class FitStats
                 WeaponVolley: droneVolley > 0 ? Math.Round(volley) : null,
                 ByTypeDps: new DamageSplit(Math.Round(byType[0], 1), Math.Round(byType[1], 1), Math.Round(byType[2], 1), Math.Round(byType[3], 1)),
                 Weapons: weaponsOut,
-                DronesLaunched: launched.Count > 0 ? launched.GroupBy(n => n).Select(g => $"{g.Key} x{g.Count()}").ToList() : null)
-            { DroneWeapons = droneWeapons },
+                DronesLaunched: launched.Count > 0 ? launched.GroupBy(n => n).Select(g => $"{g.Key} x{g.Count()}").ToList() : null),
             Navigation: new NavigationReport(
                 MaxVelocity: Math.Round(velocity),
                 VelocityWithProp: propVelocity is { } pv ? Math.Round(pv) : null,
@@ -315,7 +305,7 @@ public static class FitStats
         return selected;
     }
 
-    internal static double Seconds(FitEngine e, DogmaItem m, int attr)
+    private static double Seconds(FitEngine e, DogmaItem m, int attr)
     {
         var v = e.Get(m, attr) / 1000;
         return v > 0 ? v : 1;

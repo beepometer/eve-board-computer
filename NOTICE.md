@@ -63,16 +63,6 @@ QRCoder 1.9.0 (MIT) provides the pairing PNG on all desktop targets. The release
 
 - **Historical item names and subsystem mappings** (`fit-aliases.json`, `fit-subsystems-2017.json`) — derived from CCP hf's historical EVE Online static data under [CCP's Developer License Agreement](https://developers.eveonline.com/license-agreement). The sources include [EVE Ref's CCP archive](https://docs.everef.net/datasets/), [Fuzzwork's historical conversions](https://www.fuzzwork.co.uk/dump/old/), and [Pyfa's historical data exports](https://sourceforge.net/projects/pyfa/files/db/). Exact inputs are listed in the [fit data source manifest](https://github.com/beepometer/eve-board-computer/blob/main/tools/fit-alias-sources.json).
 
-## Bundled room data
-
-- **Abyssal encounters** (`src/EveBoardComputer/Services/Abyss/rooms.json`) — adapted from [EVE University Wiki contributors, revision 232812](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Attribution, supplemental revisions and changes ship in `ABYSS-ROOMS-LICENSE.txt`. Weather-roll ranges come from [Abyssal filaments, revision 180510](https://wiki.eveuniversity.org/index.php?title=Abyssal_filaments&oldid=180510).
-
-## Abyss evidence read at lookup
-
-- **[Abyssal.Space](https://abyssal.space/)** by **ShiVAs** — public Abyssal run telemetry. The app caches normalized NPC observations and capture dates locally. EVE game data is subject to [CCP's Developer License Agreement](https://developers.eveonline.com/license-agreement). The [Abyssal Blackbox recorder](https://github.com/shivas/abyss-blackbox) is MIT-licensed.
-- **[QSNA Abyssal Quick Reference](https://www.qsna.eu/eve/abyss)** — cross-check for Elite Lucifer Dramiel in T0, derived from Abyssal.Space telemetry.
-- **CCP / zKillboard and EVE-KILL** — NPC participation in reported in-pocket losses, from the existing killfeed.
-
 ## Desktop dependency licence texts
 
 ### MIT

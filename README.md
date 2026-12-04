@@ -188,7 +188,7 @@ In ESI mode, the board prefetches contracts around Jita and Amarr in the backgro
 - Read saved debriefs in **Fights** and haul plans in **Trading**. Receipts show who set a destination or changed a watch and what happened.
 - Arm an assistant’s camp watch in **Route**. The board sends matches to the PC, phone, or both while your assistant is closed.
 
-Set `EVEBC_MCP_CATALOGUE=native` in the MCP server environment at startup to list every enabled tool directly. Both profiles accept comma-separated canonical names in `EVEBC_MCP_ALLOW` and `EVEBC_MCP_DENY` to restrict discovery and calls. Use native if your client applies per-read-tool rules by name. The Abyss fit check and run reports are alpha and off by default (`Abyss:Enabled` in `appsettings.json`).
+Set `EVEBC_MCP_CATALOGUE=native` in the MCP server environment at startup to list every enabled tool directly. Both profiles accept comma-separated canonical names in `EVEBC_MCP_ALLOW` and `EVEBC_MCP_DENY` to restrict discovery and calls. Use native if your client applies per-read-tool rules by name.
 
 ## Is it allowed?
 
@@ -214,7 +214,6 @@ dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:Pu
 ## Credits
 
 - Original ESI tool layer from [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server).
-- Abyss room observations from [Abyssal.Space](https://abyssal.space/) by ShiVAs, with a T0 cross-check from [QSNA](https://www.qsna.eu/eve/abyss).
 - Game data from CCP’s ESI, Static Data Export and Monthly Economic Report. Kill and pilot intel from zKillboard, EVE-KILL and killmail.stream, with camp cross-checks from EVE-CYNO. Public contract snapshots from EVE Ref. Market data from Fuzzwork, Mokaam and EVE Tycoon. Wormhole data from EVE-Scout, Pathfinder and WormholeSystems. [Data sources and licenses](NOTICE.md)
 - Reference text from the [EVE University wiki](https://wiki.eveuniversity.org) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 - Voices: [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Source is MIT; the built app includes eSpeak NG, so the app as a whole is GPL-3.0. [Details](NOTICE.md)

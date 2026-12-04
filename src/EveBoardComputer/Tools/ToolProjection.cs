@@ -11,8 +11,7 @@ internal static class ToolProjection
     /// <summary>Keep named decision fields at the top level and page the selected collection.</summary>
     internal static object Decision(object record, ReferencePage page, string? detail, string? collection = null,
         int defaultLimit = 10, bool untrusted = false, string[]? preview = null, string[]? detailOnly = null,
-        bool completeWhenSmall = false, int previewBudget = 3072, Func<JsonElement, string, object>? projectRow = null,
-        Func<JsonElement, string, object>? projectDetailRow = null)
+        bool completeWhenSmall = false, int previewBudget = 3072, Func<JsonElement, string, object>? projectRow = null)
     {
         var data = record is JsonElement element ? element : JsonSerializer.SerializeToElement(record, CompactJson.Options);
         if (completeWhenSmall && detail is null && ToolOutput.ByteCount(data.GetRawText()) <= ToolOutput.ByteBudget)
@@ -21,7 +20,7 @@ internal static class ToolProjection
         if (detail is not null)
         {
             summary["detail_path"] = detail;
-            return ReadDetail(data, summary, page, detail, defaultLimit, untrusted, projectDetailRow);
+            return ReadDetail(data, summary, page, detail, defaultLimit, untrusted);
         }
         if (collection is null || !data.TryGetProperty(collection, out var rows) || rows.ValueKind != JsonValueKind.Array)
             return page.Record(summary, untrusted)!;
@@ -47,14 +46,12 @@ internal static class ToolProjection
     }
 
     private static object ReadDetail(JsonElement data, Dictionary<string, object?> summary, ReferencePage page,
-        string pointer, int defaultLimit, bool untrusted, Func<JsonElement, string, object>? projectRow = null)
+        string pointer, int defaultLimit, bool untrusted)
     {
         var selected = ToolOutput.Detail(data, pointer);
         return selected.ValueKind switch
         {
-            JsonValueKind.Array => page.Rows(selected.EnumerateArray().Select((row, index) => projectRow?.Invoke(row,
-                pointer + "/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture)) ?? row).ToArray(),
-                summary, defaultLimit, untrusted),
+            JsonValueKind.Array => page.Rows(selected.EnumerateArray().ToArray(), summary, defaultLimit, untrusted),
             JsonValueKind.String => page.Text(selected.GetString(), summary, untrusted),
             JsonValueKind.Object => page.Rows(selected.EnumerateObject().ToArray(), summary, defaultLimit, untrusted,
                 project: fields => fields.ToDictionary(field => field.Name, field => field.Value)),

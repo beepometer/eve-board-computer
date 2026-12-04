@@ -346,10 +346,6 @@
       "FloorPrice": 40000, "MaxSpend": 100000000
     }
   },
-  "abyss-run": {
-    "ObservedAt": "@-1800", "Tier": 2, "Weather": "Electrical", "Outcome": "completed", "ElapsedS": 780,
-    "Rooms": [{ "Room": 1, "ElapsedS": 208 }, { "Room": 2, "ElapsedS": 306 }, { "Room": 3, "ElapsedS": 266 }]
-  },
   "scans": [
       { "Kind": "D-scan", "At": "@-85", "System": "Amamake", "Summary": "8 ships", "Warning": true,
         "CaptureId": "7cb62b77-3e76-48c8-a461-184534ebe04e",

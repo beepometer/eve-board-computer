@@ -87,9 +87,6 @@
     <EmbeddedResource Include="Computer\ShipVoiceNoise.f32" LogicalName="ship-voice-noise.f32" />
     <EmbeddedResource Include="Computer\KokoroModelManifest.tsv" LogicalName="kokoro-model-manifest.tsv" />
     <!-- Sample answers for the page in the render-web mode (README screenshots) -->
-    <EmbeddedResource Include="Services\Abyss\rooms.json" LogicalName="abyss-rooms.json" />
-    <None Update="Services\Abyss\LICENSE.txt" Link="ABYSS-ROOMS-LICENSE.txt"
-          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="Sde\fit-aliases.json" LogicalName="fit-aliases.json" />
     <EmbeddedResource Include="Sde\fit-subsystems-2017.json" LogicalName="fit-subsystems-2017.json" />
     <EmbeddedResource Include="WebUi\Demo\demo.json" LogicalName="webui-demo.json" />

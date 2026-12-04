@@ -1,7 +1,6 @@
 using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
-using EveBoardComputer.Services.Abyss;
 using EveBoardComputer.Tools;
 using EveBoardComputer.WebUi;
 
@@ -9,55 +8,19 @@ namespace EveBoardComputer.Tray;
 
 internal sealed partial class MainWindow
 {
-    private const string LastAbyssRunLabel = "Last Abyss run (alpha)";
     private string? _reviewId;
-    private bool _showAbyssRun;
     private bool _demoFightOverflow;
-
-    internal void ShowLastAbyssRun()
-    {
-        if (!AbyssEnabled) return;
-        _showAbyssRun = true;
-        ShowPage("Fights");
-    }
-
-    private Control AbyssRunPage()
-    {
-        var page = Page();
-        page.Controls.Add(Row(Action("‹ Fights", () => ShowFight(_reviewId))));
-        page.Controls.Add(Heading(LastAbyssRunLabel, utc: true));
-        var pilot = Followed(Characters());
-        var run = _computer.IsDemo ? Demo<AbyssRunReview>("abyss-run")
-            : pilot is null ? null : _abyssHistory?.LastRun(pilot.CharacterId);
-        var card = Column(card: true);
-        page.Controls.Add(card);
-        if (run is null)
-        {
-            card.Controls.Add(Caption("No recorded run"));
-            return page;
-        }
-
-        card.Controls.Add(Caption(EveTime.Stamp(run.ObservedAt)));
-        var outcome = run.Outcome switch
-        {
-            "end_unobserved" => "End unobserved",
-            _ => char.ToUpperInvariant(run.Outcome[0]) + run.Outcome[1..]
-        };
-        var weather = run.Weather is { Length: > 0 } name ? char.ToUpperInvariant(name[0]) + name[1..] : null;
-        var label = string.Join(" · ", new[] { run.Tier is { } tier ? $"T{tier}" : null, weather, outcome }.OfType<string>());
-        card.Controls.Add(Section(label));
-        if (run.ElapsedS is { } elapsed)
-            card.Controls.Add(Caption($"Elapsed · {TimeSpan.FromSeconds(elapsed).ToString(@"m\:ss")}", color: Theme.Text));
-        foreach (var room in run.Rooms)
-        {
-            var duration = room.ElapsedS is { } seconds ? TimeSpan.FromSeconds(seconds).ToString(@"m\:ss") : "—";
-            card.Controls.Add(Caption($"{(room.Room is { } number ? $"Room {number}" : "Room observed")} · {duration}", color: Theme.Text));
-        }
-        return page;
-    }
+    private bool _demoFightEmpty;
 
     internal void OpenFights() => ShowFight(null);
     internal void ShowPartialReviewDemo() => ShowFight("fight-partial");
+
+    internal void ShowEmptyFightsDemo()
+    {
+        _demoFightEmpty = true;
+        OpenFights();
+        _demoFightEmpty = false;
+    }
 
     internal void ShowFightScrollDemo()
     {
@@ -69,7 +32,6 @@ internal sealed partial class MainWindow
     private void ShowFight(string? id)
     {
         _reviewId = id;
-        _showAbyssRun = false;
         ShowPage("Fights");
     }
 
@@ -83,13 +45,10 @@ internal sealed partial class MainWindow
     private Control FightsPage()
     {
         var page = Page();
-        var heading = Row(Heading("Fights", utc: true));
-        if (AbyssEnabled)
-            heading.Controls.Add(Action(LastAbyssRunLabel, ShowLastAbyssRun).Also(b => b.Margin = new Padding(16, 1, 0, 0)));
-        page.Controls.Add(heading);
+        page.Controls.Add(Heading("Fights", utc: true));
         var trust = _computer.Feature<TrustFeature>();
         var characters = Characters();
-        var demos = _computer.IsDemo ? DemoFightReviews() : [];
+        var demos = _computer.IsDemo && !_demoFightEmpty ? DemoFightReviews() : [];
         if (_computer.IsDemo && _demoFightOverflow)
         {
             var encounter = demos[^1];

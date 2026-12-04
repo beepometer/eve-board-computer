@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Removed the experimental Abyss HUD recorder.
+- Removed the unfinished Abyss feature.
 
 ## 1.0.1 — 2026-12-03
 
@@ -17,7 +17,6 @@
 EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (public ESI tools) into a desktop companion for EVE Online.
 
 ### Settings and assistants
-- Abyss check is alpha and off by default (`Abyss:Enabled`).
 - On macOS, start the engine and connect an Assistant from the command line. Pair the phone board over LAN or Tailscale.
 - Settings → Alerts → Intel channels supports channel name matches, system aliases, report expiry, last matching lines, and a paste test.
 - On Windows, away push lists deadlines first and previews the exact test message before sending.
