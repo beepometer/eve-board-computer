@@ -166,13 +166,16 @@ jobs:
             throw 'Required fitting reference tests were skipped or missing'
           }
 
+  packaging-dry-run:
+    uses: ./.github/workflows/package.yml
+
   # Keep the existing build-and-test check as the gate for all validation jobs.
   build-and-test:
     runs-on: ubuntu-latest
-    needs: [windows-tests, macos-tests, fitting-reference, web-ui-script, linux-desktop]
+    needs: [windows-tests, macos-tests, fitting-reference, web-ui-script, linux-desktop, packaging-dry-run]
     if: ${{ always() }}
     steps:
       - name: Require all test jobs
         env:
-          TEST_RESULTS: ${{ needs.windows-tests.result }} ${{ needs.macos-tests.result }} ${{ needs.fitting-reference.result }} ${{ needs.web-ui-script.result }} ${{ needs.linux-desktop.result }}
-        run: test "$TEST_RESULTS" = 'success success success success success'
+          TEST_RESULTS: ${{ needs.windows-tests.result }} ${{ needs.macos-tests.result }} ${{ needs.fitting-reference.result }} ${{ needs.web-ui-script.result }} ${{ needs.linux-desktop.result }} ${{ needs.packaging-dry-run.result }}
+        run: test "$TEST_RESULTS" = 'success success success success success success'
