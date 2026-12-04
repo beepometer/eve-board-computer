@@ -68,6 +68,7 @@ public sealed class ComputerConfig
     public string VoiceCommandHotkey { get; set; } = "Ctrl+Alt+Space";
     /// <summary>HTTPS ntfy topic URL. Saved in computer-private.json.</summary>
     public string? PushUrl { get; set; }
+    public string? VapidPrivateKey { get; set; }
     public AwayAlerts PushEvents { get; set; } = AwayAlerts.Deadlines;
     public bool Enabled { get; set; } = true;
     public bool Voice { get; set; }

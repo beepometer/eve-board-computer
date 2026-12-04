@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
+using EveBoardComputer.WebUi;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -343,17 +344,30 @@ public static class TrayApp
             computer.Settings.Freeze(new ComputerConfig());
             window.ShowPairingDemo(paired: false);
             Capture("settings-phone-pairing");
+            foreach (var state in new[] { TailscaleServe.State.CertificatesOff, TailscaleServe.State.Available,
+                TailscaleServe.State.PortInUse, TailscaleServe.State.Unavailable })
+            {
+                window.ShowPairingDemo(paired: false, serve: state);
+                Capture($"settings-phone-https-{state.ToString().ToLowerInvariant()}");
+            }
             window.ShowPairingNetworkDemo();
             Capture("settings-phone-lan");
             window.ShowPairingDemo(paired: true);
             Capture("settings-phone-paired");
             window.ShowPairingDemo(paired: true, unavailable: true);
             Capture("settings-phone-unavailable");
+            window.ShowPhoneAlertsSetupDemo(editing: false, subscribed: false);
+            Capture("settings-alerts-no-phones");
+            window.ShowPhoneAlertsSetupDemo(editing: false);
+            Capture("settings-alerts-paired");
             window.ShowPhoneAlertsSetupDemo();
             Capture("settings-alerts-setup");
             computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo", PushEvents = AwayAlerts.Deadlines | AwayAlerts.Gate });
             window.ShowPhoneAlertsSetupDemo(editing: false);
             Capture("settings-alerts-enabled");
+            window.ShowPhoneAlertsSetupDemo(editing: false, subscribed: false);
+            Capture("settings-alerts-ntfy");
+            window.ShowPhoneAlertsSetupDemo(editing: false);
             computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
             window.ShowSetting("Alerts");
             Capture("settings-alerts-muted");

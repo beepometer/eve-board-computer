@@ -16,7 +16,7 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 
 - **Now** shows urgent cues such as **Scrambled** and **Pointed**, with the source and age. A scram or point log line confirms that the effect landed. An inferred attempt cannot confirm that tackle landed or remains active. Show a tracked mission's next trigger when the plan has one.
 - Use short labels and visible states. Add text only when layout, color, icons and controls cannot convey the information. Put the newest urgent evidence first and surface stale or missing evidence where it affects the decision.
-- **Speak urgent alerts** is optional Windows speech, with volume and **Play sample** in **Settings → Notifications**. Windows away push is a separate opt-in to the pilot's ntfy topic. **Deadlines** comes first. **Preview test** shows the payload before sending.
+- **Speak urgent alerts** is optional Windows speech, with volume and **Play sample** in **Settings → Notifications**. On Windows and macOS, away alerts use the configured ntfy topic and paired phones that enabled notifications on the HTTPS board. **Deadlines** is selected by default. **Send test** checks delivery.
 
 ## After the fight
 

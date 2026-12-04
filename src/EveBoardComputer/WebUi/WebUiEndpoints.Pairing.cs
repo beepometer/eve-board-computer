@@ -30,13 +30,15 @@ internal static partial class WebUiEndpoints
         var host = http.Request.Host.Host;
         if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase) && !(allowTailnetHosts && IsTailnetHost(host)))
             return "unknown host";
-        if (HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method)) return null;
+        var read = HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method);
+        if (read && !http.Request.Path.StartsWithSegments("/api/push")) return null;
         var origin = http.Request.Headers.Origin.ToString();
         if (origin.Length > 0 && !origin.Equals($"{http.Request.Scheme}://{http.Request.Host}", StringComparison.OrdinalIgnoreCase))
             return "foreign origin";
         var site = http.Request.Headers["Sec-Fetch-Site"].ToString();
         if (site.Length > 0 && site is not ("same-origin" or "none"))
             return "cross-site request";
+        if (read) return null;
         if (!(http.Request.ContentType ?? "").StartsWith("application/json", StringComparison.OrdinalIgnoreCase))
             return "JSON required";
         return null;
@@ -47,7 +49,8 @@ internal static partial class WebUiEndpoints
             && Uri.CheckHostName(host) == UriHostNameType.Dns);
 
     /// <summary>Security headers, the host/origin guard, and session checks for everything under /api except pairing.</summary>
-    internal static WebApplication UseWebUiGuard(this WebApplication app, Func<IEnumerable<string>> hosts, Func<bool>? allowTailnetHosts = null)
+    internal static WebApplication UseWebUiGuard(this WebApplication app, Func<IEnumerable<string>> hosts, Func<bool>? allowTailnetHosts = null,
+        Func<string?>? serveOrigin = null)
     {
         app.Use(async (http, next) =>
         {
@@ -55,6 +58,16 @@ internal static partial class WebUiEndpoints
             http.Response.Headers["X-Frame-Options"] = "DENY";
             http.Response.Headers["Referrer-Policy"] = "no-referrer";
             http.Response.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: https://images.evetech.net; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
+            var forwardedHttps = http.Request.Headers["X-Forwarded-Proto"] == "https";
+            var proxiedHttps = serveOrigin?.Invoke() is { } origin && http.Connection.RemoteIpAddress is { } peer
+                && System.Net.IPAddress.IsLoopback(peer) && forwardedHttps
+                && string.Equals($"https://{http.Request.Host}", origin, StringComparison.OrdinalIgnoreCase);
+            if (proxiedHttps) http.Request.Scheme = "https";
+            if ((forwardedHttps || http.Request.Path.StartsWithSegments("/api/push")) && !proxiedHttps)
+            {
+                http.Response.StatusCode = 403;
+                return;
+            }
             if (Reject(http, hosts(), allowTailnetHosts?.Invoke() == true) is { } why)
             {
                 http.Response.StatusCode = 403;
@@ -91,7 +104,7 @@ internal static partial class WebUiEndpoints
                 return Results.Unauthorized();
             }
             // The cookie holds this device's own session
-            http.Response.Cookies.Append(Cookie, session, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, MaxAge = WebUiAccess.SessionLifetime, IsEssential = true });
+            http.Response.Cookies.Append(Cookie, session, new CookieOptions { HttpOnly = true, Secure = http.Request.IsHttps, SameSite = SameSiteMode.Strict, MaxAge = WebUiAccess.SessionLifetime, IsEssential = true });
             logger.LogInformation("Web control center: a device paired ({Device})", WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent));
             return Results.Ok(new { ok = true });
         });

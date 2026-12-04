@@ -36,6 +36,15 @@ public sealed class DataPathOptions
             Directory.CreateDirectory(path, PrivateDirectoryMode);
     }
 
+    internal static void WritePrivateText(string path, string text)
+    {
+        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = PrivateFileMode;
+        using var file = new FileStream(path, options);
+        using var writer = new StreamWriter(file);
+        writer.Write(text);
+    }
+
     internal static void EnsurePrivateRoot(string path)
     {
         CreatePrivateDirectory(path);
@@ -59,7 +68,7 @@ public sealed class DataPathOptions
     /// <summary>Board computer settings.</summary>
     public string Config => Path.Combine(Root, "computer.json");
 
-    /// <summary>Board computer settings that are secrets or grant trust (push URL and approved modules).</summary>
+    /// <summary>Board computer settings that are secrets or grant trust (push URL, Web Push signing key and approved modules).</summary>
     public string PrivateConfig => Path.Combine(Root, Computer.SettingsStore.PrivateFileName);
 
     /// <summary>The monthly danger baseline built from CCP's economic report.</summary>

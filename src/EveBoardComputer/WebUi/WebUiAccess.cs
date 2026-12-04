@@ -19,7 +19,7 @@ public static class WebUiAccess
     internal static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(180);
     internal static readonly TimeSpan IdleLifetime = TimeSpan.FromDays(30);
 
-    public sealed record Session(string Hash, string Device, DateTime Created, DateTime LastSeen);
+    public sealed record Session(string Hash, string Device, DateTime Created, DateTime LastSeen, PushSubscription? Push = null);
     private sealed record PairingPin(string Value, string QrSecret, TimeProvider Clock, long IssuedAt)
     {
         internal Dictionary<IPAddress, int> Attempts { get; } = [];
@@ -168,6 +168,33 @@ public static class WebUiAccess
         }
     }
 
+    internal static string? PushEndpoint(string? secret)
+    {
+        lock (Gate) return FindSession(secret, DateTime.UtcNow, touch: false)?.Push?.Endpoint;
+    }
+
+    internal static bool SetPush(string? secret, PushSubscription? push)
+    {
+        lock (Gate)
+        {
+            if (FindSession(secret, DateTime.UtcNow, touch: false) is not { } owner) return false;
+            // A browser can pair again using the same push endpoint. Move ownership to its new session.
+            Save(Load().Select(s => s.Hash == owner.Hash ? s with { Push = push }
+                : push is not null && s.Push?.Endpoint == push.Endpoint ? s with { Push = null } : s).ToList());
+            return true;
+        }
+    }
+
+    internal static void RemoveExpiredPush(Session attempted)
+    {
+        lock (Gate)
+        {
+            var sessions = Load();
+            if (sessions.Any(s => s.Hash == attempted.Hash && s.Push == attempted.Push))
+                Save(sessions.Select(s => s.Hash == attempted.Hash ? s with { Push = null } : s).ToList());
+        }
+    }
+
     internal static void RefreshSessions()
     {
         lock (Gate)
@@ -219,10 +246,10 @@ public static class WebUiAccess
 
     private static void Save(List<Session> list)
     {
-        Directory.CreateDirectory(DataPaths.Root);
+        DataPathOptions.CreatePrivateDirectory(DataPaths.Root);
         var path = SessionsPath;
         var tmp = $"{path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(list));
+        DataPathOptions.WritePrivateText(tmp, JsonSerializer.Serialize(list));
         File.Move(tmp, path, overwrite: true);
         _loadedPath = path;
         _sessions = list;

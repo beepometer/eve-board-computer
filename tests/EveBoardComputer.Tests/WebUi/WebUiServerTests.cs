@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
 using EveBoardComputer.Auth;
@@ -32,6 +33,75 @@ public sealed class WebUiServerTests : IDisposable
         WebUiAccess.SignOutAll();
         DataPaths.Current = _previous;
         Directory.Delete(_folder, true);
+    }
+
+    [Fact]
+    public async Task ServeHttpsPairsStreamsAndManagesOnlyThePairedSubscription()
+    {
+        const string host = "board.demo.ts.net";
+        const string origin = "https://" + host;
+        using var services = CreateServices();
+        var computer = services.GetRequiredService<BoardComputer>();
+        using var server = new WebUiServer(computer, NullLogger<WebUiServer>.Instance)
+        {
+            Discover = _ => [], DiscoverUserspaceTailscale = () => null,
+            DetectServe = (_, _) => Task.FromResult<TailscaleServe?>(new(host, TailscaleServe.State.Serving))
+        };
+        using var available = new TcpListener(IPAddress.Loopback, 0);
+        available.Start();
+        var port = ((IPEndPoint)available.LocalEndpoint).Port;
+        available.Stop();
+        computer.Settings.Freeze(new ComputerConfig { WebUi = true, WebUiPort = port, WebUiTailscale = true });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var client = new HttpClient(new HttpClientHandler { UseCookies = false, UseProxy = false })
+            { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        try
+        {
+            await server.UpdateListenerAsync(true, port, stop.Token, tailscale: true);
+            var pair = await server.PairPhoneAsync(stop.Token);
+            Assert.Equal(origin, pair.Urls.First());
+            client.DefaultRequestHeaders.Host = host;
+            client.DefaultRequestHeaders.Add("Origin", origin);
+            client.DefaultRequestHeaders.Add("X-Forwarded-Proto", "https");
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/push/key", stop.Token)).StatusCode);
+            using var paired = await client.PostAsJsonAsync("/api/pair", new { pin = pair.Pin }, stop.Token);
+            var cookie = paired.EnsureSuccessStatusCode().Headers.GetValues("Set-Cookie").Single();
+            Assert.Contains("; secure", cookie, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("; httponly", cookie, StringComparison.OrdinalIgnoreCase);
+            client.DefaultRequestHeaders.Add("Cookie", cookie.Split(';')[0]);
+            using var events = await client.GetAsync("/api/events", HttpCompletionOption.ResponseHeadersRead, stop.Token);
+            using var stream = new StreamReader(await events.Content.ReadAsStreamAsync(stop.Token));
+            Assert.NotEmpty(await ReadEvent(stream, "status", stop.Token));
+            var other = WebUiAccess.Pair(WebUiAccess.NewPin(), "Other")!;
+            using var key = await client.GetFromJsonAsync<JsonDocument>("/api/push/key", stop.Token);
+            Assert.Equal(87, key!.RootElement.GetProperty("key").GetString()!.Length);
+            client.DefaultRequestHeaders.Remove("Origin");
+            client.DefaultRequestHeaders.Add("Origin", "https://other.ts.net");
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/push/key", stop.Token)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, await Post("subscribe", WebPushTests.Phone));
+            client.DefaultRequestHeaders.Remove("Origin");
+            client.DefaultRequestHeaders.Add("Origin", origin);
+            Assert.Equal(HttpStatusCode.BadRequest, await Post("subscribe", WebPushTests.Phone with { Endpoint = "https://localhost/private" }));
+            Assert.Equal(HttpStatusCode.OK, await Post("subscribe", WebPushTests.Phone));
+            WebUiAccess.RefreshSessions();
+            Assert.Equal(WebPushTests.Phone, WebUiAccess.Sessions().Single(s => s.Push is not null).Push);
+            Assert.Null(WebUiAccess.PushEndpoint(other));
+            Assert.Equal(HttpStatusCode.OK, await Post("unsubscribe", new { }));
+            Assert.All(WebUiAccess.Sessions(), s => Assert.Null(s.Push));
+            Assert.Equal(HttpStatusCode.OK, await Post("subscribe", WebPushTests.Phone));
+            WebUiAccess.SignOut(WebUiAccess.Sessions().Single(s => s.Push is not null).Hash);
+            Assert.Null(WebUiAccess.Sessions().Single().Push);
+            Assert.Equal(HttpStatusCode.Unauthorized, await Post("subscribe", WebPushTests.Phone));
+            client.DefaultRequestHeaders.Remove("X-Forwarded-Proto");
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/push/key", stop.Token)).StatusCode);
+        }
+        finally { await server.StopAppAsync(); }
+
+        async Task<HttpStatusCode> Post(string path, object body)
+        {
+            using var response = await client.PostAsJsonAsync("/api/push/" + path, body, stop.Token);
+            return response.StatusCode;
+        }
     }
 
     [Fact]
@@ -348,6 +418,7 @@ public sealed class WebUiServerTests : IDisposable
         using var server = new WebUiServer(board, NullLogger<WebUiServer>.Instance)
         {
             Discover = _ => [],
+            DetectServe = (_, _) => Task.FromResult<TailscaleServe?>(null),
             DiscoverUserspaceTailscale = () => { probes++; return tailnetIp; }
         };
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(loopbackUrl) };
@@ -407,6 +478,7 @@ public sealed class WebUiServerTests : IDisposable
         {
             Clock = clock,
             Discover = _ => [(lanUrl, "local network"), (tailnetUrl, "Tailscale")],
+            DetectServe = (_, _) => Task.FromResult<TailscaleServe?>(null),
             DiscoverUserspaceTailscale = () => throw new InvalidOperationException("The Tailscale interface supplies an address.")
         };
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };

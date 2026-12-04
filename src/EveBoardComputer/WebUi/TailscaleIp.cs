@@ -34,9 +34,13 @@ internal static class TailscaleIp
         }
     }
 
-    private static IPAddress? Probe()
+    private static IPAddress? Probe() => CommandAsync(["ip", "-4"], default).GetAwaiter().GetResult() is { } output
+        ? ParseOutput(output) : null;
+
+    internal static async Task<string?> CommandAsync(string[] arguments, CancellationToken stop)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        deadline.CancelAfter(TimeSpan.FromSeconds(arguments.Contains("--bg") ? 15 : 2));
         var socket = Environment.GetEnvironmentVariable("TS_SOCKET");
         string[] commands = OperatingSystem.IsMacOS()
             ? ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
@@ -57,14 +61,13 @@ internal static class TailscaleIp
                 start.ArgumentList.Add("--socket");
                 start.ArgumentList.Add(socket);
             }
-            start.ArgumentList.Add("ip");
-            start.ArgumentList.Add("-4");
-            if (Run(start, deadline.Token) is { } ip) return ip;
+            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            if (await RunAsync(start, deadline.Token).ConfigureAwait(false) is { } output) return output;
         }
         return null;
     }
 
-    private static IPAddress? Run(ProcessStartInfo start, CancellationToken stop)
+    private static async Task<string?> RunAsync(ProcessStartInfo start, CancellationToken stop)
     {
         using var process = new Process { StartInfo = start };
         try
@@ -72,8 +75,8 @@ internal static class TailscaleIp
             if (!process.Start()) return null;
             var output = process.StandardOutput.ReadToEndAsync(stop);
             var errors = process.StandardError.ReadToEndAsync(stop);
-            Task.WhenAll(process.WaitForExitAsync(stop), output, errors).WaitAsync(stop).GetAwaiter().GetResult();
-            return process.ExitCode == 0 ? ParseOutput(output.Result) : null;
+            await Task.WhenAll(process.WaitForExitAsync(stop), output, errors).WaitAsync(stop).ConfigureAwait(false);
+            return process.ExitCode == 0 ? output.Result : null;
         }
         catch (OperationCanceledException)
         {
