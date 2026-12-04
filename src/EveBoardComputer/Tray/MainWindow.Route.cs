@@ -257,7 +257,6 @@ internal sealed partial class MainWindow
         var routeHint = Caption("", color: Theme.Warn);
         var previewReports = new List<GateEvidenceRow>();
         var previewCoverage = new List<(Label Label, RouteService.Option Option)>();
-        Label? autoRerouteState = null;
         var routeChoices = new List<Button>();
         var liveReports = new List<GateEvidenceRow>();
         RouteService.Option? selected = null;
@@ -351,7 +350,6 @@ internal sealed partial class MainWindow
             var autoEnabled = _computer.Config.AutoReroute;
             RefreshToggle(autoReroute, autoEnabled);
             RefreshToggle(campBrake, _computer.Config.CampBrake);
-            if (autoRerouteState is not null) autoRerouteState.Text = AutoRerouteLabel(autoEnabled);
 
             armed = pilot is null ? null : WatchedRoute(pilot.CharacterId);
             var hasTrip = armed?.State is "watching" or "paused" or "pending";
@@ -433,7 +431,6 @@ internal sealed partial class MainWindow
                 previewReports.Clear();
                 previewCoverage.Clear();
                 routeChoices.Clear();
-                autoRerouteState = null;
                 arm = set = null;
                 // The hint belongs to the previous card and is recreated with each update.
                 routeHint = Caption("", color: Theme.Warn);
@@ -482,7 +479,11 @@ internal sealed partial class MainWindow
             if (bypass is not null)
                 results.Controls.Add(Row(Choose("Detour", usingDetour, () => SelectRoute(preference, detour: true), 108),
                     Field(JumpLabel(bypass.Path.Count - 1)!, 74), SecurityCounts(bypass).Also(c => c.Margin = new Padding(0, 9, 0, 0))));
-            if (bypass is not null) results.Controls.Add(Coverage(bypass, Caption("")));
+            if (bypass is not null)
+            {
+                results.Controls.Add(Coverage(bypass, Caption("")));
+                if (usingDetour && NoObservedGateKills(bypass)) results.Controls.Add(Caption("0 observed gate kills"));
+            }
 
             foreach (var report in option.Reports)
             {
@@ -491,12 +492,9 @@ internal sealed partial class MainWindow
                 previewReports.Add(row);
                 results.Controls.Add(row.Control);
             }
-            if (option.Path.Count > 1 && option.Reports.Count == 0 && option.Complete && !route.Checking)
-                results.Controls.Add(Caption("0 observed gate kills"));
 
             if (pilot is not null && option.Path.Count > 1)
             {
-                autoRerouteState = Caption(AutoRerouteLabel(_computer.Config.AutoReroute));
                 if (_routeConfirmation == route)
                 {
                     results.Controls.Add(Section("Replace waypoints"));
@@ -505,14 +503,14 @@ internal sealed partial class MainWindow
                         color: Theme.Text).Also(label => label.Margin = new Padding(0, 2, 12, 5));
                     results.Controls.Add(Row(selectedRoute, SecurityCounts(option)));
                     results.Controls.Add(Row(set = Action(ReplaceLabel(option.Security), () => ArmAsync(route, option, true), primary: true),
-                        Action("Cancel", () => { _routeConfirmation = null; ShowPage("Route"); }), autoRerouteState));
+                        Action("Cancel", () => { _routeConfirmation = null; ShowPage("Route"); })));
                 }
                 else
                 {
                     arm = Action("Watch only", () => ArmAsync(route, option, false), primary: true);
                     if (haul is not null) arm.Name = "haul-watch";
                     set = Action("Set destination & watch", () => { _routeConfirmation = route; ShowPage("Route"); });
-                    results.Controls.Add(Row(arm, set, autoRerouteState));
+                    results.Controls.Add(Row(arm, set));
                 }
             }
             if (haul is not null || pilot is not null && option.Path.Count > 1) results.Controls.Add(routeHint);
@@ -550,8 +548,13 @@ internal sealed partial class MainWindow
                     column.Controls.Add(Coverage(path, Caption("", 268)));
                 if (path.Worst is { } gate && !path.Path.SequenceEqual(option.Path))
                     column.Controls.Add(Caption($"{gate.System} · {GateKind(gate.Kind)}", 268, Theme.Warn));
+                else if (NoObservedGateKills(path))
+                    column.Controls.Add(Caption("0 observed gate kills", 268));
                 return column;
             }
+
+            bool NoObservedGateKills(RouteService.Option path)
+                => path.Path.Count > 1 && path.Reports.Count == 0 && path.Complete && !route.Checking;
 
             Button Choose(string label, bool active, Action pick, int width)
             {
@@ -658,7 +661,6 @@ internal sealed partial class MainWindow
 
     private static string? JumpLabel(int? jumps) => jumps is { } count ? $"{count:N0} {(count == 1 ? "jump" : "jumps")}" : null;
 
-    private static string AutoRerouteLabel(bool enabled) => enabled ? "Auto reroute on" : "Auto reroute off";
 
     private void RefreshNextGates(Control container, IReadOnlyList<RouteFeature.GateCrossing> ahead)
     {
@@ -803,7 +805,7 @@ internal sealed partial class MainWindow
         var coverage = now.AddSeconds(-20);
         var camp = new GateReport("Auga", "the Amamake gate", 1, "arrival", "likely_camp",
             now.AddMinutes(-12), now.AddMinutes(-10), "Killmails",
-            "7 observed kills · 22 min span · same attackers · interdictor", "Vard", now.AddMinutes(-5));
+            "7 kills · 22 min span · same attackers · interdictor", "Vard", now.AddMinutes(-5));
         if (state is "preview" or "shortest" or "confirm" or "confirm-low-sec" or "public" or "detour" or "confirm-detour" or "checking")
         {
             var complete = state != "checking";
