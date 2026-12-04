@@ -36,6 +36,152 @@ public sealed class WebUiServerTests : IDisposable
     }
 
     [Fact]
+    public async Task ServeGuardRejectsFunnelBeforePairingAndSessionChecks()
+    {
+        const string host = "board.demo.ts.net";
+        const string origin = "https://" + host;
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0));
+        await using var app = builder.Build();
+        app.UseWebUiGuard(() => [host], serveOrigin: () => origin);
+        app.MapPairingEndpoints(NullLogger.Instance);
+        app.MapGet("/api/example", () => "session data");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await app.StartAsync(stop.Token);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Host = host;
+        client.DefaultRequestHeaders.Add("X-Forwarded-Proto", "https");
+        using var paired = await client.PostAsJsonAsync("/api/pair", new { pin = WebUiAccess.NewPin() }, stop.Token);
+        client.DefaultRequestHeaders.Add("Cookie", paired.EnsureSuccessStatusCode().Headers.GetValues("Set-Cookie").Single().Split(';')[0]);
+        client.DefaultRequestHeaders.Add("Tailscale-Funnel-Request", "?1");
+
+        var pin = WebUiAccess.NewPin();
+        using var publicPairing = await client.PostAsJsonAsync("/api/pair", new { pin }, stop.Token);
+        using var publicApi = await client.GetAsync("/api/example", stop.Token);
+        Assert.Equal(new[] { HttpStatusCode.Forbidden, HttpStatusCode.Forbidden }, [publicPairing.StatusCode, publicApi.StatusCode]);
+        Assert.True(WebUiAccess.IsCurrentPin(pin));
+    }
+
+    [Fact]
+    public async Task BoardServeEndsBeforeItsListenerIsReleased()
+    {
+        using var services = CreateServices();
+        var board = services.GetRequiredService<BoardComputer>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var proxyPort = 0;
+        var removedWhileListening = false;
+        using var server = new WebUiServer(board, NullLogger<WebUiServer>.Instance)
+        {
+            Discover = _ => [], DiscoverUserspaceTailscale = () => null,
+            DetectServe = (port, _) => Task.FromResult<TailscaleServe?>(new("board.demo.ts.net", proxyPort == port
+                ? TailscaleServe.State.Serving : proxyPort == 0 ? TailscaleServe.State.Available : TailscaleServe.State.PortInUse)),
+            RunServeCommand = async (args, lifetime) =>
+            {
+                proxyPort = new Uri(args[^1]).Port;
+                if (args.Contains("--bg")) return "Serving";
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, lifetime); }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+                {
+                    using var response = await client.GetAsync(args[^1], stop.Token);
+                    removedWhileListening = response.IsSuccessStatusCode;
+                    proxyPort = 0;
+                }
+                return null;
+            }
+        };
+        using var first = new TcpListener(IPAddress.Loopback, 0);
+        using var second = new TcpListener(IPAddress.Loopback, 0);
+        first.Start();
+        second.Start();
+        var oldPort = ((IPEndPoint)first.LocalEndpoint).Port;
+        var newPort = ((IPEndPoint)second.LocalEndpoint).Port;
+        first.Stop();
+        second.Stop();
+        try
+        {
+            await Enable(oldPort);
+            board.Configure(c => c.WebUiPort = newPort);
+            await server.UpdateListenerAsync(true, newPort, stop.Token, tailscale: true);
+            Assert.Equal(0, proxyPort);
+            Assert.True(removedWhileListening);
+
+            await Enable(newPort);
+            board.Configure(c => c.WebUi = false);
+            await server.UpdateListenerAsync(false, newPort, stop.Token, tailscale: true);
+            Assert.Equal(0, proxyPort);
+            Assert.True(removedWhileListening);
+
+            await Enable(newPort);
+            board.Configure(c => c.WebUiTailscale = false);
+            await server.UpdateListenerAsync(true, newPort, stop.Token);
+            Assert.Equal(0, proxyPort);
+            Assert.True(removedWhileListening);
+
+            await Enable(newPort);
+            await server.StopAppAsync();
+            Assert.Equal(0, proxyPort);
+            Assert.True(removedWhileListening);
+        }
+        finally { await server.StopAppAsync(); }
+
+        async Task Enable(int port)
+        {
+            board.Settings.Freeze(new ComputerConfig { WebUi = true, WebUiPort = port, WebUiTailscale = true });
+            await server.UpdateListenerAsync(true, port, stop.Token, tailscale: true);
+            removedWhileListening = false;
+            Assert.True(await server.EnableHttpsAsync(stop.Token));
+            Assert.Equal(port, proxyPort);
+        }
+    }
+
+    [Fact]
+    public async Task NtfyClickUsesThePairedHttpsOrigin()
+    {
+        const string host = "board.demo.ts.net";
+        using var services = CreateServices();
+        var board = services.GetRequiredService<BoardComputer>();
+        using var server = new WebUiServer(board, NullLogger<WebUiServer>.Instance)
+        {
+            Discover = _ => [], DiscoverUserspaceTailscale = () => IPAddress.Parse("100.64.0.10"),
+            DetectServe = (_, _) => Task.FromResult<TailscaleServe?>(new(host, TailscaleServe.State.Serving))
+        };
+        using var available = new TcpListener(IPAddress.Loopback, 0);
+        available.Start();
+        var port = ((IPEndPoint)available.LocalEndpoint).Port;
+        available.Stop();
+        board.Settings.Freeze(new ComputerConfig
+        {
+            WebUi = true, WebUiPort = port, WebUiTailscale = true, PushUrl = "https://ntfy.example/topic"
+        });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var handler = new MockHttpMessageHandler().QueueResponse(HttpStatusCode.OK).QueueResponse(HttpStatusCode.OK);
+        using var client = new HttpClient(handler);
+        var ambient = new Ambient(NullLogger.Instance, client);
+        var voice = new SpeechService(board.Settings, new ComputerOptions { DataPath = _folder },
+            NullLogger<SpeechService>.Instance, ambient: ambient);
+        var now = DateTime.UtcNow;
+        var due = now.AddHours(1);
+        var alert = new Alert(now, 1, "skills", "Training", Id: Guid.NewGuid(),
+            Delivery: new("queue:123", 1, "Training ends", 123, "Demo Pilot", null, now, due, due, AwayAlerts.Deadlines, Deadline: due));
+        try
+        {
+            await server.UpdateListenerAsync(true, port, stop.Token, tailscale: true);
+            var pairing = await server.PairPhoneAsync(stop.Token);
+            Assert.Equal($"https://{host}", pairing.Urls[0]);
+            await voice.PushAlertAsync(alert, board.PhoneEventOrigin?.Invoke(), stop.Token, () => true);
+            Assert.Equal($"{pairing.Urls[0]}/#event={alert.Id:N}", Assert.Single(handler.LastRequest.Headers.GetValues("Click")));
+
+            await server.StopAppAsync();
+            await voice.PushAlertAsync(alert with { Id = Guid.NewGuid(), Delivery = alert.Delivery! with { Incident = "queue:456" } },
+                board.PhoneEventOrigin?.Invoke(), stop.Token, () => true);
+            Assert.Equal(2, handler.Requests.Count);
+            Assert.False(handler.LastRequest.Headers.Contains("Click"));
+        }
+        finally { await server.StopAppAsync(); }
+    }
+
+    [Fact]
     public async Task ServeHttpsPairsStreamsAndManagesOnlyThePairedSubscription()
     {
         const string host = "board.demo.ts.net";
@@ -375,6 +521,14 @@ public sealed class WebUiServerTests : IDisposable
         Assert.Equal("Tailscale", WebUiServer.AddressKind(IPAddress.Parse("100.64.0.10"), true));
         Assert.Null(WebUiServer.AddressKind(IPAddress.Parse("192.168.1.10"), true));
         Assert.Equal("local network", WebUiServer.AddressKind(IPAddress.Parse("192.168.1.10"), false));
+    }
+
+    [Fact]
+    public void LinuxTailscaleInterfaceSuppliesTheAddressForBinding()
+    {
+        var ip = IPAddress.Parse("100.64.0.10");
+        Assert.Equal("Tailscale", WebUiServer.AddressKind(ip, WebUiServer.IsTailscaleInterface("tailscale0", "tailscale0")));
+        Assert.Null(WebUiServer.AddressKind(ip, WebUiServer.IsTailscaleInterface("eth0", "eth0")));
     }
 
     [Fact]

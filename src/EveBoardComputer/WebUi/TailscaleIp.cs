@@ -40,7 +40,12 @@ internal static class TailscaleIp
     internal static async Task<string?> CommandAsync(string[] arguments, CancellationToken stop)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        deadline.CancelAfter(TimeSpan.FromSeconds(arguments.Contains("--bg") ? 15 : 2));
+        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        return await RunCommandAsync(arguments, deadline.Token).ConfigureAwait(false);
+    }
+
+    internal static async Task<string?> RunCommandAsync(string[] arguments, CancellationToken stop)
+    {
         var socket = Environment.GetEnvironmentVariable("TS_SOCKET");
         string[] commands = OperatingSystem.IsMacOS()
             ? ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
@@ -48,7 +53,7 @@ internal static class TailscaleIp
             : ["tailscale"];
         foreach (var command in commands)
         {
-            if (deadline.IsCancellationRequested) break;
+            if (stop.IsCancellationRequested) break;
             var start = new ProcessStartInfo(command)
             {
                 UseShellExecute = false,
@@ -62,7 +67,7 @@ internal static class TailscaleIp
                 start.ArgumentList.Add(socket);
             }
             foreach (var argument in arguments) start.ArgumentList.Add(argument);
-            if (await RunAsync(start, deadline.Token).ConfigureAwait(false) is { } output) return output;
+            if (await RunAsync(start, stop).ConfigureAwait(false) is { } output) return output;
         }
         return null;
     }
@@ -80,7 +85,11 @@ internal static class TailscaleIp
         }
         catch (OperationCanceledException)
         {
-            try { process.Kill(); }
+            try
+            {
+                process.Kill();
+                await process.WaitForExitAsync().ConfigureAwait(false);
+            }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException) { }

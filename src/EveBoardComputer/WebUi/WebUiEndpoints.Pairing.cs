@@ -27,6 +27,7 @@ internal static partial class WebUiEndpoints
     /// </summary>
     internal static string? Reject(HttpContext http, IEnumerable<string> hosts, bool allowTailnetHosts = false)
     {
+        if (http.Request.Headers.ContainsKey("Tailscale-Funnel-Request")) return "public request";
         var host = http.Request.Host.Host;
         if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase) && !(allowTailnetHosts && IsTailnetHost(host)))
             return "unknown host";

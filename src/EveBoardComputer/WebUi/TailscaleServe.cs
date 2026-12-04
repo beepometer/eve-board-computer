@@ -30,14 +30,11 @@ internal sealed record TailscaleServe(string Host, TailscaleServe.State Status)
             if (serve is null) return new(host, State.Unavailable);
             var config = JsonNode.Parse(serve);
             var authority = host + ":443";
-            if (config?["Foreground"] is JsonObject foreground)
-            {
-                var active = foreground.Select(entry => entry.Value).FirstOrDefault(entry => entry?["TCP"]?["443"] is not null);
-                if (active is not null) config = active;
-            }
-            var tcp = config?["TCP"]?["443"];
-            var web = config?["Web"]?[authority];
-            if (config?["AllowFunnel"]?[authority]?.GetValue<bool>() == true) return new(host, State.PortInUse);
+            var foreground = (config?["Foreground"] as JsonObject)?.Select(entry => entry.Value).ToArray() ?? [];
+            var configs = foreground.Append(config);
+            if (configs.Any(entry => (bool?)entry?["AllowFunnel"]?[authority] == true)) return new(host, State.PortInUse);
+            var tcp = configs.Select(entry => entry?["TCP"]?["443"]).FirstOrDefault(handler => handler is not null);
+            var web = configs.Select(entry => entry?["Web"]?[authority]).FirstOrDefault(handler => handler is not null);
             if (tcp is null && web is null) return new(host, State.Available);
             var handlers = web?["Handlers"] as JsonObject;
             var target = ((string?)handlers?["/"]?["Proxy"])?.TrimEnd('/');
