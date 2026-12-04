@@ -12,7 +12,7 @@ namespace EveBoardComputer.Computer;
 public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null,
     bool Clear = false, string? DestinationName = null, bool WatchOnly = false, long? WaypointId = null,
     Guid? StopRerouteId = null, bool RequireFollowed = false, string Actor = "You", WriteSource AttributionSource = WriteSource.Manual,
-    bool AllowInsecureRoute = false, bool WaypointOnly = false, Guid? ExpectedGrant = null);
+    bool AllowInsecureRoute = false, bool WaypointOnly = false, Guid? ExpectedGrant = null, Guid? ExpectedWatch = null);
 
 /// <summary>
 /// Checks upcoming gates on watched routes and reroutes app-set waypoints around likely camps.
@@ -136,6 +136,7 @@ public sealed partial class RouteFeature : IBoardFeature
     internal sealed record WatchedRoute(string Destination, string State, int? JumpsLeft, List<string> Ahead,
         List<GateReport> Reports, string? Issue, bool WatchOnly, long? DestinationId = null)
     {
+        internal Guid WatchId { get; init; }
         internal string[] Stops { get; init; } = [];
         internal bool AutoRerouteStopped { get; init; }
         internal string? SetBy { get; init; }
@@ -195,6 +196,8 @@ public sealed partial class RouteFeature : IBoardFeature
         private readonly object _routeGate = new();
         private string? _destination;
         private (long Id, string Actor, WriteSource Source)? _unwatchedDestination;
+        private Guid _unwatchedId = Guid.NewGuid();
+        private Guid WatchId => Watch.Current?.TripId ?? _unwatchedId;
         private string? _failure;
         private string? _ended;
 
@@ -214,6 +217,7 @@ public sealed partial class RouteFeature : IBoardFeature
             lock (_routeGate)
             {
                 Watch.Clear();
+                _unwatchedId = Guid.NewGuid();
                 LeadTime?.Reset();
                 _lastCrossing = null;
                 _watchOnly = false;
@@ -230,6 +234,8 @@ public sealed partial class RouteFeature : IBoardFeature
             {
                 var fix = Fix;
                 FollowMoves(Now, fix);
+                if (request.Clear && request.ExpectedWatch is { } expected && WatchId != expected)
+                    throw new ToolUserException("Watch changed");
                 var labelId = long.TryParse(request.DestinationName, out var id) ? id : request.DestinationSystemId;
                 var destination = request.Clear ? _destination : RouteService.DestinationLabel(labelId,
                     request.DestinationSystemId, request.DestinationName, fix.Sde, _owner._universe);
@@ -271,6 +277,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 LeadTime?.Reset();
                 ForgetWaypoints();
                 _unwatchedDestination = null;
+                _unwatchedId = Guid.NewGuid();
                 _watchOnly = request.WatchOnly;
                 if (issue is null && Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint,
                     request.First, path, Plan, now, request.WatchOnly, request.Actor, request.AttributionSource) is null)
@@ -409,6 +416,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     return state == "idle" || _destination is null ? null
                         : new(_destination, state, null, [], [], _failure, _watchOnly, DestinationId(null))
                         {
+                            WatchId = _unwatchedId,
                             SetBy = WriteReceipt.AssistantActor(_unwatchedDestination?.Source ?? WriteSource.Unknown, _unwatchedDestination?.Actor)
                         };
                 var sde = fix.Sde;
@@ -422,6 +430,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     watching ? Evidence(route, fix, sde!, now, phoneHorizon is { } preview ? Math.Max(horizon, preview) : desktopHorizon) : [],
                     _failure, IsWatchOnly(route), DestinationId(route))
                 {
+                    WatchId = route.TripId,
                     Stops = Stops(route),
                     AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
                     SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual

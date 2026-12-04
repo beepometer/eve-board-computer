@@ -50,7 +50,7 @@ internal static class BoardSignIn
         try
         {
             var sso = data.Get<EveSsoService>();
-            var login = await Task.Run(() => sso.BeginLogin(pilot?.CharacterId, scopes, expectedGrant: pilot?.GrantId), stop);
+            var login = await Task.Run(() => sso.BeginLogin(pilot?.CharacterId, scopes, expectedGrant: pilot?.GrantId, stop: stop), stop);
             stop.ThrowIfCancellationRequested();
             var opened = login.BrowserOpened || owner is not null && await owner.Launcher.LaunchUriAsync(new Uri(login.Url));
             stop.ThrowIfCancellationRequested();

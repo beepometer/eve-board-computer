@@ -49,6 +49,45 @@ public sealed class LoginSecretStoreTests : IDisposable
         Assert.Equal(original, Assert.Single(secrets.Recoveries).Value.Read(allowInteraction: false));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CancelledSignInKeepsTheNewGrantOutOfKeychainRecovery(bool cancelDuringRecovery)
+    {
+        var file = new TokenStore(Options, null);
+        var signingIn = Pilot with { CharacterId = 44, GrantId = Guid.NewGuid() };
+        file.Upsert(Pilot);
+        file.Upsert(signingIn with { GrantId = Guid.Empty });
+        var original = File.ReadAllBytes(file.FilePath);
+
+        using var stop = new CancellationTokenSource();
+        var secrets = new FakeLoginSecrets();
+        var secure = new TokenStore(Options, secrets);
+        if (cancelDuringRecovery)
+        {
+            var archive = (FakeLoginSecrets)secrets.Recovery(Convert.ToHexString(SHA256.HashData(original)));
+            archive.BeforeRead = stop.Cancel;
+        }
+        else stop.Cancel();
+
+        var cached = false;
+        Assert.Throws<OperationCanceledException>(() => secure.SaveLogin(signingIn, () => cached = true, stop: stop.Token));
+        Assert.False(cached);
+
+        if (cancelDuringRecovery)
+        {
+            Assert.Equal(Pilot.GrantId, Assert.Single(secure.Load()).GrantId);
+            Assert.False(File.Exists(file.FilePath));
+            Assert.Equal(original, Assert.Single(secrets.Recoveries).Value.Read(allowInteraction: false));
+        }
+        else
+        {
+            Assert.Equal(original, File.ReadAllBytes(file.FilePath));
+            Assert.Empty(secrets.Recoveries);
+            Assert.Null(secrets.Read(allowInteraction: false));
+        }
+    }
+
     [Fact]
     public void ReadingValidKeychainLoginsArchivesTheMalformedFileAndReportsRecovery()
     {
@@ -209,6 +248,7 @@ internal sealed class FakeLoginSecrets : ILoginSecretStore
     private byte[]? _data;
     internal bool Denied { get; set; }
     internal bool CorruptReadBack { get; set; }
+    internal Action? BeforeRead { get; set; }
     internal Dictionary<string, FakeLoginSecrets> Recoveries { get; } = new();
 
     public ILoginSecretStore Recovery(string fingerprint)
@@ -220,6 +260,7 @@ internal sealed class FakeLoginSecrets : ILoginSecretStore
     public byte[]? Read(bool allowInteraction)
     {
         if (Denied) throw new LoginSecretUnavailableException();
+        BeforeRead?.Invoke();
         return CorruptReadBack && _data is not null ? "[]"u8.ToArray() : _data?.ToArray();
     }
 

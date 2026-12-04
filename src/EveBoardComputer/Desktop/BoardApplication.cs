@@ -39,7 +39,7 @@ internal sealed class BoardApplication(IHost host) : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
         {
             var computer = host.Services.GetRequiredService<BoardComputer>();
-            void Quit() => lifetime.Shutdown();
+            var quitting = false;
             _window = new BoardWindow(host.Services, quit: Quit);
             lifetime.MainWindow = _window;
             var icon = BoardTray.LoadIcon(false);
@@ -81,8 +81,22 @@ internal sealed class BoardApplication(IHost host) : Application
                     _window.Hide();
                 }
             };
+            lifetime.ShutdownRequested += (_, e) =>
+            {
+                if (!_window.HasPendingRouteCommands) return;
+                e.Cancel = true;
+                Dispatcher.UIThread.Post(Quit);
+            };
             var registration = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping
-                .Register(() => Dispatcher.UIThread.Post(() => lifetime.Shutdown()));
+                .Register(() => Dispatcher.UIThread.Post(Quit));
+
+            async void Quit()
+            {
+                if (quitting || _window is not { } window) return;
+                quitting = true;
+                await window.StopAsync();
+                lifetime.Shutdown();
+            }
             var log = host.Services.GetRequiredService<ILogger<DesktopNotifications>>();
             IDesktopAlerts? native;
             var voice = new DesktopVoice(host.Services.GetService<Func<IVoiceCommands>>(), log);

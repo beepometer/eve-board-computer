@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using EveBoardComputer.Auth;
@@ -22,6 +23,55 @@ namespace EveBoardComputer.Tests.Desktop;
 public sealed class DesktopRouteTests
 {
     private static readonly DateTime Now = new(2026, 11, 30, 9, 54, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task RouteSignInFinishesWhenRosterGainsAPilot()
+    {
+        using var available = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        available.Start();
+        var port = ((IPEndPoint)available.LocalEndpoint).Port;
+        available.Stop();
+        using var http = new HttpClient(new RouteKills());
+        using var engine = new ReplayEngine(Now, new(), configure: b =>
+        {
+            b.Services.Replace(ServiceDescriptor.Singleton(sp =>
+            {
+                var options = new SsoOptions
+                {
+                    ClientId = "test-client", CallbackPort = port,
+                    TokenFile = sp.GetRequiredService<SsoOptions>().TokenFile
+                };
+                return new EveSsoService(options, sp.GetRequiredService<TokenStore>(), http,
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger<EveSsoService>.Instance, null,
+                    _ => true);
+            }));
+        });
+        var roster = engine.Get<CharacterRoster>();
+        await roster.RefreshAsync(true);
+        await OnDesktop(() =>
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Task? command = null;
+            string? feedback = null;
+            using var route = new RoutePage(new BoardData(engine.Services, null), new RouteDraft(),
+                () => { }, run => command = run(), value => feedback = value, stop.Token, null, () => { });
+            var button = Assert.Single(route.View.GetLogicalDescendants().OfType<Button>(),
+                b => Equals(b.Content, BoardSignIn.ConnectLabel));
+            Click(button);
+            Until(() => feedback == "CCP sign-in pending", stop.Token);
+
+            var pilot = new StoredCharacter(1, "Route Pilot", "replay", [], Now);
+            engine.Get<TokenStore>().Upsert(pilot);
+            var refresh = roster.RefreshAsync(true);
+            Until(() => refresh.IsCompleted, stop.Token);
+            refresh.GetAwaiter().GetResult();
+            route.Refresh();
+
+            Until(() => command!.IsCompleted, stop.Token);
+            command!.GetAwaiter().GetResult();
+            Assert.False(button.IsVisible);
+        });
+    }
 
     [Fact]
     public void CoverageUsesOldestCheckAcrossSystemWindows()
@@ -315,6 +365,214 @@ public sealed class DesktopRouteTests
         Assert.Null(draft.Displayed);
         Assert.Null(draft.Confirmation);
         Assert.False(draft.CanUse(selection, 2, selection.Preference, write: false));
+    }
+
+    [Fact]
+    public Task QuitWaitsUntilThePreviousWaypointQueueIsRestored() =>
+        WithPinnedRoute((window, flight, stop) =>
+        {
+            var (secondPin, releaseSecondPin) = flight.HoldResponse(request => request.Method == HttpMethod.Post
+                && request.RequestUri!.Query.Contains("clear_other_waypoints=false", StringComparison.Ordinal));
+            var restoring = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseRecovery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hold = flight.Handler.BeforeResponse!;
+            flight.Handler.BeforeResponse = async (request, ct) =>
+            {
+                if (request.Method == HttpMethod.Post && request.RequestUri!.Query.Contains("destination_id=12&", StringComparison.Ordinal))
+                {
+                    restoring.TrySetResult();
+                    await releaseRecovery.Task.WaitAsync(ct);
+                }
+                else await hold(request, ct);
+            };
+            flight.Accept(3);
+            try
+            {
+                Click(window, "Replace & watch");
+                Until(() => secondPin.IsCompleted, stop);
+                var shutdown = window.StopAsync();
+                Until(() => restoring.Task.IsCompleted, stop);
+                Assert.False(shutdown.IsCompleted);
+                Assert.True(window.IsVisible);
+                releaseRecovery.TrySetResult();
+                Until(() => shutdown.IsCompleted, stop);
+                shutdown.GetAwaiter().GetResult();
+                Assert.Equal([12L, 15, 14, 12], flight.Writes());
+                Assert.Equal(12L, flight.Route.Watch.Current?.Destinations.Last());
+                Assert.Equal("Previous waypoints restored", Assert.Single(flight.Engine.Get<WriteReceipts>()
+                    .For(flight.Engine.Pilot.Now.Who!.CharacterId, "destination", "14")).Outcome);
+            }
+            finally
+            {
+                releaseSecondPin();
+                releaseRecovery.TrySetResult();
+                Dispatcher.UIThread.RunJobs();
+            }
+        });
+
+    [Fact]
+    public Task StopWatchLeavesAReplacementWatchInPlace() =>
+        WithLiveRoute((window, engine, _, stop) =>
+        {
+            var routes = engine.Get<RouteFeature>();
+            routes.Apply(new RouteRequest(ReplayEngine.Kedama, WatchOnly: true));
+            window.Navigate("Route");
+            var stale = Button(window, "Stop watch");
+            routes.Apply(new RouteRequest(ReplayEngine.Okkamon, WatchOnly: true, Actor: "Codex",
+                AttributionSource: WriteSource.Assistant));
+            var replacement = routes.Watch.Current;
+            Assert.NotNull(replacement);
+            Click(stale);
+            Assert.Same(replacement, routes.Watch.Current);
+        });
+
+    [Fact]
+    public Task StopWatchRechecksTheWatchAfterWaitingForTheWaypointLock() =>
+        WithPinnedRoute((window, flight, stop) =>
+        {
+            var pilotId = flight.Engine.Pilot.Now.Who!.CharacterId;
+            var (entered, release) = flight.HoldResponse(request => request.Method == HttpMethod.Post);
+            var stale = Button(window, "Stop watch");
+            var setting = flight.Set(13, 13, actor: "Codex", source: WriteSource.Assistant);
+            try
+            {
+                Until(() => entered.IsCompleted, stop);
+                Click(stale);
+                Assert.False(setting.IsCompleted);
+            }
+            finally { release(); }
+            Until(() => setting.IsCompleted && Labels(window).Contains("Watch changed"), stop);
+            setting.GetAwaiter().GetResult();
+            Assert.Equal(13L, flight.Route.Watch.Current?.Destinations.Last());
+            Assert.Equal([12L, 13], flight.Writes());
+        });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task PartialWaypointWriteShowsAcknowledgedPinsAndRequiresReconfirmation(bool restored) =>
+        WithPinnedRoute((window, flight, stop) =>
+        {
+            flight.Handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.Forbidden)
+                .QueueResponse(restored ? HttpStatusCode.NoContent : HttpStatusCode.Forbidden);
+            Click(window, "Replace & watch");
+            Until(() => flight.Writes().Length == 4 && !Labels(window).Contains("Setting destination…"), stop);
+            var labels = Labels(window);
+            Assert.Contains(labels, t => t?.Contains($"EVE acknowledged {flight.Writes()[1]}", StringComparison.Ordinal) == true);
+            Assert.Contains(labels, t => t?.Contains(restored ? "Previous waypoints restored" : "Waypoints unconfirmed", StringComparison.Ordinal) == true);
+            Assert.DoesNotContain("Replace waypoints", labels);
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ReplacedLoginCannotUseAnExistingWaypointConfirmation(bool refreshRoster) =>
+        WithPinnedRoute((window, flight, stop) =>
+        {
+            var stale = Button(window, "Replace & watch");
+            var before = Assert.Single(flight.Engine.Get<TokenStore>().Load());
+            var replacement = before with { GrantId = Guid.NewGuid() };
+            flight.Engine.Get<TokenStore>().Upsert(replacement);
+            flight.Engine.Get<EveSsoService>().SeedAccessToken(replacement.CharacterId, "replacement", TimeSpan.FromHours(1));
+            flight.Engine.Pilot.SetWho(replacement);
+            flight.Engine.Pilot.SetOnline(true);
+            flight.Engine.Pilot.MoveTo(11, 5);
+            flight.Accept(2);
+            if (refreshRoster)
+            {
+                var refresh = flight.Engine.Get<CharacterRoster>().RefreshAsync(true);
+                Until(() => refresh.IsCompleted, stop);
+                refresh.GetAwaiter().GetResult();
+                window.Navigate("Route");
+                Assert.DoesNotContain("Replace waypoints", Labels(window));
+                Assert.True(Button(window, "Set destination & watch").IsEnabled);
+            }
+            else
+            {
+                Click(stale);
+                Until(() => !Labels(window).Contains("Setting destination…"), stop);
+            }
+            Assert.Equal([12L], flight.Writes());
+        });
+
+    private static async Task WithPinnedRoute(Action<BoardWindow, RerouteTests.Flight, CancellationToken> verify)
+    {
+        using var flight = new RerouteTests.Flight(shortest: true);
+        var engine = flight.Engine;
+        engine.Get<BoardComputer>().UseDemoData();
+        await engine.Get<CharacterRoster>().RefreshAsync(true);
+        await flight.Set(12, 12);
+        var pilot = Assert.Single(engine.Get<CharacterRoster>().Current!.Characters);
+        await OnDesktop(() =>
+        {
+            var window = new BoardWindow(engine.Services, page: "Route");
+            try
+            {
+                window.Show();
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                window.OpenRoute("11", "14");
+                // Stage a checked bypass whose pin sequence differs from the direct route.
+                var draft = Assert.IsType<RouteDraft>(typeof(BoardWindow).GetField("_routeDraft",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window));
+                var path = new List<long> { 11, 12, 15, 16, 14 };
+                var option = new RouteService.Option(path, path.Select(id => new RouteService.Stop(id.ToString(), .5, true, Now)).ToList(), [], true);
+                draft.Result = new(pilot.CharacterId, new(14, 14, "14"), option, option);
+                window.Navigate("Route");
+                Click(window, "Set destination & watch");
+                verify(window, flight, stop.Token);
+            }
+            finally { if (window.IsVisible) { window.Stop(); window.Close(); } }
+        });
+    }
+
+    [Fact]
+    public async Task SwitchingPilotsDuringMissionLookupEnablesTheNewPilot()
+    {
+        using var handler = new RouteKills { Block = true };
+        using var engine = new ReplayEngine(Now, new(), configure: b =>
+        {
+            b.Services.AddSingleton(sp => new MissionService(new MissionHttp(handler), null!,
+                sp.GetRequiredService<SdeService>(), sp.GetRequiredService<CharacterDataService>(), sp));
+        });
+        var pilot = new StoredCharacter(1, "Alpha", "alpha", [], Now);
+        var alt = new StoredCharacter(2, "Bravo", "bravo", [], Now);
+        var store = engine.Get<TokenStore>();
+        store.Upsert(pilot);
+        store.Upsert(alt);
+        var computer = engine.Get<BoardComputer>();
+        computer.UseDemoData();
+        computer.Settings.Freeze(new ComputerConfig { Character = pilot.Name });
+        await engine.Get<CharacterRoster>().RefreshAsync(true);
+
+        await OnDesktop(() =>
+        {
+            var window = new BoardWindow(engine.Services, page: "Mission");
+            try
+            {
+                window.Show();
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                Input(window, "Mission name").Text = "The Blockade";
+                Until(() => Button(window, "Find").IsEnabled, stop.Token);
+                Click(window, "Find");
+                Until(() => handler.Started.Task.IsCompleted, stop.Token);
+                Assert.False(Input(window, "Mission name").IsEffectivelyEnabled);
+
+                computer.Settings.Freeze(new ComputerConfig { Character = alt.Name });
+                window.Navigate("Mission");
+                Until(() => handler.Cancelled.Task.IsCompleted, stop.Token);
+                Dispatcher.UIThread.RunJobs();
+                var draft = Assert.IsType<MissionDraft>(typeof(BoardWindow).GetField("_missionDraft",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window));
+                Assert.Equal(alt.CharacterId, draft.PilotId);
+                Assert.True(Input(window, "Mission name").IsEffectivelyEnabled);
+            }
+            finally { window.Stop(); window.Close(); }
+        });
+    }
+
+    private sealed class MissionHttp(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
     [Fact]

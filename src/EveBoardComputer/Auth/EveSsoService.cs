@@ -146,7 +146,7 @@ public sealed class EveSsoService
     public sealed record LoginResult(bool Success, string Message, StoredCharacter? Character);
 
     private sealed record PendingLogin(string Url, long? CharacterId, Guid? GrantId, string[] Scopes,
-        HttpListener Listener, Task<LoginResult> Completion)
+        HttpListener Listener, Task<LoginResult> Completion, CancellationToken Stop)
     {
         public bool Exchanging { get; set; }
     }
@@ -160,7 +160,7 @@ public sealed class EveSsoService
         => BeginLogin(null, _options.RequestedScopes);
 
     internal (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin(long? characterId, IEnumerable<string> scopes,
-        bool openBrowser = true, Guid? expectedGrant = null)
+        bool openBrowser = true, Guid? expectedGrant = null, CancellationToken stop = default)
     {
         if (!Configured)
             throw new InvalidOperationException("Set EveSso__ClientId, then sign in again.");
@@ -168,6 +168,12 @@ public sealed class EveSsoService
         var requested = SsoOptions.WithScopeDependencies(scopes);
         lock (_loginLock)
         {
+            stop.ThrowIfCancellationRequested();
+            if (_pending is { Stop.IsCancellationRequested: true } cancelled)
+            {
+                cancelled.Listener.Close();
+                _pending = null;
+            }
             var pending = _pending is { Completion.IsCompleted: false } ? _pending : null;
             Guid? grant = characterId is { } id
                 ? Characters.FirstOrDefault(c => c.CharacterId == id)?.GrantId ?? throw new InvalidOperationException("Pilot signed out.")
@@ -208,18 +214,20 @@ public sealed class EveSsoService
                 throw new InvalidOperationException($"Cannot use sign-in port {_options.CallbackPort}. Free the port and try again.", ex);
             }
 
-            var completion = RunCallbackAsync(listener, state, verifier, characterId, requested, grant);
-            _pending = new PendingLogin(url, characterId, grant, requested, listener, completion);
+            var completion = RunCallbackAsync(listener, state, verifier, characterId, requested, grant, stop);
+            _pending = new PendingLogin(url, characterId, grant, requested, listener, completion, stop);
 
+            stop.ThrowIfCancellationRequested();
             var opened = openBrowser && _openBrowser(url);
             return (url, completion, opened);
         }
     }
 
-    private async Task<LoginResult> RunCallbackAsync(HttpListener listener, string state, string verifier, long? characterId, string[] requested, Guid? grant)
+    private async Task<LoginResult> RunCallbackAsync(HttpListener listener, string state, string verifier, long? characterId, string[] requested, Guid? grant, CancellationToken stop)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        timeout.Token.Register(() => { try { listener.Stop(); } catch { /* already stopped */ } });
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+        using var closeListener = timeout.Token.Register(() => { try { listener.Stop(); } catch { /* already stopped */ } });
         try
         {
             while (true)
@@ -231,7 +239,7 @@ public sealed class EveSsoService
                 }
                 catch (Exception) when (timeout.IsCancellationRequested)
                 {
-                    return new LoginResult(false, "Sign-in timed out. Start again.", null);
+                    return Interrupted();
                 }
 
                 catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException && !listener.IsListening)
@@ -280,7 +288,7 @@ public sealed class EveSsoService
                 }
                 catch (OperationCanceledException) when (timeout.IsCancellationRequested)
                 {
-                    return new LoginResult(false, "Sign-in timed out. Start again.", null);
+                    return Interrupted();
                 }
                 catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or SsoException
                     or JsonException or IOException or UnauthorizedAccessException or CryptographicException or FormatException)
@@ -301,10 +309,17 @@ public sealed class EveSsoService
                 return new LoginResult(true, $"Signed in as {character.Name}.", character);
             }
         }
+        catch (Exception ex) when (stop.IsCancellationRequested && ex is HttpListenerException or ObjectDisposedException or IOException)
+        {
+            return Interrupted();
+        }
         finally
         {
             try { listener.Stop(); listener.Close(); } catch { /* ignore */ }
         }
+
+        LoginResult Interrupted() => new(false, stop.IsCancellationRequested
+            ? "Sign-in cancelled." : "Sign-in timed out. Start again.", null);
     }
 
     private static async Task Respond(HttpListenerContext ctx, int status, string message)
@@ -458,7 +473,8 @@ public sealed class EveSsoService
         if (requested is not null && requested.Except(claims.Scopes).Any())
             throw new SsoException("EVE permission missing.");
         var character = new StoredCharacter(claims.CharacterId, claims.Name, tokens.RefreshToken, claims.Scopes, DateTimeOffset.UtcNow);
-        if (!_store.SaveLogin(character, () => CacheAccess(character, tokens.AccessToken, TimeSpan.FromSeconds(tokens.ExpiresIn)), expectedGrant))
+        ct.ThrowIfCancellationRequested();
+        if (!_store.SaveLogin(character, () => CacheAccess(character, tokens.AccessToken, TimeSpan.FromSeconds(tokens.ExpiresIn)), expectedGrant, ct))
             throw new SsoException("Pilot login changed.");
         return character;
     }

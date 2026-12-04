@@ -119,9 +119,9 @@ internal sealed partial class RoutePage
         }
 
         var buttons = Row();
-        if (watch.CanStop)
+        if (watch.WatchId is { } watchId)
         {
-            var stop = Async("Stop watch", () => Stop(pilotId, null));
+            var stop = Async("Stop watch", () => Stop(pilotId, watchId: watchId));
             stop.IsEnabled = !_busy;
             buttons.Children.Add(stop);
         }
@@ -159,7 +159,7 @@ internal sealed partial class RoutePage
         if (notice.Detail is not null) contents.Children.Add(Line(notice.Detail));
         if (notice.StopId is { } id)
         {
-            var stop = Async("Stop", () => Stop(notice.PilotId, id));
+            var stop = Async("Stop", () => Stop(notice.PilotId, routeId: id));
             AutomationProperties.SetName(stop, "Stop auto reroute");
             stop.IsEnabled = !_busy;
             contents.Children.Add(WithTop(stop, 5));

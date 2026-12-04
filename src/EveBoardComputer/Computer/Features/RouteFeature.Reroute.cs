@@ -58,6 +58,13 @@ public sealed partial class RouteFeature
     private static bool WriteFailed(Exception ex)
         => WriteUnconfirmed(ex) || ex is EsiApiException or Auth.SsoException or NotLoggedInException or IOException or UnauthorizedAccessException;
 
+    internal sealed class WaypointRecoveryException(string message, long[] acknowledged, bool restored, Exception cause)
+        : ToolUserException(message, cause)
+    {
+        internal IReadOnlyList<long> Acknowledged { get; } = acknowledged;
+        internal bool Restored { get; } = restored;
+    }
+
     internal async Task<object> ApplyAsync(RouteRequest request, long? characterId, CancellationToken ct)
     {
         if (request.StopRerouteId is { } routeId)
@@ -328,15 +335,14 @@ public sealed partial class RouteFeature
             if (failure.MayHaveChanged)
             {
                 var partial = failure.Written > 0 && failure.Written < pinned.Waypoints.Count;
+                var acknowledged = pinned.Waypoints.Take(failure.Written).Select(w => w.Id).ToArray();
                 var confirmed = failure.Written == 0 ? "EVE acknowledged no waypoint writes."
-                    : $"EVE acknowledged waypoint IDs {string.Join(", ", pinned.Waypoints.Take(failure.Written).Select(w => w.Id))} during the update.";
+                    : $"EVE acknowledged waypoint IDs {string.Join(", ", acknowledged)} during the update.";
                 var outcome = restored ? "Previous waypoints restored."
                     : "The current waypoint queue is unconfirmed. Check the route in EVE before retrying.";
                 var heading = partial ? "Partial waypoint write." : "Waypoint update interrupted.";
                 var message = $"{heading} {confirmed} {outcome} {failure.Error.Message}";
-                throw failure.Error is EsiApiException esi
-                    ? new EsiApiException(esi.StatusCode, message, esi.RetryAfter)
-                    : new ToolUserException(message, failure.Error);
+                throw new WaypointRecoveryException(message, acknowledged, restored, failure.Error);
             }
             ExceptionDispatchInfo.Throw(failure.Error);
             throw new InvalidOperationException();
