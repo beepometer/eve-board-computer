@@ -20,6 +20,8 @@ internal sealed partial class MainWindow
     private bool _editPush;
     private bool _demoPaired;
     private bool _demoPhoneUnavailable;
+    private TailscaleServe.State _demoServe;
+    private bool _demoSubscribed;
     private HashSet<string> _devicesAtPin = [];
     private ModuleLoader.Found[] _demoModules = [];
 
@@ -170,8 +172,10 @@ internal sealed partial class MainWindow
         if (!_pairing) Feedback("Open the active instance", Theme.Bad);
     }
 
-    internal void ShowPairingDemo(bool paired, bool unavailable = false)
+    internal void ShowPairingDemo(bool paired, bool unavailable = false, TailscaleServe.State serve = TailscaleServe.State.Serving)
     {
+        _demoLan = false;
+        _demoServe = serve;
         _demoPaired = paired;
         _demoPhoneUnavailable = unavailable;
         _pairing = !paired;
@@ -185,8 +189,9 @@ internal sealed partial class MainWindow
         ShowSetting("Phone");
     }
 
-    internal void ShowPhoneAlertsSetupDemo(bool editing = true)
+    internal void ShowPhoneAlertsSetupDemo(bool editing = true, bool subscribed = true)
     {
+        _demoSubscribed = subscribed;
         _editPush = editing;
         ShowSetting("Alerts");
     }
@@ -211,7 +216,10 @@ internal sealed partial class MainWindow
             var listener = _computer.IsDemo
                 ? _demoPhoneUnavailable ? null : new WebUiServer.Listener(8790, DemoNetworks)
                 : _web.CurrentListener;
+            var serve = tailscale && listener is not null && enabled
+                ? _computer.IsDemo ? new TailscaleServe("board.demo.ts.net", _demoServe) : listener.Serve : null;
             var phones = listener?.PhoneAddresses.Where(a => WebUiServer.InScope(a.Kind, tailscale)).ToArray() ?? [];
+            if (_computer.IsDemo && serve?.Origin is { } origin) phones = [(origin, "Tailscale")];
             var problem = _computer.IsDemo ? _demoPhoneUnavailable ? "Port unavailable" : null : _web.Problem;
             var devices = _computer.IsDemo
                 ? _demoPaired ? new List<WebUiAccess.Session> { new("", "Demo phone", DemoPhoneLastSeen, DemoPhoneLastSeen) } : []
@@ -228,7 +236,7 @@ internal sealed partial class MainWindow
             foreach (var device in devices)
                 if (ages.TryGetValue(device.Hash, out var age))
                     age.Text = LastSeen(device.LastSeen, _computer.UtcNow);
-            var signature = $"{enabled}:{active}:{tailscale}:{listener?.Port}:{string.Join(' ', phones.Select(a => a.Url))}:{problem}:{pinValid}:{_pin}:" +
+            var signature = $"{enabled}:{active}:{tailscale}:{listener?.Port}:{string.Join(' ', phones.Select(a => a.Url))}:{problem}:{serve}:{pinValid}:{_pin}:" +
                 string.Join(' ', devices.Select(d => d.Hash));
             if (signature == previous) return;
             previous = signature;
@@ -245,6 +253,21 @@ internal sealed partial class MainWindow
                 Action("Tailscale", () => SelectScope(true), primary: tailscale)));
             if (status == "Unavailable" || enabled && problem is not null)
                 pairing.Controls.Add(Action("Diagnostics", () => ShowSetting("Diagnostics")));
+
+            if (serve?.Status == TailscaleServe.State.CertificatesOff)
+                pairing.Controls.Add(Row(Field("HTTPS certificates off", 136), Action("DNS settings", () =>
+                    Open("https://login.tailscale.com/admin/dns"))));
+            else if (serve?.Status == TailscaleServe.State.Available)
+                pairing.Controls.Add(Action("Enable HTTPS", async () =>
+                {
+                    if (!await _web.EnableHttpsAsync(_lifetime.Token)) Feedback("Could not enable HTTPS", Theme.Bad);
+                }));
+            else if (serve?.Status == TailscaleServe.State.PortInUse)
+                pairing.Controls.Add(Caption("HTTPS port in use"));
+            else if (serve?.Status == TailscaleServe.State.Unavailable)
+                pairing.Controls.Add(Caption("HTTPS unavailable"));
+            else if (!_pairing && serve?.Origin is { } address)
+                pairing.Controls.Add(Caption(address));
 
             if (!_pairing)
                 pairing.Controls.Add(Action("Pair phone", PairPhone, primary: true));
@@ -408,61 +431,70 @@ internal sealed partial class MainWindow
         body.Controls.Add(windows);
 
         var phone = Column(card: true);
-        if (config.PushUrl is null && !_editPush)
-            phone.Controls.Add(Action("Set up phone push", () =>
+        phone.Controls.Add(Section("Phone push"));
+        var roster = Column();
+        phone.Controls.Add(roster);
+        string[]? previousPhones = null;
+        void RefreshPhones()
+        {
+            var phones = SubscribedPhones();
+            if (previousPhones?.SequenceEqual(phones) == true) return;
+            previousPhones = phones;
+            foreach (Control old in roster.Controls.Cast<Control>().ToArray()) old.Dispose();
+            foreach (var device in phones) roster.Controls.Add(Caption(device, color: Theme.Good));
+            roster.Visible = phones.Length > 0;
+        }
+        RefreshPhones();
+        _refreshPage += RefreshPhones;
+        if (!_editPush)
+        {
+            if (config.PushUrl is { } saved)
+                phone.Controls.Add(Caption(Ambient.IsPushUrl(saved) ? new Uri(saved).Host : "Invalid URL", color: Theme.Dim));
+            phone.Controls.Add(PushChoices(config.PushEvents, (flag, value) =>
+                Set(c => c.PushEvents = Select(c.PushEvents, flag, value))));
+            var edit = Action(config.PushUrl is null ? "Add ntfy" : "Edit ntfy", () =>
             {
                 _editPush = true;
                 ShowSetting("Alerts");
-            }, primary: true));
+            });
+            var actions = new List<Button> { edit };
+            if (config.PushUrl is not null) actions.Add(Action("Disable ntfy", () =>
+            {
+                if (Set(c => c.PushUrl = null)) ShowSetting("Alerts");
+            }));
+            phone.Controls.Add(PushTest(() => config.PushUrl ?? "", null, actions.ToArray()));
+        }
         else
         {
-            phone.Controls.Add(Section("Phone push"));
-            if (config.PushUrl is { } saved && !_editPush)
+            var url = Input("HTTPS topic URL", config.PushUrl ?? (_computer.IsDemo ? "https://ntfy.sh/demo" : null), 342);
+            var selected = config.PushEvents;
+            var save = Action("Save", () =>
             {
-                phone.Controls.Add(Caption(Ambient.IsPushUrl(saved) ? new Uri(saved).Host : "Invalid URL", color: Theme.Dim));
-                phone.Controls.Add(PushChoices(config.PushEvents, (flag, value) =>
-                    Set(c => c.PushEvents = Select(c.PushEvents, flag, value))));
-                phone.Controls.Add(PushTest(() => saved, null, Action("Edit", () =>
+                if (Ambient.IsPushUrl(url.Text.Trim()) && Set(c =>
                 {
-                    _editPush = true;
-                    ShowSetting("Alerts");
-                }), Action("Disable", () =>
-                {
-                    if (Set(c => c.PushUrl = null)) ShowSetting("Alerts");
-                })));
-            }
-            else
-            {
-                var url = Input("HTTPS topic URL", config.PushUrl ?? (_computer.IsDemo ? "https://ntfy.sh/demo" : null), 342);
-                var selected = config.PushEvents;
-                var save = Action("Save", () =>
-                {
-                    if (Ambient.IsPushUrl(url.Text.Trim()) && Set(c =>
-                    {
-                        c.PushUrl = url.Text.Trim();
-                        c.PushEvents = selected;
-                    }))
-                    {
-                        _editPush = false;
-                        ShowSetting("Alerts");
-                    }
-                }, primary: true);
-                void UpdateSave() => save.Enabled = Ambient.IsPushUrl(url.Text.Trim()) && selected != AwayAlerts.None;
-                url.TextChanged += (_, _) => UpdateSave();
-                UpdateSave();
-                phone.Controls.Add(Row(Field("ntfy", 62), url));
-                phone.Controls.Add(PushChoices(selected, (flag, value) =>
-                {
-                    selected = Select(selected, flag, value);
-                    UpdateSave();
-                    return true;
-                }));
-                phone.Controls.Add(PushTest(() => url.Text.Trim(), url, save, Action("Cancel", () =>
+                    c.PushUrl = url.Text.Trim();
+                    c.PushEvents = selected;
+                }))
                 {
                     _editPush = false;
                     ShowSetting("Alerts");
-                })));
-            }
+                }
+            }, primary: true);
+            void UpdateSave() => save.Enabled = Ambient.IsPushUrl(url.Text.Trim()) && selected != AwayAlerts.None;
+            url.TextChanged += (_, _) => UpdateSave();
+            UpdateSave();
+            phone.Controls.Add(Row(Field("ntfy", 62), url));
+            phone.Controls.Add(PushChoices(selected, (flag, value) =>
+            {
+                selected = Select(selected, flag, value);
+                UpdateSave();
+                return true;
+            }));
+            phone.Controls.Add(PushTest(() => url.Text.Trim(), url, save, Action("Cancel", () =>
+            {
+                _editPush = false;
+                ShowSetting("Alerts");
+            })));
         }
         body.Controls.Add(phone);
 
@@ -528,6 +560,10 @@ internal sealed partial class MainWindow
         return voice;
     }
 
+    private string[] SubscribedPhones() => _computer.IsDemo ? _demoSubscribed ? ["Android · Chrome"] : []
+        : _computer.Config is { WebUi: true, WebUiTailscale: true }
+            ? WebUiAccess.Sessions().Where(s => s.Push is not null).Select(s => s.Device).ToArray() : [];
+
     private Control PushTest(Func<string> destination, TextBox? url, params Button[] actions)
     {
         var payload = PushPayload.Test;
@@ -540,7 +576,9 @@ internal sealed partial class MainWindow
             UpdateDestination();
             try
             {
-                var sent = await _computer.Ambient.PushAsync(destination(), payload, _lifetime.Token);
+                var results = await _computer.Ambient.DeliverAsync(_computer.Settings, destination(), payload,
+                    AwayAlerts.None, null, TimeSpan.FromMinutes(2), _lifetime.Token);
+                var sent = results.Length > 0 && results.All(ok => ok);
                 if (!send.IsDisposed) Feedback(sent ? "Test sent" : "Delivery failed", sent ? Theme.Good : Theme.Bad);
             }
             finally
@@ -549,7 +587,8 @@ internal sealed partial class MainWindow
                 if (!send.IsDisposed) UpdateDestination();
             }
         });
-        void UpdateDestination() => send.Enabled = !sending && Ambient.IsPushUrl(destination());
+        void UpdateDestination() => send.Enabled = !sending && (Ambient.IsPushUrl(destination()) || SubscribedPhones().Length > 0);
+        _refreshPage += UpdateDestination;
         if (url is not null) url.TextChanged += (_, _) => UpdateDestination();
         UpdateDestination();
 

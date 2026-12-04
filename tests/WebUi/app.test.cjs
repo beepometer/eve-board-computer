@@ -30,7 +30,9 @@ class Element {
   set textContent(text) { this.children = [text]; }
 }
 
-function board(...responses) {
+function board(...responses) { return browserBoard({}, ...responses); }
+
+function browserBoard(browser, ...responses) {
   const elements = new Map();
   const requests = [];
   const posts = [];
@@ -40,7 +42,7 @@ function board(...responses) {
   let stream;
   let tick;
   let elapsed = 0;
-  const location = { search: "", hash: "#event=" + id, pathname: "/" };
+  const location = { protocol: browser.protocol, search: "", hash: "#event=" + id, pathname: "/" };
   const element = selector => {
     if (!elements.has(selector)) elements.set(selector, new Element(selector));
     return elements.get(selector);
@@ -59,7 +61,9 @@ function board(...responses) {
       createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag)
     },
     Node: Element, location, URLSearchParams, EventSource,
-    performance: { now: () => elapsed }, window: new Element("window"),
+    performance: { now: () => elapsed }, window: Object.assign(new Element("window"), browser.window),
+    navigator: browser.navigator, Notification: browser.window?.Notification,
+    matchMedia: () => ({ matches: false }), atob,
     history: { replaceState() { location.hash = ""; } },
     setInterval: callback => { tick = callback; },
     setTimeout: (callback, delay) => {
@@ -252,4 +256,87 @@ test("a nonempty route with every gate checked and clear shows the NO KILLS glyp
   assert.match(ui.element("#flight").textContent, /^In space/);
   ui.status({ ...flight, Route: { ...route, Gates: [] } });
   assert.match(ui.element("#flight").textContent, /^In space/);
+});
+
+test("an HTTPS phone opts in and out explicitly and restores the confirmed subscription", async () => {
+  const key = "BA"; // Test push manager accepts a sample byte.
+  const endpoint = "https://fcm.googleapis.com/fcm/send/demo";
+  const push = { endpoint, options: { applicationServerKey: Uint8Array.of(4).buffer },
+    toJSON: () => ({ endpoint, keys: { p256dh: "demo", auth: "auth" } }),
+    unsubscribe: async () => { current = null; return true; } };
+  let current = null, registrations = 0, prompts = 0;
+  const pushManager = {
+    getSubscription: async () => current,
+    subscribe: async options => {
+      assert.equal(options.userVisibleOnly, true);
+      assert.deepEqual([...options.applicationServerKey], [4]);
+      return current = push;
+    }
+  };
+  const browser = { protocol: "https:",
+    window: { isSecureContext: true, PushManager: {}, Notification: {
+      permission: "granted", requestPermission: async () => { prompts++; return "granted"; }
+    } },
+    navigator: { userAgent: "Chrome", serviceWorker: {
+      register: async path => { assert.equal(path, "/sw.js"); registrations++; },
+      ready: Promise.resolve({ pushManager })
+    } } };
+  const ui = browserBoard(browser, flight, event, { key, endpoint: null }, {}, {});
+  await settled();
+  const bell = ui.element("#push-bell");
+  assert.equal(registrations, 1);
+  assert.equal(prompts, 0);
+  assert.equal(bell.dataset.state, "off");
+  await bell.onclick();
+  assert.equal(bell.dataset.state, "on");
+  assert.deepEqual(ui.posts[0], push.toJSON());
+  const reopened = browserBoard(browser, flight, event, { key, endpoint });
+  await settled();
+  assert.equal(reopened.element("#push-bell").dataset.state, "on");
+  await bell.onclick();
+  assert.equal(bell.dataset.state, "off");
+  assert.equal(current, null);
+  assert.equal(prompts, 1);
+  assert.deepEqual(ui.requests.slice(-2), ["/api/push/subscribe", "/api/push/unsubscribe"]);
+});
+
+test("iOS requires Home Screen before registration, and LAN has no bell", async () => {
+  for (const protocol of ["http:", "https:"]) {
+    const ui = browserBoard({ protocol, window: { isSecureContext: protocol === "https:" },
+      navigator: { userAgent: "iPhone" } }, flight, event);
+    await settled();
+    const bell = ui.element("#push-bell");
+    assert.deepEqual(ui.requests, ["/api/status", "/api/event/" + id]);
+    if (protocol === "https:") {
+      assert.equal(bell.disabled, true);
+      assert.equal(ui.element("#push-hint").textContent, "Add to Home Screen");
+    } else assert.equal(bell.dataset.state, undefined);
+  }
+});
+
+test("notification clicks reuse the board, restrict event links and open a closed board", async () => {
+  const sw = readFileSync(join(__dirname, "../../src/EveBoardComputer/WebUi/wwwroot/sw.js"), "utf8");
+  const handlers = {};
+  const origin = "https://board.demo.ts.net";
+  let shown, target, focused = false, windows = [];
+  const self = {
+    location: { origin }, addEventListener: (kind, callback) => { handlers[kind] = callback; },
+    registration: { showNotification: async (title, options) => { shown = { title, ...options }; } },
+    clients: { matchAll: async () => windows, openWindow: async url => { target = url; } }
+  };
+  runInNewContext(sw, { self, URL });
+  let work;
+  const waitUntil = promise => { work = promise; };
+  const link = "/#event=" + id;
+  for (const url of [link, "https://elsewhere.example"]) {
+    handlers.push({ data: { json: () => ({ title: "Alert", body: "Demo Pilot", tag: "gate", link: url }) }, waitUntil });
+    await work;
+    assert.equal(shown.tag, "gate");
+    assert.equal(shown.body, "Demo Pilot");
+    handlers.notificationclick({ notification: { data: shown.data, close() {} }, waitUntil });
+    await work;
+    assert.equal(target, origin + (url === link ? link : "/"));
+    windows = [{ url: origin + "/", navigate: async url => { target = url; return { focus: () => { focused = true; } }; } }];
+  }
+  assert.equal(focused, true);
 });

@@ -45,7 +45,7 @@ public sealed class WebUiDemoTests
         Assert.Equal(["web-docked", "web-position-unknown", "web-flight", "web-muted", "web-undock-no-charges", "web-reroute", "web-reroute-tackle", "web-camp", "web-reported",
             "web-tackle", "web-tackle-gate-kill", "web-alt-tackle", "web-alt-reroute", "web-alt-watch", "web-pointed", "web-scrambled-hull",
             "web-hull", "web-under-fire", "web-cap", "web-reroute-failed", "web-reroute-restored",
-            "web-reroute-stopped", "web-event", "web-event-tackle", "web-offline", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
+            "web-reroute-stopped", "web-event", "web-event-tackle", "web-offline", "web-push-off", "web-push-on", "web-push-blocked", "web-push-retry", "web-push-unavailable", "web-push-install", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);
     }
 

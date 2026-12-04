@@ -129,7 +129,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     {
         var c = _settings.Current;
         if (alert.Delivery is not { Away: not AwayAlerts.None } delivery || alert.Id is not { } eventId || !c.Enabled
-            || (c.PushEvents & delivery.Away) == 0 || c.PushUrl is not { } url || AlertsMutedUntil is not null
+            || (c.PushEvents & delivery.Away) == 0 || AlertsMutedUntil is not null
             || !delivery.Fresh(Now) || (delivery.Live && !CanInterrupt(alert))
             || (delivery.Deadline is null && string.IsNullOrWhiteSpace(delivery.Place))
             || !(away ?? global::EveBoardComputer.Computer.Ambient.IsAway)())
@@ -155,8 +155,8 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             if (delivery.Source is { } source) text += $"\n{source}";
             var link = origin is null ? null : $"{origin.TrimEnd('/')}/#event={eventId:N}";
             var payload = new PushPayload(delivery.Title, text, delivery.Live ? "high" : "default", link);
-            var sent = await Ambient.PushAsync(url, payload, stop);
-            if (sent && deadline is { } until)
+            var sent = await Ambient.DeliverAsync(_settings, c.PushUrl, payload, delivery.Away, eventId, delivery.Expires - Now, stop);
+            if (sent.Contains(true) && deadline is { } until)
                 lock (_pushLock)
                 {
                     _sentDeadlines![delivery.Incident] = until;

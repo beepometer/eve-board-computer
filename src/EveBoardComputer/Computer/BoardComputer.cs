@@ -86,10 +86,10 @@ public sealed class BoardComputer : BackgroundService
         _bus.CanDispatchAlert = CanInterrupt;
         _bus.OfferPush += alert =>
         {
-            if (Config.PushUrl is null || (Config.PushEvents & alert.Delivery!.Away) == 0) return;
+            if ((Config.PushEvents & alert.Delivery!.Away) == 0) return;
             Settings.Ownership.TryStart(ct =>
                 alert.Delivery.Live && !CanInterrupt(alert) ? Task.CompletedTask
-                    : _voice.PushAlertAsync(alert, WebUiServer.EventOrigin(Config), ct), _logger);
+                    : _voice.PushAlertAsync(alert, Config.PushUrl is null ? null : WebUiServer.EventOrigin(Config), ct), _logger);
         };
     }
 

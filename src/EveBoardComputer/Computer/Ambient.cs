@@ -9,7 +9,7 @@ internal sealed record PushPayload(string Title, string Body, string Priority, s
     internal static readonly PushPayload Test = new("EVE Board Computer", "Test notification", "default");
 }
 
-public sealed class Ambient
+public sealed partial class Ambient
 {
     private readonly ILogger _logger;
     private readonly HttpClient _http;
@@ -22,6 +22,7 @@ public sealed class Ambient
     /// <summary>Time since the last keyboard or mouse input on this PC.</summary>
     public static TimeSpan Idle()
     {
+        if (OperatingSystem.IsMacOS()) return MacInputIdle.Read() ?? TimeSpan.Zero;
         if (!OperatingSystem.IsWindows()) return TimeSpan.Zero;
         var info = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
         return GetLastInputInfo(ref info) ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.Time)) : TimeSpan.Zero;
