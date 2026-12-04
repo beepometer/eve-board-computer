@@ -15,11 +15,12 @@ internal sealed class BoardData(IServiceProvider services, string? sample)
     internal string? Sample { get; } = sample;
     internal bool Demo => Sample is not null;
     internal DateTime Now => Computer.UtcNow;
-    internal bool AssistantConnected => Demo ? Sample is "trading-orders-ask" or "trading-buy-ask" or "fights-ask" or "fights-debrief" or "ship-assistant" or "scans-ask"
+    internal bool AssistantConnected => Demo ? Sample is "trading-orders-ask" or "trading-buy-ask" or "trading-haul-plan" or "trading-haul-below-floor" or "fights-ask" or "fights-debrief" or "ship-assistant" or "scans-ask"
         : Get<AssistantActivity>().Clients().Any(c => c.LastUsed is not null);
-    internal bool Multibox => Sample is "ship-multibox" or "ship-pilot-picker-open";
+    internal bool Multibox => Sample is "ship-multibox" or "ship-pilot-picker-open" or "route-multibox";
     internal IReadOnlyList<StoredCharacter> Pilots => Demo
-        ? Sample!.StartsWith("first-run") || Sample == "trading-signed-out" || BoardSample.SettingsSignedOut(Sample) ? [] : BoardSample.Pilots(Now, Multibox)
+        ? Sample!.StartsWith("first-run", StringComparison.Ordinal) || Sample is "trading-signed-out" or "route-public"
+            || BoardSample.SettingsSignedOut(Sample) ? [] : BoardSample.Pilots(Now, Multibox)
         : Roster.Current?.Characters ?? [];
     internal StoredCharacter? Pilot => Pilots.FirstOrDefault(p => string.Equals(p.Name, Computer.Config.Character, StringComparison.OrdinalIgnoreCase)) ?? Pilots.FirstOrDefault();
 

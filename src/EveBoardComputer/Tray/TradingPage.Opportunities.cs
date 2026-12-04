@@ -640,11 +640,7 @@ internal sealed partial class MainWindow
         IReadOnlyList<BoardResultView> DemoHaulPlans()
         {
             if (DemoAssistant is not (AssistantDemo.Saved or AssistantDemo.BelowFloor)) return [];
-            var saved = Demo<BoardResult>(_demoStandalonePlan ? "assistant-haul-standalone" : "assistant-haul");
-            var route = saved.Draft.HaulRoute!;
-            var at = saved.Draft.EvidenceAt;
-            saved = saved with { Draft = saved.Draft with { ObjectRef = route.QuoteId(at, at) } };
-            return [new(saved, _demoStandalonePlan ? "stale" : DemoAssistant == AssistantDemo.BelowFloor ? "below_floor" : "current")];
+            return [Desktop.TradingOpportunitySample.Plan(_computer.UtcNow, _demoStandalonePlan, DemoAssistant == AssistantDemo.BelowFloor)];
         }
 
         async Task Activate()
@@ -816,46 +812,23 @@ internal sealed partial class MainWindow
         _tradingView = TradingView.Opportunities;
         _opportunityMode = Enum.Parse<OpportunityMode>(state, ignoreCase: true);
         var now = _computer.UtcNow;
-        var fresh = new Books(now.AddMinutes(-2), now.AddMinutes(3));
-        var partial = fresh with { Problem = "Partial book" };
-        var stale = new Books(now.AddMinutes(-24), now.AddMinutes(-19));
         var from = TradeHubs.All[0];
         var to = TradeHubs.All[1];
         var pilot = _opportunityMode == OpportunityMode.Haul ? TradingDemoRoster().FirstOrDefault() : TradingPilot();
         if (_opportunityMode == OpportunityMode.Haul) _tradingPilotId = pilot?.CharacterId;
         var input = OpportunityInputs(_opportunityMode, pilot?.CharacterId);
-        input.Items = _opportunityMode == OpportunityMode.Hubs ? "Nanite Repair Paste, Hobgoblin II" : "";
-        input.Origin = withoutQuotes ? 1 : 0;
-        input.Destination = withoutQuotes || _opportunityMode == OpportunityMode.Contracts ? 0 : 1;
-        input.MaxPrice = "150,000,000";
-        input.Freight = _opportunityMode switch { OpportunityMode.Haul => "900,000", OpportunityMode.Contracts => "", _ => "0" };
-        OpportunityResult Sample(OpportunityRow[] rows, string? coverage = null) => new(rows, coverage);
-        var paste = new HaulBoardRoute(from.Key, to.Key, 1, 2860);
+        var sample = Desktop.TradingOpportunitySample.Input((Desktop.OpportunityMode)_opportunityMode, withoutQuotes);
+        input.Items = sample.Items;
+        input.Origin = sample.Origin;
+        input.Destination = sample.Destination;
+        input.MaxPrice = sample.Maximum;
+        input.Freight = sample.Freight;
         _opportunityDemo = withoutQuotes ? null : _opportunityMode switch
         {
-            OpportunityMode.Hubs => Sample([
-                GapRow(new(new(2, "Hobgoblin II", 1, false), from, to, 337_600, 352_800, 3716, fresh)),
-                GapRow(new(new(1, "Nanite Repair Paste", 1, false), from, to, 34_900, 41_650, 18_140.5, fresh)),
-                GapRow(new(new(3, "Warp Disruptor II", 1, false), from, to, 1_380_000, null, 178, partial)),
-                GapRow(new(new(4, "Oxygen Isotopes", 1, false), from, to, 991.5, 1085, 740172, stale))]),
-            OpportunityMode.Haul => Sample([
-                HaulRow(new("Nanite Repair Paste", 1, 28.6, 2860, 99_814_000, 114_120_000, 13_406_000, fresh, 2865, 2860,
-                    paste.QuoteId(fresh.ObservedAt!.Value, fresh.ObservedAt.Value), paste), from, to, pilot),
-                HaulRow(new("Hobgoblin II", 2, 625, 125, 42_200_000, 42_248_500, -851_500, fresh, 280, 125), from, to, pilot),
-                HaulRow(new("Oxygen Isotopes", 3, null, null, null, null, null, partial), from, to, pilot),
-                HaulRow(new("Warp Disruptor II", 4, null, null, null, null, null, fresh.With("No load")), from, to, pilot)],
+            OpportunityMode.Hubs => new(Desktop.TradingOpportunitySample.Hubs(now).Select(GapRow).ToArray()),
+            OpportunityMode.Haul => new(Desktop.TradingOpportunitySample.Hauls(now).Select(row => HaulRow(row, from, to, pilot)).ToArray(),
                 "Shortlist · 4 books"),
-            OpportunityMode.Contracts => Sample([
-                ContractRow(new(1, "1× Cerberus + 4 types", "Jita IV - Moon 4", 114_000_000, 142_300_000, 19.9,
-                    -3_420_000, now.AddHours(7), "", "1× Cerberus\n2× Large Shield Extender II", fresh)),
-                ContractRow(new(2, "3× Vexor", "Jita IV - Moon 4", 35_000_000, 41_800_000, 16.3,
-                    1_280_000, now.AddDays(1), "", "3× Vexor", fresh)),
-                ContractRow(new(3, "1× Stabber Blueprint", "Perimeter", 9_500_000, null, null, null, now.AddHours(20),
-                    "BPC · Hand-ins", "1× Stabber Blueprint (copy)\nHand-ins · 2× Republic Fleet Captain Insignia I",
-                    fresh.With("Unpriced"), true)),
-                ContractRow(new(4, "1× Abyssal Shield Booster", "Unknown pickup", 41_500_000, null, null, null, now.AddDays(2),
-                    "Mutated", "1× Abyssal Shield Booster", fresh.With("Unpriced"), PickupFlag: "Access unverified"))],
-                "Partial scan · 68/112"),
+            OpportunityMode.Contracts => new(Desktop.TradingOpportunitySample.Contracts(now).Select(ContractRow).ToArray(), "Partial scan · 68/112"),
             _ => throw new ArgumentOutOfRangeException(nameof(state))
         };
         ShowPage("Trading");

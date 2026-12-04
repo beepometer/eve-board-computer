@@ -282,10 +282,13 @@ public sealed class FlightBoardTests
 
             void Verify()
             {
+                window.UpdateLayout();
                 Assert.Equal("Trading, selected, 2 to review", Rail(window, "Trading"));
-                var selected = Assert.IsType<OrderProjection>(window.GetVisualDescendants().OfType<WholeRowListBox>().Single().SelectedItem);
+                var list = window.GetVisualDescendants().OfType<WholeRowListBox>().Single();
+                var selected = Assert.IsType<OrderProjection>(list.SelectedItem);
                 Assert.Equal(((long)pilot, (long)order), selected.Key);
                 Assert.Equal(item, selected.Order.Item);
+                Assert.True(list.ContainerFromItem(selected)?.IsHitTestVisible == true);
             }
         });
 

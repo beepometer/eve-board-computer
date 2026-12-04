@@ -71,17 +71,24 @@ public sealed class SettingsPageTests
     });
 
     [Fact]
-    public Task FirstRunLinksToAssistantAndPhone() => OnBoard("first-run", window =>
+    public Task FirstRunLinksToCharactersPhoneAndAssistant() => OnBoard("first-run", window =>
     {
         window.Navigate("Ship");
         window.UpdateLayout();
         Assert.Contains("Setup", Labels(window));
         Assert.Contains("Downloading · 42%", Labels(window));
+        Click(window, "Connect EVE");
+        Assert.Contains(Buttons(window), b => AutomationProperties.GetName(b) == "Characters, selected");
+        Assert.Single(Buttons(window), b => Equals(b.Content, "Connect EVE"));
+        window.Navigate("Ship");
+        window.UpdateLayout();
         Click(window, "Pair");
+        Assert.Contains(Buttons(window), b => AutomationProperties.GetName(b) == "Phone, selected");
         Assert.Contains(Buttons(window), b => Equals(b.Content, "Pair phone"));
         window.Navigate("Ship");
         window.UpdateLayout();
         Click(window, "Set up");
+        Assert.Contains(Buttons(window), b => AutomationProperties.GetName(b) == "Assistant, selected");
         Assert.Contains("Claude Code", Labels(window));
     });
 
@@ -96,6 +103,90 @@ public sealed class SettingsPageTests
         Assert.Single(Buttons(window), b => Equals(b.Content, "Connect EVE"));
         Assert.DoesNotContain(Buttons(window), b => Equals(b.Content, "Remove"));
     });
+
+    [Fact]
+    public Task TimersDataAccessOpensTheCharacterGrants() => OnBoard("timers", window =>
+    {
+        window.Navigate("Timers");
+        window.UpdateLayout();
+        Click(window, "Data access");
+        Assert.Contains(Buttons(window), b => AutomationProperties.GetName(b) == "Characters, selected");
+        Assert.Contains(Buttons(window), b => AutomationProperties.GetName(b) == "Data access · Demo Trader");
+    });
+
+    [Theory]
+    [InlineData("Characters")]
+    [InlineData("Route")]
+    [InlineData("Mission")]
+    [InlineData("Trading")]
+    public async Task SignedOutDestinationsUseSharedSignInFeedback(string page)
+    {
+        using var replay = Replay();
+        Assert.False(replay.Get<EveSsoService>().Configured);
+        using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopBoardTests));
+        await session.Dispatch(async () =>
+        {
+            var window = new BoardWindow(replay.Services, page: page);
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                Click(window, "Connect EVE");
+                await WaitForLabel(window, text => text == "Set EveSso__ClientId, then sign in again.");
+            }
+            finally { window.Stop(); window.Close(); }
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task TradingContractSearchUsesTheSourceSavedInCharacters()
+    {
+        using var staticData = new FakeSde();
+        var (esi, requests) = TestEsiClientFactory.Create();
+        using var eveRef = new MockHttpMessageHandler();
+        using var http = new HttpClient(eveRef);
+        using var replay = new ReplayEngine(Now, new() { Enabled = false }, esi, configure: b =>
+        {
+            b.AddWebUi();
+            b.Services.AddSingleton(staticData.Service);
+            b.Services.AddSingleton(sp => new EveRefContracts(http, staticData.Folder, sp.GetRequiredService<TimeProvider>()));
+        });
+        using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopBoardTests));
+        await session.Dispatch(async () =>
+        {
+            var window = new BoardWindow(replay.Services, page: "Characters");
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var picker = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(),
+                    box => AutomationProperties.GetName(box) == "Contract source");
+                Assert.Equal("EVE Ref", picker.SelectedItem);
+                picker.SelectedItem = "ESI";
+                Assert.Equal(ContractSource.Esi, replay.Get<BoardComputer>().Config.ContractSource);
+
+                window.Navigate("Trading");
+                window.UpdateLayout();
+                Click(window, "Opportunities");
+                Click(window, "Contracts");
+                Click(window, "Search");
+                await WaitForLabel(window, text => text.Contains("Board paused", StringComparison.Ordinal));
+                Assert.Empty(eveRef.Requests);
+                Assert.Empty(requests.Requests);
+            }
+            finally { window.Stop(); window.Close(); }
+        }, CancellationToken.None);
+    }
+
+    private static async Task WaitForLabel(BoardWindow window, Func<string, bool> match)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!Labels(window).Any(match))
+        {
+            await Task.Delay(15, timeout.Token);
+            window.UpdateLayout();
+        }
+    }
 
     [Fact]
     public void RosterMarksFollowedTradingAndScopedAccessSeparately()

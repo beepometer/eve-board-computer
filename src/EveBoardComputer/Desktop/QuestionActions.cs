@@ -10,38 +10,46 @@ namespace EveBoardComputer.Desktop;
 
 internal static class QuestionActions
 {
-    internal static Control Create(Window owner, Action<Func<Task>> run, Func<string> question,
-        string accessibleName = "Copy question", Action<string?>? feedback = null, CancellationToken stop = default)
+    internal static Control Create(Window owner, Action<Func<Task>> run, Func<string?> question,
+        string accessibleName = "Copy question", Action<string?>? feedback = null, CancellationToken stop = default,
+        int height = 34, bool previewMenu = true, Func<string, bool>? validate = null)
     {
         var copy = BoardControls.Action("Copy question", () => run(async () =>
         {
             stop.ThrowIfCancellationRequested();
-            await CopyAsync(owner, question(), feedback, stop);
-        }));
+            if (question() is { } instruction) await CopyAsync(owner, instruction, feedback, stop);
+        }), height: height);
         AutomationProperties.SetName(copy, accessibleName);
 
-        var preview = new MenuItem { Header = "Preview question" };
-        preview.Click += (_, _) => run(async () =>
-        {
-            stop.ThrowIfCancellationRequested();
-            var dialog = Preview(owner, run, question(), feedback, stop);
-            using var registration = stop.Register(() => Avalonia.Threading.Dispatcher.UIThread.Post(dialog.Close));
-            await dialog.ShowDialog(owner);
-        });
-        var menu = new ContextMenu { Items = { preview } };
-        var options = BoardControls.Action("▾", null);
+        var options = BoardControls.Action("▾", null, height: height);
         options.IsEnabled = true;
-        options.MinWidth = 46;
-        options.ContextMenu = menu;
-        options.Click += (_, _) => menu.Open(options);
+        if (previewMenu)
+        {
+            var preview = new MenuItem { Header = "Preview question" };
+            preview.Click += (_, _) => OpenPreview();
+            var menu = new ContextMenu { Items = { preview } };
+            options.MinWidth = 46;
+            options.ContextMenu = menu;
+            options.Click += (_, _) => menu.Open(options);
+        }
+        else options.Click += (_, _) => OpenPreview();
         AutomationProperties.SetName(options, "Question options");
         var row = Row(copy, options);
         row.Spacing = 1;
         return row;
+
+        void OpenPreview() => run(async () =>
+        {
+            stop.ThrowIfCancellationRequested();
+            if (question() is not { } instruction) return;
+            var dialog = Preview(owner, run, instruction, feedback, stop, validate);
+            using var registration = stop.Register(() => Avalonia.Threading.Dispatcher.UIThread.Post(dialog.Close));
+            await dialog.ShowDialog(owner);
+        });
     }
 
     internal static Window Preview(Window owner, Action<Func<Task>> run, string question,
-        Action<string?>? feedback = null, CancellationToken stop = default)
+        Action<string?>? feedback = null, CancellationToken stop = default, Func<string, bool>? validate = null)
     {
         var dialog = new Window { Title = "Question", Width = 560, Height = 243, Background = Back, Foreground = Ink,
             FontFamily = Font, FontSize = Body, CanResize = false, ShowInTaskbar = false,
@@ -59,7 +67,7 @@ internal static class QuestionActions
         close.IsCancel = true;
         var copy = BoardControls.Action("Copy question", () => run(async () =>
         {
-            await CopyAsync(owner, question, feedback, stop);
+            if (validate?.Invoke(question) != false) await CopyAsync(owner, question, feedback, stop);
             if (!stop.IsCancellationRequested) dialog.Close();
         }));
         copy.IsDefault = true;

@@ -13,7 +13,7 @@ namespace EveBoardComputer.Desktop;
 internal sealed record CharacterSettingsRow(StoredCharacter Pilot, bool Following, bool TradingAlt, bool HasOrderAccess, bool HasDataAccess);
 internal sealed record CharactersProjection(CharacterSettingsRow[] Rows, string? Recovery, bool SecretUnavailable, ContractSource ContractSource)
 {
-    internal string ConnectLabel => Rows.Length == 0 ? "Connect EVE" : "Add character";
+    internal string ConnectLabel => Rows.Length == 0 ? BoardSignIn.ConnectLabel : "Add character";
 
     internal static CharactersProjection Build(IReadOnlyList<StoredCharacter> pilots, ComputerConfig config, string? recovery,
         bool secretUnavailable = false)
@@ -66,7 +66,7 @@ internal sealed class CharactersPage(SettingsContext context, Action railChanged
             _rows.Children.Add(Line(44, Field(pilot.Name, 170), Button("Retry cleanup", () => { Cleanup(pilot); Refresh(); })));
         var connect = Button(state.ConnectLabel, state.SecretUnavailable ? null : () => Work(async () =>
         {
-            if (await BoardSignIn.SignInAsync(context.Data, context.Owner, null, null, context.Feedback, context.Stop) is not null)
+            if (await BoardSignIn.ConnectAsync(context.Data, context.Owner, context.Feedback, context.Stop) is not null)
                 railChanged();
         }), primary: true);
         connect.IsEnabled = !_busy && !state.SecretUnavailable;

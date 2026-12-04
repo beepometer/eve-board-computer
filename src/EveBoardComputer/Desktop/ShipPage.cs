@@ -12,7 +12,8 @@ using static EveBoardComputer.Desktop.BoardControls;
 
 namespace EveBoardComputer.Desktop;
 
-internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<Func<Task>> run, Action<string?> feedback, CancellationToken stop)
+internal sealed class ShipPage(BoardData data, Action<string> navigate,
+    Action<string?, string?, RouteOptions?> openRoute, Action<Func<Task>> run, Action<string?> feedback, CancellationToken stop)
 {
     internal StackPanel View { get; } = Page();
     private string? _previous, _hull;
@@ -116,10 +117,10 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<F
         if (mission?.Next is { } trigger)
             View.Children.Add(Card(Spaced(Caption(mission.Title)), Spaced(Label(trigger.Trigger, Subtitle, Warn)),
                 Caption(string.Join(" · ", new[] { trigger.Pocket, trigger.Wave, trigger.Effect }.OfType<string>())),
-                Spaced(BoardControls.Action("Mission", () => navigate("Route")))));
+                Spaced(BoardControls.Action("Mission", () => navigate("Mission")))));
         for (var i = 0; i < ship.Cards.Length; i += 2)
-            View.Children.Add(Cells("*,8,*", Status(ship.Cards[i]), new Border(),
-                i + 1 < ship.Cards.Length ? Status(ship.Cards[i + 1]) : new Border()));
+            View.Children.Add(Cells("*,8,*", Status(ship.Cards[i], watch), new Border(),
+                i + 1 < ship.Cards.Length ? Status(ship.Cards[i + 1], watch) : new Border()));
     }
 
     private async Task ReadHull(StoredCharacter pilot)
@@ -155,7 +156,7 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<F
         return true;
     }
 
-    private Control Status(StatusCard card)
+    private Control Status(StatusCard card, RouteFeature.WatchedRoute? watch)
     {
         var contents = Column();
         var title = Cells("*,Auto", Label(card.Name, Subtitle), Label("›", Subtitle, Cyan));
@@ -170,7 +171,11 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<F
             right.VerticalAlignment = VerticalAlignment.Top;
             contents.Children.Add(Cells("*,Auto", left, right));
         }
-        var button = BoardControls.Action(card.Name, () => navigate(card.Name == "Orders" ? "Order exceptions" : card.Destination));
+        var button = BoardControls.Action(card.Name, () =>
+        {
+            if (card.Name == "Route") openRoute(null, watch?.Destination, new(ShowPlanner: false));
+            else navigate(card.Name == "Orders" ? "Order exceptions" : card.Destination);
+        });
         button.Content = contents; button.Height = double.NaN;
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch; button.VerticalContentAlignment = VerticalAlignment.Top;
         button.HorizontalAlignment = HorizontalAlignment.Stretch; button.VerticalAlignment = VerticalAlignment.Stretch;
@@ -216,7 +221,7 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<F
         if (progress is not null) status.Children.Add(new ProgressBar { Value = percent ?? 0, IsIndeterminate = percent is null,
             Width = 186, Height = 5, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 3, 0, 0) });
         View.Children.Add(Card(Section("Setup"),
-            SetupRow("EVE character", Caption("Disconnected"), BoardControls.Action("Connect EVE", () => run(() => Login()), true)),
+            SetupRow("EVE character", Caption("Disconnected"), BoardControls.Action(BoardSignIn.ConnectLabel, () => navigate("Characters"), true)),
             SetupRow("Game data", status, failed ? BoardControls.Action("Retry", () => run(() => setup.EnsureRequiredAsync(stop))) : new Border()),
             SetupRow("Phone", Caption(paired ? "Paired" : "Unpaired", paired ? Good : Dim), BoardControls.Action("Pair", () => navigate("Pair phone"))),
             SetupRow("Assistant", Caption(assistant ? "Configured" : "Unconfigured", assistant ? Good : Dim), BoardControls.Action("Set up", () => navigate("Assistant")))));
@@ -230,15 +235,15 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<F
         return row;
     }
 
-    private async Task Login(StoredCharacter? pilot = null)
+    private async Task Login(StoredCharacter pilot)
     {
         if (data.Demo || _signingIn) return;
         _signingIn = true;
         try
         {
             var sso = data.Get<EveSsoService>();
-            var login = await Task.Run(() => pilot is null ? sso.BeginLogin()
-                : sso.BeginLogin(pilot.CharacterId, pilot.Scopes.Concat(SsoOptions.WithScopeDependencies([ShipScope]))), stop);
+            var login = await Task.Run(() => sso.BeginLogin(pilot.CharacterId, pilot.Scopes.Concat(SsoOptions.WithScopeDependencies([ShipScope])),
+                expectedGrant: pilot.GrantId), stop);
             if (stop.IsCancellationRequested) return;
             feedback(login.BrowserOpened ? "CCP sign-in pending" : login.Url);
             var result = await login.Completion.WaitAsync(stop);

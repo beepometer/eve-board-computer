@@ -34,6 +34,9 @@ internal sealed partial class BoardWindow
             case "timers-contract-expired":
                 _timers!.OpenContract(BoardSample.Contract(_data.Now) with { Expires = _data.Now.AddMinutes(-3) });
                 break;
+            case "trading-ship-orders":
+                Navigate("Order exceptions");
+                break;
             case "timers-order":
             case "timers-order-alt":
                 OpenEvent(new Alert(_data.Now, 1, "market", "", RuleId: "market.undercut",
