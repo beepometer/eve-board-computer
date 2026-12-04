@@ -7,6 +7,33 @@ namespace EveBoardComputer.Tests.Desktop;
 public sealed class AssistantSetupTests
 {
     [Fact]
+    public async Task CopiedCommandInvokesTheLauncherInPowerShell()
+    {
+        var directory = Directory.CreateTempSubdirectory("evebc's $command ");
+        try
+        {
+            var launcher = Path.Combine(directory.FullName, "eve-board-computer-mcp.cmd");
+            File.WriteAllText(launcher, "@echo off\r\necho launched\r\n");
+            var command = AssistantSetup.ForLaunch(true, "", null, launcher);
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command", command.ShellText })
+                start.ArgumentList.Add(argument);
+            using var process = Process.Start(start)!;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+            try { await process.WaitForExitAsync(timeout.Token); }
+            finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            Assert.True(process.ExitCode == 0, await errors);
+            Assert.Equal("launched", (await output).Trim());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task CodexCmdShim_PreservesSpacesAndShellCharactersInPaths()
     {
         var directory = Directory.CreateTempSubdirectory("evebc CLI & test ");

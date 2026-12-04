@@ -40,10 +40,14 @@ internal static class DesktopHost
 
     private static int Interactive(IHost host) => DesktopInstance.Run("EveBoardComputer",
         () => Dispatcher.UIThread.Post(() => (Application.Current as BoardApplication)?.Reveal()),
-        () =>
+        listen =>
         {
             host.StartAsync().GetAwaiter().GetResult();
-            try { return Builder(host).UsePlatformDetect().StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown); }
+            try
+            {
+                return Builder(host).UsePlatformDetect().AfterSetup(_ => listen())
+                    .StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
+            }
             finally { host.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
         });
 }

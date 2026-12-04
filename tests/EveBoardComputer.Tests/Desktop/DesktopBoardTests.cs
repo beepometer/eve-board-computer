@@ -1,13 +1,16 @@
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Headless;
+using Avalonia.Interactivity;
 using Avalonia.Themes.Fluent;
 using Avalonia.VisualTree;
 using EveBoardComputer.Tests.Computer.Replay;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Desktop;
 using EveBoardComputer.Services;
+using Microsoft.Extensions.Hosting;
 using SkiaSharp;
 
 namespace EveBoardComputer.Tests.Desktop;
@@ -90,24 +93,28 @@ public sealed class DesktopBoardTests
     }
 
     [Fact]
-    public async Task SecondLaunchSignalsTheOwnerAndDoesNotStartAnotherEngine()
+    public async Task SecondLaunchDuringStartupRevealsOnlyAfterTheOwnerIsReady()
     {
         var name = "eb" + Guid.NewGuid().ToString("N")[..8];
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var show = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var show = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var start = new ManualResetEventSlim();
         using var quit = new ManualResetEventSlim();
-        var first = Task.Run(() => DesktopInstance.Run(name, () => show.TrySetResult(), () =>
+        var first = Task.Run(() => DesktopInstance.Run(name, () => show.TrySetResult(start.IsSet), listen =>
         {
             ready.SetResult();
+            if (!start.Wait(TimeSpan.FromSeconds(15))) return -1;
+            listen();
             return quit.Wait(TimeSpan.FromSeconds(15)) ? 1 : -1;
         }));
         try
         {
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(0, DesktopInstance.Run(name, () => { }, () => throw new Exception("Second engine started")));
-            await show.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, DesktopInstance.Run(name, () => { }, _ => throw new Exception("Second engine started")));
+            start.Set();
+            Assert.True(await show.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         }
-        finally { quit.Set(); }
+        finally { start.Set(); quit.Set(); }
         Assert.Equal(1, await first);
     }
 
@@ -117,6 +124,43 @@ public sealed class DesktopBoardTests
     public sealed class DesktopTestApplication : Application
     {
         public override void Initialize() => Styles.Add(new FluentTheme());
+    }
+
+    [LinuxFact]
+    public async Task LinuxBoardCanQuitWithoutATray()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopBoardTests));
+        await session.Dispatch(() =>
+        {
+            using var replay = new ReplayEngine(Now, new());
+            using var host = new ReplayHost(replay.Services);
+            using var lifetime = new ClassicDesktopStyleApplicationLifetime { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var application = new BoardApplication(host) { ApplicationLifetime = lifetime };
+            bool exited = false;
+            lifetime.Exit += (_, _) => exited = true;
+            application.OnFrameworkInitializationCompleted();
+            var window = lifetime.MainWindow!;
+            try
+            {
+                application.Reveal();
+                var quit = Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Quit"));
+                quit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(exited);
+            }
+            finally
+            {
+                if (!exited) lifetime.Shutdown();
+                if (window.IsVisible) window.Close();
+            }
+        }, CancellationToken.None);
+    }
+
+    private sealed class ReplayHost(IServiceProvider services) : IHost
+    {
+        public IServiceProvider Services => services;
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public void Dispose() { }
     }
 
     [Fact]
@@ -185,5 +229,13 @@ public sealed class DesktopBoardTests
             }
         }
         finally { temp.Delete(true); }
+    }
+}
+
+internal sealed class LinuxFactAttribute : FactAttribute
+{
+    public LinuxFactAttribute()
+    {
+        if (!OperatingSystem.IsLinux()) Skip = "Requires Linux.";
     }
 }

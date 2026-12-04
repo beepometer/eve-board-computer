@@ -41,7 +41,11 @@ case ${1:-install} in
         cp -R -- "$source_dir/." "$stage/"
         rm -rf -- "$app_dir"
         mv -- "$stage" "$app_dir"
-        ln -sfnT -- "$app_dir/eve-board-computer" "$bin"
+        if [[ ! -e "$bin" && ! -L "$bin" ]]; then
+            ln -sT -- "$app_dir/eve-board-computer" "$bin"
+        elif [[ $(readlink -- "$bin" 2>/dev/null || true) != "$app_dir/eve-board-computer" ]]; then
+            printf 'Kept existing command: %s\n' "$bin" >&2
+        fi
         install -m 644 -- "$app_dir/$id.png" "$icon"
 
         exec_path=$(desktop_exec_path "$app_dir/eve-board-computer")

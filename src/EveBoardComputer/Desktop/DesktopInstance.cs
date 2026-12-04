@@ -4,7 +4,7 @@ namespace EveBoardComputer.Desktop;
 
 internal static class DesktopInstance
 {
-    internal static int Run(string name, Action show, Func<int> start)
+    internal static int Run(string name, Action show, Func<Action, int> start)
     {
         using var single = new Mutex(true, OperatingSystem.IsWindows() ? @"Local\" + name + "Desktop"
             : $"{name}Desktop-{Environment.UserName}", out var first);
@@ -22,12 +22,19 @@ internal static class DesktopInstance
             return 0;
         }
 
+        // Let the OS queue activations during startup. Call show only once Avalonia is ready.
+        using var server = signal is null ? new NamedPipeServerStream(pipe, PipeDirection.In, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly) : null;
         using var stop = new CancellationTokenSource();
-        var listener = signal is null ? ListenAsync(pipe, show, stop.Token) : Task.CompletedTask;
-        var wait = signal is null ? null : ThreadPool.RegisterWaitForSingleObject(signal, (_, _) => show(), null, -1, false);
+        var listener = Task.CompletedTask;
+        RegisteredWaitHandle? wait = null;
         try
         {
-            return start();
+            return start(() =>
+            {
+                if (server is not null) listener = ListenAsync(server, show, stop.Token);
+                else wait = ThreadPool.RegisterWaitForSingleObject(signal!, (_, _) => show(), null, -1, false);
+            });
         }
         finally
         {
@@ -37,12 +44,10 @@ internal static class DesktopInstance
         }
     }
 
-    private static async Task ListenAsync(string pipe, Action show, CancellationToken stop)
+    private static async Task ListenAsync(NamedPipeServerStream server, Action show, CancellationToken stop)
     {
         try
         {
-            using var server = new NamedPipeServerStream(pipe, PipeDirection.In, 1, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             while (!stop.IsCancellationRequested)
             {
                 await server.WaitForConnectionAsync(stop).ConfigureAwait(false);
