@@ -374,27 +374,6 @@ public sealed class AbyssTests
     }
 
     [SdeFact]
-    public void HudCapacitorCalibrationSurvivesSupplyChangesButRequiresSameCapacity()
-    {
-        var (sde, dogma) = Data.Value;
-        var parsed = FitParser.Parse("[Rifter, fixture]\nSmall Ancillary Shield Booster, Navy Cap Booster 50", sde, dogma);
-        var (engine, context) = AllFive(parsed, sde, dogma);
-        var charge = parsed.Modules[0].ChargeTypeId!.Value;
-        var seed = AbyssLoadout.Capture(context, engine, "frigate", new Dictionary<long, int> { [charge] = 10 });
-        var changedSupply = context with { Fit = parsed with { Modules = [parsed.Modules[0] with { LoadedQuantity = 2 }] } };
-        var restocked = AbyssLoadout.Capture(changedSupply, engine, "frigate", new Dictionary<long, int> { [charge] = 5 });
-        var batteryFit = FitParser.Parse("[Rifter, fixture]\nSmall Cap Battery II", sde, dogma);
-        var (batteryEngine, batteryContext) = AllFive(batteryFit, sde, dogma);
-        var battery = AbyssLoadout.Capture(batteryContext, batteryEngine, "frigate");
-
-        var profile = new AbyssHudProfile(1, Guid.NewGuid(), 380, 250, .5, .5, 85, 6, seed.CapacitorKey, false);
-        var region = profile.Region(380, 250)!.Value;
-        Assert.NotEqual(seed.Key, restocked.Key);
-        Assert.Equal(6, profile.ForRegion(region, restocked.CapacitorKey).Classic!.CapacitorSpokes);
-        Assert.Null(profile.ForRegion(region, battery.CapacitorKey).Classic!.CapacitorSpokes);
-    }
-
-    [SdeFact]
     public void PinnedSleeperRoomMatchesProbeAndSharedCatalog()
     {
         var (sde, dogma) = Data.Value;
@@ -1153,6 +1132,13 @@ public sealed class AbyssTests
             Assert.Equal(5, result.GetProperty("comparisons")[0].GetProperty("observed_in_hp_s").GetDouble());
             Assert.Equal(70, result.GetProperty("observed_min_armor_pct").GetDouble());
             Assert.False(result.TryGetProperty("observed_min_hull_pct", out _));
+            Assert.Equal("pilot_samples", result.GetProperty("hp_source").GetString());
+            var logOnly = JsonSerializer.SerializeToElement(
+                AbyssReview.Compare(logs, "fixture", input with { Samples = null }, [], "Test Pilot"), CompactJson.Options);
+            Assert.Equal("reviewed", logOnly.GetProperty("status").GetString());
+            Assert.Equal(5, logOnly.GetProperty("comparisons")[0].GetProperty("observed_in_hp_s").GetDouble());
+            Assert.Equal("unknown", logOnly.GetProperty("hp_source").GetString());
+            Assert.False(logOnly.TryGetProperty("observed_min_armor_pct", out _));
             Assert.Equal("prediction_mismatch", JsonSerializer.SerializeToElement(
                 AbyssReview.Compare(logs, "wrong", input, [], null)).GetProperty("status").GetString());
         }

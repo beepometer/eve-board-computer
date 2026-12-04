@@ -18,6 +18,7 @@ internal sealed partial class MainWindow
     internal void ShowFirstRunDemo(bool failed, bool ready = false)
     {
         _demoFirstRun = true;
+        _demoFullInbox = false;
         _demoDataFailed = failed;
         _demoDataReady = ready;
         ShowPage("Ship");
@@ -26,6 +27,7 @@ internal sealed partial class MainWindow
     internal void ShowConnectedDemo(bool quiet = false, bool docked = false, bool undockCharge = false, bool singleOrder = false)
     {
         _demoFirstRun = false;
+        _demoFullInbox = false;
         _demoQuietShip = quiet;
         _demoDockedShip = docked;
         _demoUndockCharge = undockCharge;

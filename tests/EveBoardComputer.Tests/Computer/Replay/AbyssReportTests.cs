@@ -40,7 +40,6 @@ public sealed class AbyssReportTests
         Assert.Equal("unavailable_ship_lost", report.Cargo.Status);
         Assert.Null(report.Clock.UsedS);
         Assert.Equal(1197.33, report.Clock.UsedLowerBoundS);
-        Assert.Empty(report.Samples);
 
         Assert.Collection(report.Rooms,
             first =>
@@ -145,7 +144,9 @@ public sealed class AbyssReportTests
         var me = replay.Get<CharacterDataService>();
         using var result = JsonDocument.Parse(await AbyssTools.LastRun(reader, me, runIndex: 1));
         Assert.Equal(1, result.RootElement.GetProperty("run_index").GetInt32());
-        Assert.Equal(0, result.RootElement.GetProperty("report").GetProperty("samples").GetArrayLength());
+        var projectedReport = result.RootElement.GetProperty("report");
+        Assert.True(projectedReport.TryGetProperty("Clock", out _));
+        Assert.False(projectedReport.TryGetProperty("samples", out _));
         var room = result.RootElement.GetProperty("rooms")[2];
         Assert.Equal(67, room.GetProperty("Combat").GetProperty("CombatS").GetDouble());
         Assert.True(room.GetProperty("detail_fields").TryGetProperty("/rooms/2/Combat/Ewar", out _));
@@ -177,8 +178,6 @@ public sealed class AbyssReportTests
 
         var reader = new AbyssHistory(replay.Get<ComputerOptions>());
         Assert.Equal((entry, 2, transfer), reader.ActiveRun(Pilot, transfer.AddSeconds(10)));
-        var sample = new AbyssReportSample(transfer.AddSeconds(1), ShieldPct: 81);
-        reader.AppendReportSamples(Pilot, entry, [sample]);
         var deadline = entry.AddSeconds(1200);
         Assert.Null(reader.ActiveRun(Pilot, deadline));
         reader.MarkIdle(Pilot, deadline);
@@ -190,7 +189,6 @@ public sealed class AbyssReportTests
         Assert.Equal("completed", saved.Outcome);
         Assert.Equal(1199, saved.Report!.Clock.UsedS);
         Assert.Equal(new long[] { 10, 20 }, saved.Report.Rooms.Select(room => room.Combat.LoggedDamageTaken));
-        Assert.Equal(sample, Assert.Single(saved.Report.Samples));
         Assert.Null(reader.ActiveRun(Pilot, deadline));
     }
 

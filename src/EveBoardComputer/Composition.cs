@@ -239,17 +239,6 @@ public static class Composition
         services.AddBoardFeature<RouteFeature>();
         services.AddBoardFeature<ChatIntelFeature>();
         services.AddBoardFeature<GameLogFeature>();
-#if WINDOWS
-        if (host == "tray" && builder.Configuration.AbyssEnabled())
-        {
-            services.AddSingleton(sp => new AbyssHudSampler(sp.GetRequiredService<ComputerOptions>(),
-                sp.GetRequiredService<AbyssHistory>(), sp.GetRequiredService<GameLogFeature>().HudState,
-                sp.GetRequiredService<TimeProvider>(), () => new Tray.WindowsAbyssHudSource(sp.GetRequiredService<TimeProvider>(),
-                    sp.GetRequiredService<ILogger<Tray.WindowsAbyssHudSource>>()),
-                () => Services.Abyss.Hud.WindowsHudOcr.TryCreate()));
-            services.AddBoardFeature<AbyssHudSampler>();
-        }
-#endif
         services.AddBoardFeature<WatchersFeature>();
         services.AddBoardFeature<ContractWatchFeature>();
         services.AddBoardFeature<ContractPrefetchFeature>();

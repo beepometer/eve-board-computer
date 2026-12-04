@@ -247,7 +247,7 @@ public static class AbyssTools
             prediction_id = fingerprint,
             data = new { sde = sde.Build, rooms_sde = pack.SdeBuild, rooms_revision = pack.Revision },
             resolutions = FitInput.Notes(context.Resolutions),
-            review = review is null ? null : AbyssReview.Compare(logs, fingerprint, review, scenarios, context.Listener, history, pilot)
+            review = review is null ? null : AbyssReview.Compare(logs, fingerprint, review, scenarios, context.Listener)
         }, CompactJson.Options);
         var output = PageAssessment(assessment, page, detail);
         predictions?.Remember(fingerprint, requestKey, warnings, assessment);
@@ -346,7 +346,7 @@ public static class AbyssTools
                 run = AbyssRunReview.From(saved),
                 report = report is null ? null : new
                 {
-                    report.Clock, report.Combat, report.Loss, report.Cargo, samples = report.Samples,
+                    report.Clock, report.Combat, report.Loss, report.Cargo,
                     fit = saved.Fit is { } fit ? new { fit.Hull, fit.Trace, fit.Build, saved.Mode, fit.AssetSnapshotAt, fit.ChargeSnapshotAt } : null,
                     timing_evidence = AbyssRunReport.TimingEvidence,
                     kill_evidence = AbyssRunReport.KillEvidence,
@@ -354,7 +354,7 @@ public static class AbyssTools
                     model_evidence = AbyssReportModel.Evidence
                 },
                 rooms = report?.Rooms
-            }, page, detail, collection: "rooms", preview: ["/run/Rooms", "/report/samples"],
+            }, page, detail, collection: "rooms", preview: ["/run/Rooms"],
                 projectRow: ProjectRow, projectDetailRow: ProjectRow));
 
             static object ProjectRow(JsonElement row, string path) => row.ValueKind == JsonValueKind.Object

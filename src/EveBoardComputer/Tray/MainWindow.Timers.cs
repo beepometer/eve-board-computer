@@ -8,10 +8,12 @@ namespace EveBoardComputer.Tray;
 internal sealed partial class MainWindow
 {
     private bool _history;
+    private bool _demoFullInbox;
     private Alert? _timerEvent;
 
-    internal void ShowTimers(bool history = false)
+    internal void ShowTimers(bool history = false, bool fullDemo = false)
     {
+        _demoFullInbox = _computer.IsDemo && fullDemo;
         _history = history;
         _timerEvent = null;
         _contract = null;

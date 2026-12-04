@@ -19,8 +19,8 @@ internal sealed partial class MainWindow
                 [new(1, "Demo Pilot", 1, "Large Skill Injector", "Jita IV - Moon 4", "Undercut", 921_500_000, 919_900_000,
                     now.AddMinutes(-4), now.AddDays(1), now.AddMinutes(-2), now.AddMinutes(-2), now.AddMinutes(3), "ready")]),
             new(2, "Demo Trader", now.UtcDateTime.AddMinutes(-7), "ready",
-                [new(2, "Demo Trader", 6, "Nanite Repair Paste", "Jita IV - Moon 4", "Outbid", 38_500, null,
-                    now.AddMinutes(-12), now.AddDays(2), now.AddMinutes(-7), now.AddMinutes(-7), now.AddMinutes(-2), "stale")])
+                [new(2, "Demo Trader", 6, "Nanite Repair Paste", "Jita IV - Moon 4", "Outbid", 38_500, 38_510,
+                    now.AddMinutes(-12), now.AddDays(2), now.AddMinutes(-7), now.AddMinutes(-7), now.AddMinutes(3), "ready")])
         ];
         return _demoSingleOrder ? [checks[1]] : checks;
     }
@@ -29,16 +29,32 @@ internal sealed partial class MainWindow
     {
         if (!_computer.IsDemo) return _computer.Feature<WatchersFeature>()?.Deadlines() ?? [];
         if (_computer.Config is not { Enabled: true, Watchers: true }) return [];
+        WatchersFeature.Deadline[] idle = _demoFullInbox
+            ? [new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")] : [];
+        WatchersFeature.DeadlineCheck[] industry = _demoFullInbox
+            ? [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)])] : [];
         return
         [
             new(1, "Demo Pilot", [new("Skills", now, now, "ready", [new("training", now.AddHours(6))]),
-                new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"),
-                    new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")])]),
-            new(2, "Demo Trader", [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)]),
-                new("Contracts", now, now, "ready", [new("contract_due", now.AddHours(4), Subject: "Jita delivery")]),
+                new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"), .. idle])]),
+            new(2, "Demo Trader", [.. industry,
+                new("Contracts", now, now, "ready", [new("contract_due", now.AddMinutes(48), Subject: "Jita delivery")]),
                 new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
                 new("Skills", now, now.AddMinutes(-42), "stale", []),
                 new("PI", default, null, "permission_required", [])])
+        ];
+    }
+
+    private ContractWatchFeature.PilotMatches[] InboxContractMatches(DateTime now)
+    {
+        if (!_computer.IsDemo) return _computer.Feature<ContractWatchFeature>()?.Matches() ?? [];
+        if (!_demoFullInbox || _computer.Config is not { Enabled: true, Watchers: true }) return [];
+        return
+        [
+            new(1, "Demo Pilot", now.AddMinutes(-10), "ready",
+                [Demo<ContractMatch>("contract")]),
+            new(2, "Demo Trader", null, "partial",
+                [Demo<ContractMatch>("contract-partial")])
         ];
     }
 
@@ -49,18 +65,7 @@ internal sealed partial class MainWindow
         var active = _computer.Summary.Active;
         var deadlines = InboxDeadlines(now);
         var orders = InboxTradingChecks();
-        var matches = _computer.Feature<ContractWatchFeature>()?.Matches() ?? [];
-        if (_computer.IsDemo && config is { Enabled: true, Watchers: true })
-        {
-            matches =
-            [
-                new(1, "Demo Pilot", now.AddMinutes(-10), "ready",
-                    [Demo<ContractMatch>("contract")]),
-                new(2, "Demo Trader", null, "partial",
-                    [Demo<ContractMatch>("contract-partial")])
-            ];
-        }
-
+        var matches = InboxContractMatches(now);
         var hasPilots = Characters().Count > 0;
         var minute = now.Ticks / TimeSpan.TicksPerMinute;
         var key = _computer.IsDemo ? $"demo:{config.Enabled}:{config.Watchers}:{minute}"
@@ -78,9 +83,9 @@ internal sealed partial class MainWindow
         else if (!hasPilots)
             deadlineCard.Controls.Add(Caption("No pilots"));
         else if (!config.Enabled)
-            Recovery("Board paused", "Resume board", c => c.Enabled = true);
+            Recovery("Resume board", c => c.Enabled = true);
         else if (!config.Watchers)
-            Recovery("Checks off", "Enable checks", c => c.Watchers = true);
+            Recovery("Enable checks", c => c.Watchers = true);
         else if (checks.Length == 0)
             deadlineCard.Controls.Add(Caption("Awaiting checks"));
         else
@@ -162,12 +167,12 @@ internal sealed partial class MainWindow
         into.ResumeLayout();
         if (focused is not null) into.Controls.Find(focused, true).FirstOrDefault()?.Focus();
 
-        void Recovery(string status, string label, Action<ComputerConfig> change)
+        void Recovery(string label, Action<ComputerConfig> change)
         {
-            deadlineCard.Controls.Add(Row(Caption(status), Action(label, () =>
+            deadlineCard.Controls.Add(Action(label, () =>
             {
                 if (Set(change)) RefreshView();
-            }, primary: true)));
+            }, primary: true));
         }
     }
 

@@ -68,9 +68,6 @@ public sealed class CompositionTests
             Assert.Equal(abyssEnabled, Has<AbyssHistory>(b.Services));
             Assert.Equal(abyssEnabled, Has<AbyssPredictions>(b.Services));
             Assert.Equal(abyssEnabled, Has<AbyssTelemetry>(b.Services));
-#if WINDOWS
-            Assert.Equal(abyssEnabled, Has<AbyssHudSampler>(b.Services));
-#endif
             using (var sp = b.Services.BuildServiceProvider())
             {
                 // Constructing starts nothing: the features only run once the engine is active
@@ -78,12 +75,9 @@ public sealed class CompositionTests
                 var features = sp.GetServices<IBoardFeature>().ToList();
                 string[] expected = [
                     "speech", "position", "killfeed", "hazard", "route", "chat", "gamelog",
-#if WINDOWS
-                    "abyss HUD",
-#endif
                     "watchers", "contracts", "contract prefetch", "briefing", "modules", "trust", "assistant", "assistant watches"
                 ];
-                Assert.Equal(expected.Where(name => abyssEnabled || name != "abyss HUD"), features.Select(f => f.Name));
+                Assert.Equal(expected, features.Select(f => f.Name));
                 Assert.Same(sp.GetRequiredService<GameLogFeature>(), features.OfType<GameLogFeature>().Single());
                 Assert.Same(sp.GetRequiredService<PilotTracker>(), sp.GetRequiredService<IPilotContext>());
                 Assert.Same(computer.Settings, sp.GetRequiredService<SettingsStore>());

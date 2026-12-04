@@ -274,7 +274,7 @@ internal sealed partial class MainWindow
         grid.SelectionChanged += (_, _) => { if (!updatingRows) UpdateActions(); };
         grid.CellPainting += PaintOrderCell;
         grid.HandleCreated += (_, _) => QueueOrderRowSizing();
-        grid.ColumnWidthChanged += (_, _) => { if (!updatingRows) QueueOrderRowSizing(); };
+        grid.ColumnWidthChanged += (_, _) => QueueOrderRowSizing();
         Task SetOrderFilter(bool all)
         {
             _allOrders = all;
@@ -536,6 +536,7 @@ internal sealed partial class MainWindow
             tradesGrid.Visible = closedGrid.Visible = false;
             performanceFooter.Visible = trades;
             opportunities.Visible = trading;
+            picker.Margin = new Padding(0, 0, trading ? 0 : _updating ? 8 : Px(8), 0);
             refresh.Visible = !trading;
             footer.Visible = !trading;
             var footerHeight = trading ? 0 : orders ? 96 : trades ? 44 : 0;
@@ -635,7 +636,6 @@ internal sealed partial class MainWindow
                     ? "Orders unavailable" : review?.Orders.Count > 0 ? "No orders need review" : "No open orders";
                 if (shown.Length > 0)
                 {
-                    QueueOrderRowSizing();
                     grid.CurrentCell = _locatingTradingOrder && index < 0 ? null : grid.Rows[Math.Max(0, index)].Cells[0];
                     if (grid.CurrentCell is null) grid.ClearSelection();
                     if (previous >= 0 && previous < shown.Length && index >= previous)
@@ -647,18 +647,19 @@ internal sealed partial class MainWindow
                 grid.ResumeLayout();
                 updatingRows = false;
             }
+            QueueOrderRowSizing();
             UpdateActions();
         }
 
         void QueueOrderRowSizing()
         {
-            // Fill columns can resize several times in one layout pass. Apply row heights after it.
-            if (!grid.IsHandleCreated || rowSizingQueued || resizingRows || grid.Rows.Count == 0) return;
+            // Fill columns can change during layout. Resize rows once their widths have settled.
+            if (!grid.IsHandleCreated || rowSizingQueued || resizingRows || updatingRows || grid.Rows.Count == 0) return;
             rowSizingQueued = true;
             grid.BeginInvoke(() =>
             {
                 rowSizingQueued = false;
-                if (!grid.IsDisposed) SizeOrderRows();
+                if (!grid.IsDisposed && grid.IsHandleCreated && grid.Rows.Count > 0) SizeOrderRows();
             });
         }
 
@@ -676,12 +677,12 @@ internal sealed partial class MainWindow
                         var cell = row.Cells[i];
                         if (cell.Tag is not OrderCell detail) continue;
                         var width = grid.Columns[i].Width - Px(16);
-                        if (width < Px(24)) continue; // The column is still being laid out.
+                        if (width < Px(24)) continue;
                         var top = TextHeight(graphics, (string?)cell.Value, Theme.Body, width);
                         var bottom = TextHeight(graphics, detail.Bottom, Theme.Small, width);
                         height = Math.Max(height, top + bottom + Px(8));
                     }
-                    row.Height = height;
+                    if (row.Height != height) row.Height = height;
                 }
             }
             finally { resizingRows = false; }
@@ -839,7 +840,7 @@ internal sealed partial class MainWindow
     private static ComboBox TradingPicker(string label, int width) => new()
     {
         AccessibleName = label, Width = width, DropDownStyle = ComboBoxStyle.DropDownList,
-        FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 0, 8, 0)
+        Margin = new Padding(0, 0, 8, 0)
     };
 
     private DataGridView OrdersGrid()
@@ -910,7 +911,7 @@ internal sealed partial class MainWindow
 
     private DataGridView ReadOnlyGrid(int rowHeight)
     {
-        var grid = new DataGridView
+        var grid = new WholeRowGrid
         {
             Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
             AllowUserToResizeColumns = false, AllowUserToResizeRows = false, RowHeadersVisible = false,
@@ -1051,8 +1052,7 @@ internal sealed partial class MainWindow
             [
                 Row(1, "Large Skill Injector", false, 921_500_000m, 919_900_000m, 8, 29, TradingOrderStatus.Undercut,
                     basis: 6_100_000_000m, ahead: 34),
-                Row(6, "Nanite Repair Paste", true, 38_500m, null, 1_000, 51, TradingOrderStatus.Outbid,
-                    TradingBookCoverage.Stale, alt: true)
+                Row(6, "Nanite Repair Paste", true, 38_500m, 38_510m, 1_000, 51, TradingOrderStatus.Outbid, alt: true, ahead: 2800)
             ],
             "review" or "buy" or "basis" =>
             [

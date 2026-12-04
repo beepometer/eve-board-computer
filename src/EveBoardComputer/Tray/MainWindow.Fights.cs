@@ -12,6 +12,7 @@ internal sealed partial class MainWindow
     private const string LastAbyssRunLabel = "Last Abyss run (alpha)";
     private string? _reviewId;
     private bool _showAbyssRun;
+    private bool _demoFightOverflow;
 
     internal void ShowLastAbyssRun()
     {
@@ -58,6 +59,13 @@ internal sealed partial class MainWindow
     internal void OpenFights() => ShowFight(null);
     internal void ShowPartialReviewDemo() => ShowFight("fight-partial");
 
+    internal void ShowFightScrollDemo()
+    {
+        _demoFightOverflow = true;
+        ShowFight(null);
+        _demoFightOverflow = false;
+    }
+
     private void ShowFight(string? id)
     {
         _reviewId = id;
@@ -87,6 +95,13 @@ internal sealed partial class MainWindow
         var trust = _computer.Feature<TrustFeature>();
         var characters = Characters();
         var demos = _computer.IsDemo ? DemoFightReviews() : [];
+        if (_computer.IsDemo && _demoFightOverflow)
+        {
+            var encounter = demos[^1];
+            demos = [.. demos,
+                encounter with { Id = "fight-dal", System = "Dal", At = encounter.At.AddHours(-1) },
+                encounter with { Id = "fight-siseide", System = "Siseide", At = encounter.At.AddHours(-2) }];
+        }
         FightReview? Load(string id) => _computer.IsDemo ? demos.FirstOrDefault(f => f.Id == id) : trust?.Review(id);
         string PilotName(long? id, string? name) => name ?? characters.FirstOrDefault(c => c.CharacterId == id)?.Name ?? "—";
 
@@ -123,12 +138,13 @@ internal sealed partial class MainWindow
             RenderDetails(row.Id, row);
         };
         _refreshPage = Update;
-        Update();
         return page;
 
         void Update()
         {
             var rows = FightEncounters(demos);
+            var visibleRows = Math.Min(rows.Length, 3);
+            encounters.Height = encounters.ColumnHeadersHeight + encounters.RowTemplate.Height * visibleRows;
             if (initialized && rows.SequenceEqual(previous))
             {
                 var selected = _reviewId ?? rows.FirstOrDefault()?.Id;
@@ -139,8 +155,6 @@ internal sealed partial class MainWindow
             previous = rows;
             var id = _reviewId ?? rows.FirstOrDefault()?.Id;
             encounters.Visible = rows.Length > 0;
-            var gridHeight = 32 + 25 * Math.Min(rows.Length, 3);
-            encounters.Height = _updating ? gridHeight : Px(gridHeight);
             rebuilding = true;
             encounters.SuspendLayout();
             try
@@ -184,12 +198,11 @@ internal sealed partial class MainWindow
                 refreshDebrief = AddFightDetails(details, fight with { Pilot = PilotName(fight.PilotId, fight.Pilot) }, board);
             else
                 details.Controls.Add(Column(card: true).Also(card => card.Controls.Add(Caption(id is null ? "No encounters" : "Encounter unavailable"))));
-            if (!_updating)
-                foreach (Control child in details.Controls)
-                {
-                    child.Scale(new SizeF(S, S));
-                    Theme.Apply(child);
-                }
+            foreach (Control child in details.Controls)
+            {
+                child.Scale(new SizeF(S, S));
+                Theme.Apply(child);
+            }
             details.ResumeLayout();
         }
     }

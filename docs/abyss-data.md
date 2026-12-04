@@ -200,7 +200,7 @@ for the next older run, or pass its `run_start` as `start` to keep selecting
 the same run as newer ones arrive. The `rooms` table includes observed
 boundaries, minimum NPC counts, rates and model status. Follow the JSON
 Pointers in `detail_fields` for combat rows, neutralizer events, model cases,
-cargo and samples. For example, `/rooms/0/Combat/Incoming` shows first-room
+and cargo. For example, `/rooms/0/Combat/Incoming` shows first-room
 damage by source. Pass the same detail path and run start with `next_cursor`
 when continuing a page. The live observation is available before the
 post-run report exists.
@@ -252,12 +252,8 @@ resolves the shared Karybdis Tyrannos and Scylla Tyrannos combat-log names
 against the CCP Drifter types in each candidate roster. Tier, weather and
 trace evidence still constrain the candidates.
 
-The report has an empty `samples` collection for timestamped HUD values.
-A future sampler can append samples for a pilot and run start via
-`AbyssHistory.AppendReportSamples`. The engine can restore the current entry
-and current room start through `ActiveRun` after a restart. Its room index
-is zero when the room number is unknown. Percent fields use the 0–100 scale.
-Individual missing sample fields stay unknown.
+The engine restores the current entry and room start after a restart. Its room
+index is zero when the room number is unknown.
 
 Personal history reports recorded outcomes in the requested tier and
 weather, with a separate count of confirmed solo runs matching the loadout.
@@ -382,26 +378,6 @@ listed 47 T0 Angel rooms with one enemy apiece. Elite Lucifer Dramiel
 47. The T0 lookup checks that single-enemy condition before adding the
 roster. Its observed weather and entry class remain unspecified.
 [QSNA statistics](https://www.qsna.eu/api/eve/custom/abyss/stats)
-
-## Abyss HUD samples
-
-The Windows tray checks the followed pilot's open recorder run every 2.5 seconds. **Record Abyss HUD** in Settings → Characters controls sampling. The Windows default is on. Capture starts with the local run recorder, including after a Board restart, and stops on exit, loss, the 20-minute deadline, a change of pilot, window loss or shutdown. The tray matches the EVE window's pilot title and process and copies only the calibrated region in physical client pixels. It leaves window focus and game input to the pilot. Minimized, covered, unfocused, off-screen and uncalibrated ticks produce gaps.
-
-The sampler writes `abyss-hud/<pilotId>/<runStartUtcTicks>.jsonl` under the Board data folder. Each file has metadata, timestamped ticks and stop or resume records. Ticks carry UTC, monotonic elapsed time, capture and parse timings, quality, calibration revision, and any visible readings. The tray flushes every four ticks, on a room change and at stop. It resumes after an incomplete trailing line and retains up to 32 sidecars per pilot with a 512 KiB limit per file. Late exit or killmail evidence clips ticks to the corrected run interval. The files contain no stored frames, window titles or raw OCR text.
-
-The run report includes observed shield, armor, hull, capacitor and speed, attributed to `abyss_hud`. Percentages use 0–100 and speed uses m/s. Missing readings are omitted and observed zero is preserved. A review with matching prediction, pilot, gamelog, listener and time window can use the armor and hull samples. It reports per-room HUD counts and sampled minima when gates are supplied. Sampled minima can miss lower values between ticks. Existing pilot anchor readings use 0–1 at ingestion. HUD values have heuristic visual confidence scores.
-
-### Calibrate from saved client frames
-
-Extract physical client-area frames with the title bar and desktop cropped out. Use a clear frame from the classic HUD, mark the center and outer radius of the medallion in pixels, and pass the frame's basename as the seed. The entire folder is evaluated offline. Frames at a different size yield gaps. Recalibrate after changing the HUD layout or client size. Preview HUD layouts require a separate reader profile.
-
-```powershell
-dotnet .\eve-board-computer.dll --calibrate-abyss-hud <pilotId> "C:\Tools\eve-wtbyss-frames\<utc>" <HHmmss_fff.jpg> <x> <y> <radius>
-```
-
-The standalone Windows executable accepts the same arguments. The command writes a versioned `abyss-hud/<pilotId>/profile.json` in the configured Board data folder after the seed passes validation. Add `--samples` to print one JSON line per frame for comparison with visible gauge values.
-
-For capacitor, add `--capacitor <spokes> <fitRunStartUtcTicks>` and use a seed with a visibly full gauge. The supplied run must have a recorded fit. Live capacitor values require that fit key and a readable cell pattern. An all-dark capacitor yields a gap. Add `--speed-ocr` to enable English Windows OCR on the speed readout. Missing recognition yields a gap. Microsoft documents package identity as a requirement for supported desktop OCR use. [Windows OCR documentation](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr)
 
 ## Tactical simulation and public-run calibration
 

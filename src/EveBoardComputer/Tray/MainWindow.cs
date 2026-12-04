@@ -13,7 +13,10 @@ namespace EveBoardComputer.Tray;
 
 internal sealed partial class MainWindow : Form
 {
-    private const int PageWidth = 632;
+    private const int PageWidth = 680;
+    private const int NavigationWidth = 132;
+    private const int ScrollGutter = 20;
+    private const int PageInset = 18;
     private readonly IServiceProvider _services;
     private readonly BoardComputer _computer;
     private readonly AbyssHistory? _abyssHistory;
@@ -61,6 +64,7 @@ internal sealed partial class MainWindow : Form
         try { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!); } catch (ArgumentException) { }
         Controls.Add(_content);
         Controls.Add(_nav);
+        _content.SizeChanged += (_, _) => LayoutContent();
         Theme.Apply(this);
         _refresh.Tick += (_, _) =>
         {
@@ -81,13 +85,27 @@ internal sealed partial class MainWindow : Form
     internal void InitializeView()
     {
         ClientSize = Px(new Size(888, 608));
-        MinimumSize = Px(new Size(864, 536));
         if (StartPosition == FormStartPosition.CenterScreen) CenterToScreen();
         BuildChrome();
         ShowPage("Ship");
     }
 
-    internal void RefreshView() => _refreshPage?.Invoke();
+    internal void RefreshView()
+    {
+        RefreshNavigation();
+        _refreshPage?.Invoke();
+    }
+
+    private void LayoutContent()
+    {
+        var page = _content.Controls.Cast<Control>().FirstOrDefault(c => c != _notice);
+        var inset = Px(PageInset);
+        var gutter = Px(ScrollGutter);
+        var extra = Math.Max(0, _content.ClientSize.Width - Px(PageWidth) - gutter - inset * 2);
+        var left = inset + extra / 2;
+        var right = inset + extra - extra / 2 + (page is FlowLayoutPanel ? 0 : gutter);
+        _content.Padding = new Padding(left, Px(18), right, Px(12));
+    }
 
     private async Task RefreshRosterAsync()
     {
@@ -116,12 +134,14 @@ internal sealed partial class MainWindow : Form
     private void BuildChrome()
     {
         SuspendLayout();
+        MinimumSize = SizeFromClientSize(Px(new Size(NavigationWidth + PageInset * 2 + PageWidth + ScrollGutter, 512)));
         foreach (Control old in _nav.Controls.Cast<Control>().ToArray()) old.Dispose();
-        _nav.Width = 148;
-        _nav.Padding = new Padding(12, 16, 12, 0);
+        _nav.Width = NavigationWidth;
+        _nav.Padding = new Padding(10, 18, 10, 0);
         foreach (var label in Destinations)
         {
-            var button = Action(label, () =>
+            var button = new NavigationButton(label);
+            BindAction(button, () =>
             {
                 switch (label)
                 {
@@ -133,17 +153,13 @@ internal sealed partial class MainWindow : Form
                     case "Timers": ShowTimers(); break;
                     default: ShowPage(label); break;
                 }
-            }, 124);
-            button.Name = label;
-            button.Height = 40;
-            button.TextAlign = ContentAlignment.MiddleLeft;
-            button.Padding = new Padding(10, 0, 0, 0);
-            button.Margin = new Padding(0, 0, 0, 6);
+                return Task.CompletedTask;
+            });
             _nav.Controls.Add(button);
         }
         _nav.Scale(new SizeF(S, S));
-        _content.Padding = Px(new Padding(26, 18, 20, 12));
         Theme.Apply(_nav);
+        LayoutContent();
         _scaledFor = S;
         ResumeLayout();
     }
@@ -225,13 +241,8 @@ internal sealed partial class MainWindow : Form
             _notice.Visible = false;
             _content.Controls.Add(body);
             _content.Controls.Add(_notice);
+            LayoutContent();
             Theme.Apply(_content);
-            foreach (Button nav in _nav.Controls)
-            {
-                var active = nav.Name == page;
-                Theme.Emphasize(nav, active);
-                nav.AccessibleName = active ? $"{nav.Text}, selected" : nav.Text;
-            }
         }
         finally
         {
@@ -239,6 +250,22 @@ internal sealed partial class MainWindow : Form
             _content.ResumeLayout();
         }
         RefreshView();
+    }
+
+    private void RefreshNavigation()
+    {
+        var timers = 0;
+        var trading = 0;
+        if (_computer.Config is { Enabled: true, Watchers: true } && _computer.Summary.Active && Characters().Count > 0)
+        {
+            var now = _computer.UtcNow;
+            timers = DeadlineRows(InboxDeadlines(now), now)
+                .Count(row => row.State == "ready" && (row.Item.At is not { } due || due <= now.AddHours(1)));
+            timers += InboxContractMatches(now).Sum(group => group.Items.Count(item => item.Expires > now));
+            trading = InboxTradingChecks().Sum(group => group.Items.Count(item => item.Coverage == "ready"));
+        }
+        foreach (NavigationButton button in _nav.Controls)
+            button.SetState(button.Name == _page, button.Name switch { "Timers" => timers, "Trading" => trading, _ => 0 });
     }
 
     internal void ShowSetting(string section, bool intel = false)

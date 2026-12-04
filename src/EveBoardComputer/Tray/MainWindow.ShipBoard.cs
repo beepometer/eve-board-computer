@@ -10,25 +10,27 @@ internal sealed partial class MainWindow
 {
     private Control SetupCard()
     {
-        const int fieldWidth = 126, stateWidth = 310, actionWidth = 110;
+        const int fieldWidth = 126, actionWidth = 110;
         var card = Column(card: true);
+        var character = Field("EVE character", fieldWidth);
+        var stateWidth = PageWidth - card.Padding.Horizontal - character.Width - actionWidth - 2 * character.Margin.Horizontal;
         card.Controls.Add(Section("Setup"));
 
         var data = Caption("", stateWidth).Also(label => label.Margin = new Padding(0, 10, 0, 0));
         var meter = new ProgressBar { Width = 186, Height = 6, Margin = new Padding(0, 3, 0, 0), MarqueeAnimationSpeed = 30 };
         var dataState = Column().Also(column =>
         {
-            column.MinimumSize = new Size(stateWidth + 8, 0);
+            column.MinimumSize = new Size(stateWidth + character.Margin.Horizontal, 0);
             column.Controls.AddRange([data, meter]);
         });
-        var retry = Action("Retry", RetryDataAsync, actionWidth);
+        var retry = AlignAction(Action("Retry", RetryDataAsync, actionWidth));
         var phone = State("");
         var assistant = State("");
         card.Controls.AddRange([
-            Row(Field("EVE character", fieldWidth), State("Disconnected"), Action("Connect EVE", LoginAsync, actionWidth, primary: true)),
+            Row(character, State("Disconnected"), AlignAction(Action("Connect EVE", LoginAsync, actionWidth, primary: true))),
             Row(Field("Game data", fieldWidth), dataState, retry),
-            Row(Field("Phone", fieldWidth), phone, Action("Pair", () => ShowSetting("Phone"), actionWidth)),
-            Row(Field("Assistant", fieldWidth), assistant, Action("Set up", () => ShowSetting(AssistantSection), actionWidth))
+            Row(Field("Phone", fieldWidth), phone, AlignAction(Action("Pair", () => ShowSetting("Phone"), actionWidth))),
+            Row(Field("Assistant", fieldWidth), assistant, AlignAction(Action("Set up", () => ShowSetting(AssistantSection), actionWidth)))
         ]);
         _refreshPage += () =>
         {
@@ -42,15 +44,28 @@ internal sealed partial class MainWindow
         };
         return card;
 
-        static Label State(string text) => Field(text, stateWidth);
+        Label State(string text) => Field(text, stateWidth);
+        static Button AlignAction(Button button) => button.Also(b => b.Margin = new Padding(0, b.Margin.Top, 0, b.Margin.Bottom));
     }
 
     private sealed record ShipLine(string Text, string? Detail = null, string? Meta = null, Color? Tone = null);
 
+    private sealed class ShipCardButton : Button
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var inset = Math.Max(1, DeviceDpi / 24);
+            TextRenderer.DrawText(e.Graphics, "›", Theme.Heading,
+                new Rectangle(0, 0, Width - inset, Height), Theme.Cyan,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+        }
+    }
+
     private Control ShipBoard(long pilotId)
     {
-        const int gap = 5;
-        const int cardWidth = PageWidth / 2 - gap;
+        const int gap = 8;
+        const int cardWidth = (PageWidth - gap) / 2;
         const int padding = 12;
         const int lineWidth = cardWidth - 2 * padding;
         var board = Row();
@@ -87,6 +102,10 @@ internal sealed partial class MainWindow
                 fight(last is null ? [] : [new($"{last.Ship ?? "—"} · {last.System ?? "—"}", last.Outcome,
                     $"{EveTime.Stamp(last.At)} UTC", last.Outcome == "Ship lost" ? Theme.Bad : null)],
                     () => ShowFight(last?.Id));
+
+                var column = 0;
+                foreach (Control card in board.Controls)
+                    if (card.Visible) card.Margin = new Padding(0, 0, column++ % 2 == 0 ? Px(gap) : 0, Px(6));
             }
             finally { board.ResumeLayout(); }
         };
@@ -97,20 +116,16 @@ internal sealed partial class MainWindow
             var card = Column(card: true);
             card.MinimumSize = new Size(cardWidth, 0);
             card.Padding = new Padding(padding, 6, padding, 6);
-            card.Margin = new Padding(0, 0, gap, 6);
+            card.Margin = new Padding(0, 0, 0, 6);
             card.Anchor = AnchorStyles.Top | AnchorStyles.Bottom;
             card.Visible = false;
-            var open = ActionButton(title, lineWidth);
-            open.Name = $"ship-board-{title.ToLowerInvariant()}";
-            open.AccessibleName = title;
-            open.Height = 27;
-            open.Margin = new Padding(0, 0, 0, 2);
+            var open = new ShipCardButton
+            {
+                Name = $"ship-board-{title.ToLowerInvariant()}", Text = title, AccessibleName = title,
+                Size = new Size(lineWidth, 27), Margin = new Padding(0, 0, 0, 2), Font = Theme.Heading,
+                TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false
+            };
             open.FlatAppearance.BorderSize = 0;
-            open.Font = Theme.Heading;
-            open.TextAlign = ContentAlignment.MiddleLeft;
-            open.Paint += (_, e) => TextRenderer.DrawText(e.Graphics, "›", Theme.Heading,
-                new Rectangle(0, 0, open.Width - Px(4), open.Height), Theme.Cyan,
-                TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             var lines = Column();
             card.Controls.AddRange([open, lines]);
             board.Controls.Add(card);
@@ -174,7 +189,7 @@ internal sealed partial class MainWindow
         var travel = watch.JumpsLeft is { } left ? $"{JumpLabel(left)} left" : WatchLabel(watch.State, watch.WatchOnly);
         return
         [
-            new(watch.Destination, travel, AutoRerouteLabel(rerouting)),
+            new(watch.Destination, travel, rerouting ? "Auto reroute on" : "Auto reroute off"),
             .. RouteFeature.NextCrossings(watch, warning is { Crossing: not null, Reason: not null } ? warning : null)
                 .Select(gate => gate.State switch
                 {
