@@ -1,11 +1,11 @@
+using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Desktop;
 
-internal sealed record RouteOptions(bool CheckOnOpen = false, bool ShowPlanner = true, RouteHaul? Haul = null);
-internal sealed record RouteHaul(TradeHub Origin, TradeHub Destination, TradingOpportunities.Haul Quote, long PilotId, string PilotName);
+internal sealed record RouteOptions(bool CheckOnOpen = false, bool ShowPlanner = true, HaulTrip? Haul = null);
 
 internal sealed record RouteSelection(RouteService.Preview Preview, Galaxy.RoutePreference Preference, bool Detour)
 {
@@ -24,6 +24,8 @@ internal sealed class RouteDraft
     internal RouteService.Preview? SampleProgress { get; set; }
     internal RouteSelection? Confirmation { get; set; }
     internal RouteWarning? Warning { get; set; }
+    internal RouteSelection? WatchedHaul { get; set; }
+    internal (long PilotId, RouteFeature.WatchedRoute Route)? SampleHaulWatch { get; set; }
     internal Galaxy.RoutePreference PublicPreference { get; set; } = Galaxy.RoutePreference.Safer;
     internal long? PilotId { get; private set; }
     private bool _bound;
@@ -40,6 +42,7 @@ internal sealed class RouteDraft
         Destination = destination ?? "";
         Options = options;
         PlannerOpen = options.ShowPlanner;
+        WatchedHaul = null;
         Invalidate();
     }
 

@@ -23,6 +23,9 @@ internal sealed partial class BoardWindow : Window
     private string _destination = "";
     private Action? _refresh;
     private PhonePage? _phone;
+    private TradingPage? _trading;
+    internal event Action<HaulTrip>? HaulRouteRequested;
+    private TradingHaulReturn? _haulReturn;
     private bool _refreshing;
     private readonly RouteDraft _routeDraft = new();
     private readonly MissionDraft _missionDraft = new();
@@ -38,6 +41,7 @@ internal sealed partial class BoardWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         _data = new(services, sample);
         _routeSample = BoardSample.SeedRoute(sample, _data.Now, _routeDraft, _missionDraft);
+        if (BoardSample.BeforeHaulRoute(sample, _data.Now) is { } watch) _routeDraft.SampleHaulWatch = (1, watch);
         if (sample?.StartsWith("route-mission-") == true) page = "Mission";
         var body = new DockPanel { Width = PageWidth, HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(18, 18, 38, 12) };
@@ -56,13 +60,19 @@ internal sealed partial class BoardWindow : Window
 
     public void OpenRoute(string? origin, string? destination, RouteOptions? options = null)
     {
+        if (options?.Haul is null) _haulReturn = null;
         _routeDraft.Open(origin, destination, options ?? new());
         Navigate("Route", null, null, reopenRoute: true);
     }
 
     internal void Navigate(string page) => Navigate(page, null, null);
 
-    private void Navigate(string page, (long Pilot, long Order)? order, string? review, bool reopenRoute = false)
+    internal void OpenTradingOrder(long pilotId, long orderId) => Navigate("Trading", (pilotId, orderId), null);
+
+    internal void OpenTradingContract(ContractWatchFeature.ContractMatch match) => Navigate("Trading", null, contract: match);
+
+    private void Navigate(string page, (long Pilot, long Order)? order, string? review = null,
+        ContractWatchFeature.ContractMatch? contract = null, bool reopenRoute = false)
     {
         var mission = page == "Mission";
         if (!reopenRoute && (page == "Route" && _route is not null || mission && _mission is not null))
@@ -86,6 +96,8 @@ internal sealed partial class BoardWindow : Window
         _destination = page;
         _phone?.Dispose();
         _phone = null;
+        _trading?.Dispose();
+        _trading = null;
         _scans = null;
         _timers = null;
         _refresh = null;
@@ -105,14 +117,18 @@ internal sealed partial class BoardWindow : Window
                 _refresh = _mission.Refresh;
                 break;
             case "Route":
-                _route = new RoutePage(_data, _routeDraft, () => Navigate("Mission"), Run, Feedback, token, _routeSample);
+                _route = new RoutePage(_data, _routeDraft, () => Navigate("Mission"), Run, Feedback, token, _routeSample,
+                    () => Navigate("Trading"));
                 content = _route.View;
                 _refresh = _route.Refresh;
                 break;
             case "Trading":
-                var orders = new OrdersPage(_data, Run, this, token, orderExceptions, order);
-                content = orders.View;
-                _refresh = orders.Refresh;
+                var haul = order is null && contract is null && !orderExceptions ? _haulReturn : null;
+                _haulReturn = null;
+                if (_routeDraft.Options.Haul is not null) _routeDraft.Open(null, null, new(ShowPlanner: false));
+                _trading = new TradingPage(_data, Run, this, Feedback, RequestHaulRoute, token, orderExceptions, order, contract, haul);
+                content = _trading.View;
+                _refresh = _trading.Refresh;
                 break;
             case "Fights":
                 var fights = new FightsPage(_data, this, Run, FlightFeedback, token, review);
@@ -125,7 +141,7 @@ internal sealed partial class BoardWindow : Window
                 _refresh = _scans.Refresh;
                 break;
             case "Timers":
-                _timers = new TimersPage(_data, this, Navigate, (pilot, id) => Navigate("Trading", (pilot, id), null),
+                _timers = new TimersPage(_data, this, Navigate, OpenTradingOrder,
                     id => Navigate("Fights", null, id), Run, FlightFeedback, token);
                 content = _timers.View;
                 _refresh = _timers.Refresh;
@@ -143,7 +159,17 @@ internal sealed partial class BoardWindow : Window
         if (pairing) StartPairing();
     }
 
+    private void RequestHaulRoute(HaulTrip trip)
+    {
+        _haulReturn = _trading?.CaptureHaul(trip);
+        OpenRoute(trip.Origin.Name, trip.Destination.Name,
+            new(CheckOnOpen: true, Haul: trip));
+        HaulRouteRequested?.Invoke(trip);
+    }
+
     internal void StartPairing() => _phone?.StartPairing();
+
+    internal void DeviateHaulWatchSample() => _route?.DeviateHaulWatchSample();
 
     private async Task RefreshAsync()
     {
@@ -172,7 +198,11 @@ internal sealed partial class BoardWindow : Window
             var label = Label(name, Body, selected ? Gold : Dim);
             var line = Cells("*,Auto", label, Badge(count));
             line.Children[1].IsVisible = count > 0;
-            var button = BoardControls.Action(name, () => Navigate(name));
+            var button = BoardControls.Action(name, () =>
+            {
+                if (name == "Route" && _routeDraft.Options.Haul is not null) OpenRoute(null, null, new(ShowPlanner: false));
+                else Navigate(name);
+            });
             button.Content = line;
             button.Width = 112; button.Height = 36;
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -215,6 +245,7 @@ internal sealed partial class BoardWindow : Window
         _route?.Dispose();
         _mission?.Dispose();
         _phone?.Dispose();
+        _trading?.Dispose();
         _page?.Dispose();
         _lifetime.Dispose();
     }

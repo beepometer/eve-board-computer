@@ -189,7 +189,7 @@ public sealed class DesktopRouteTests
         var draft = new RouteDraft();
         var quote = new TradingOpportunities.Haul("Tritanium", 34, 500, 5, 1_000, 1_500, 500,
             new(Now.AddMinutes(-1), Now.AddMinutes(5)), 5, 5, QuoteId: "exact quote");
-        var haul = new RouteHaul(TradeHubs.All[0], TradeHubs.All[1], quote, 2, "Tax pilot");
+        var haul = new HaulTrip(TradeHubs.All[0], TradeHubs.All[1], quote, 2, "Tax pilot");
         var options = new RouteOptions(CheckOnOpen: true, Haul: haul);
         draft.Open(haul.Origin.Name, haul.Destination.Name, options);
         Assert.True(draft.TakeCheckOnOpen());
@@ -212,7 +212,7 @@ public sealed class DesktopRouteTests
 
             var quote = new TradingOpportunities.Haul("Tritanium", 34, 500, 5, 1_000, 1_500, 500,
                 new(Now.AddMinutes(-1), Now.AddMinutes(5)), 5, 5);
-            var haul = new RouteHaul(origin, destination, quote, 2, "Tax pilot");
+            var haul = new HaulTrip(origin, destination, quote, 2, "Tax pilot");
             window.OpenRoute(origin.Name, destination.Name, new(CheckOnOpen: true, Haul: haul));
             Until(() => Labels(window).Contains("0 observed gate kills"), stop);
             Assert.Contains("Follow Tax pilot", Labels(window));
@@ -222,7 +222,7 @@ public sealed class DesktopRouteTests
             haul = haul with { PilotId = 1, PilotName = "Route Pilot" };
             window.OpenRoute(origin.Name, destination.Name, new(CheckOnOpen: true, Haul: haul));
             Until(() => Labels(window).Contains("0 observed gate kills"), stop);
-            Assert.Contains("Tama → Destination Hub", Labels(window));
+            Assert.Contains("Origin Hub  →  Destination Hub", Labels(window));
             Assert.True(Button(window, "Watch only").IsEnabled);
             Assert.True(Button(window, "Set destination & watch").IsEnabled);
             Click(window, "Watch only");

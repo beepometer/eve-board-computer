@@ -36,7 +36,7 @@ internal sealed partial class RoutePage : IDisposable
     internal StackPanel View { get; }
 
     internal RoutePage(BoardData data, RouteDraft draft, Action showMission, Action<Func<Task>> run,
-        Action<string?> feedback, CancellationToken stop, BoardSample.RouteExample? sample = null)
+        Action<string?> feedback, CancellationToken stop, BoardSample.RouteExample? sample, Action backToHaul)
     {
         (_data, _draft, _run, _feedback, _page, _sample) = (data, draft, run, feedback, stop, sample);
         _actions = new(data, () => TopLevel.GetTopLevel(View));
@@ -52,7 +52,8 @@ internal sealed partial class RoutePage : IDisposable
         StyleToggle(_brake);
         var mission = Command("Mission", showMission);
         mission.Width = 81;
-        var header = RouteHeading("Route", mission, _auto, _brake);
+        var header = draft.Options.Haul is null ? RouteHeading("Route", mission, _auto, _brake)
+            : HaulHeading(mission, backToHaul);
 
         _origin = RouteInput("Origin", 340, Back);
         _destination = RouteInput("Destination", 340, Back);
@@ -60,14 +61,12 @@ internal sealed partial class RoutePage : IDisposable
         _check.Width = 96;
         _connect = Async("Connect EVE", Connect);
         _connect.Margin = new Thickness(0, 4, 0, 4);
-        var first = InputRow(Field("Origin", 114), _origin);
-        var second = InputRow(Field("Destination", 114), _destination, _check);
-        _launch = Card(first, second, _connect);
-        _launch.Padding = new Thickness(16, 12, 16, 12);
-        if (draft.Options.Haul is { } haul)
-            View = Page(header, _watch, _notices, _launch, _rules,
-                Card(Section($"{haul.Origin.Name} → {haul.Destination.Name}"),
-                    Line(RouteGate.Join(haul.PilotName, haul.Quote.Item, haul.Quote.Units?.ToString("N0")))), _alts, _result);
+        _launch = draft.Options.Haul is null
+            ? Card(InputRow(Field("Origin", 114), _origin), InputRow(Field("Destination", 114), _destination, _check), _connect)
+            : Card(InputRow(_haulPilot, _check, _connect));
+        _launch.Padding = new Thickness(16, 12);
+        if (draft.Options.Haul is not null)
+            View = Page(header, _watch, _notices, _launch, _haul, _rules, _alts, _result);
         else View = Page(header, _watch, _notices, _launch, _rules, _alts, _result);
 
         foreach (var input in new[] { _origin, _destination })
@@ -83,11 +82,13 @@ internal sealed partial class RoutePage : IDisposable
 
         Refresh();
         if (data.Sample == "route-reroute-stop-retry") Say("Stop not saved. Retry.");
-        if (_draft.TakeCheckOnOpen() && !data.Demo && CanCheck())
+        if (_draft.TakeCheckOnOpen() && CanCheck())
             _run(Check);
     }
 
-    private Galaxy.RoutePreference Preference => _sample is not null ? _samplePreference
+    private bool SampleHaul => _data.Demo && _draft.Options.Haul is not null;
+
+    private Galaxy.RoutePreference Preference => _sample is not null || SampleHaul ? _samplePreference
         : _pilot is null ? _draft.PublicPreference : RouteService.Preference(_data.Computer.Config, _pilot.CharacterId);
 
     private PilotFix Fix => _pilot is not null && _data.Computer.FollowedPilot is { } fix && fix.Who?.CharacterId == _pilot.CharacterId
@@ -107,6 +108,8 @@ internal sealed partial class RoutePage : IDisposable
             _pilotScope = CancellationTokenSource.CreateLinkedTokenSource(_page);
             _busy = false;
             _draft.Bind(pilot?.CharacterId);
+            if (SampleHaul && _draft.PlannerOpen && !_draft.Options.CheckOnOpen && _draft.Result is null)
+                SeedHaulPreview(pilot?.CharacterId);
             Say(null);
         }
         _pilot = pilot;
@@ -127,8 +130,10 @@ internal sealed partial class RoutePage : IDisposable
         _check.IsEnabled = CanCheck();
         _connect.IsVisible = !hasPilot;
         _connect.IsEnabled = !busy;
+        _haulPilot.Text = pilot?.Name ?? "Public route";
 
-        var watch = pilot is null ? null : RouteWatchCard.Build(pilot.Name, Watch(pilot.CharacterId), _draft.Warning, true, now);
+        var activeWatch = pilot is null ? null : Watch(pilot.CharacterId);
+        var watch = pilot is null ? null : RouteWatchCard.Build(pilot.Name, activeWatch, _draft.Warning, true, now);
         _launch.IsVisible = watch?.CanPlan != true || _draft.PlannerOpen || _draft.Checking;
         Draw(_watch, (pilot?.CharacterId, watch, _launch.IsVisible, busy),
             () => watch is null ? [] : [WatchCard(pilot!.CharacterId, watch)]);
@@ -147,6 +152,7 @@ internal sealed partial class RoutePage : IDisposable
 
         var preview = _draft.Displayed;
         var selection = preview is null ? null : new RouteSelection(preview, Preference, _draft.UseDetour);
+        DrawHaul(selection, activeWatch, now);
         var projection = selection is null ? null : RouteProjection.Build(selection.Preview, selection.Preference, selection.Detour, now);
         var blocked = selection?.Option.Path.Count > 1 && hasPilot
             ? Blocked(selection.Option) ?? (preview?.CharacterId is null && !_draft.Checking ? "Check route again" : null)
@@ -180,7 +186,8 @@ internal sealed partial class RoutePage : IDisposable
     }
 
     private RouteFeature.WatchedRoute? Watch(long pilotId)
-        => _sample is not null ? pilotId == 1 ? _sample.Watch
+        => _data.Demo && _draft.SampleHaulWatch is { } demo ? pilotId == demo.PilotId ? demo.Route : null
+            : _sample is not null ? pilotId == 1 ? _sample.Watch
             : pilotId == 3 && _data.Multibox ? BoardSample.ScoutRoute() : null
             : _data.Computer.PilotFixFor(pilotId) is { Who: not null } fix
                 ? _data.Computer.Feature<RouteFeature>()?.View(fix) : null;
@@ -236,7 +243,17 @@ internal sealed partial class RoutePage : IDisposable
 
     private Task Check()
     {
-        if (_page.IsCancellationRequested || _data.Demo || !CanCheck()) return Task.CompletedTask;
+        if (_page.IsCancellationRequested || !CanCheck()) return Task.CompletedTask;
+        if (_data.Demo)
+        {
+            if (SampleHaul)
+            {
+                _draft.PlannerOpen = true;
+                SeedHaulPreview(_pilot?.CharacterId);
+                Refresh();
+            }
+            return Task.CompletedTask;
+        }
         var from = (_origin.Text ?? "").Trim();
         var to = (_destination.Text ?? "").Trim();
         var haul = _draft.Options.Haul;
@@ -276,7 +293,7 @@ internal sealed partial class RoutePage : IDisposable
     {
         if (_busy || _draft.Checking || _page.IsCancellationRequested || !ReferenceEquals(_draft.Result, selection.Preview)
             || _data.Pilot?.CharacterId != _pilot?.CharacterId) return;
-        if (_sample is not null) _samplePreference = choice;
+        if (_sample is not null || SampleHaul) _samplePreference = choice;
         else if (_pilot is null) _draft.PublicPreference = choice;
         else if (choice != Preference)
         {
@@ -302,9 +319,14 @@ internal sealed partial class RoutePage : IDisposable
 
     private async Task Arm(RouteSelection selection, long pilotId, bool write)
     {
-        if (_page.IsCancellationRequested || _data.Demo || _busy) return;
+        if (_page.IsCancellationRequested || _busy) return;
         var stop = _pilotScope!.Token;
         if (!CanArm()) return;
+        if (_data.Demo)
+        {
+            if (SampleHaul) ArmHaulSample(selection, pilotId, write);
+            return;
+        }
         _busy = true;
         _draft.Warning = null;
         Refresh();
@@ -326,6 +348,7 @@ internal sealed partial class RoutePage : IDisposable
                 : await RouteService.WatchAsync(engine, pilotId, preview.Target, option.Path, stop);
             if (!IsCurrent(pilotId, stop)) return;
             if (outcome is RouteService.WatchFailure error) _draft.Warning = new(pilotId, preview.Target.Name, error.Note);
+            else if (_draft.Options.Haul is not null) _draft.WatchedHaul = selection;
             _draft.PlannerOpen = false;
             _draft.Invalidate();
             _draft.Origin = null;
@@ -344,7 +367,17 @@ internal sealed partial class RoutePage : IDisposable
 
     private async Task Stop(long pilotId, Guid? routeId)
     {
-        if (_page.IsCancellationRequested || _data.Demo || _busy) return;
+        if (_page.IsCancellationRequested || _busy) return;
+        if (_data.Demo)
+        {
+            if (_draft.SampleHaulWatch?.PilotId == pilotId)
+            {
+                _draft.SampleHaulWatch = null;
+                _draft.WatchedHaul = null;
+                Refresh();
+            }
+            return;
+        }
         var stop = _pilotScope!.Token;
         var followed = _pilot?.CharacterId;
         if (!IsCurrent(followed, stop)) return;
@@ -355,6 +388,7 @@ internal sealed partial class RoutePage : IDisposable
             var problem = await RouteActions.Stop(Apply, reroute: routeId is not null);
             if (!IsCurrent(followed, stop)) return;
             if (problem is null && routeId is null && _draft.Warning?.PilotId == pilotId) _draft.Warning = null;
+            if (problem is null && routeId is null && pilotId == _draft.WatchedHaul?.Preview.CharacterId) _draft.WatchedHaul = null;
             Say(problem);
         }
         finally { Finish(stop); }

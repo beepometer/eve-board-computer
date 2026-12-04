@@ -17,8 +17,10 @@ internal sealed partial class RoutePage
     {
         var title = Section(route.Title);
         title.Margin = new Thickness(3, 4, 0, 9);
-        var card = Card(title, Row(Compare(route.Shortest, Galaxy.RoutePreference.Shortest),
-            Compare(route.Safer, Galaxy.RoutePreference.Safer)));
+        title.IsVisible = _draft.Options.Haul is null;
+        var choices = Row(Compare(route.Shortest, Galaxy.RoutePreference.Shortest), Compare(route.Safer, Galaxy.RoutePreference.Safer));
+        if (_draft.Options.Haul is not null) choices.Margin = new Thickness(0, 5, 0, 0);
+        var card = Card(title, choices);
         var contents = (StackPanel)card.Child!;
         if (route.Detour is { } detour)
         {
@@ -29,7 +31,8 @@ internal sealed partial class RoutePage
                 contents.Children.Add(Line(quiet.Text));
         }
 
-        foreach (var evidence in route.Evidence) contents.Children.Add(Gate(evidence));
+        if (_draft.Options.Haul is null)
+            foreach (var evidence in route.Evidence) contents.Children.Add(Gate(evidence));
         if (pilot is not null && selection.Option.Path.Count > 1)
         {
             Button commit;
@@ -48,6 +51,7 @@ internal sealed partial class RoutePage
             else
             {
                 var arm = Async("Watch only", () => Arm(selection, pilot.CharacterId, false), true);
+                if (_draft.Options.Haul is not null) arm.Name = "haul-watch";
                 arm.IsEnabled = !busy && blocked is null;
                 commit = Command("Set destination & watch", () => Confirm(selection, pilot.CharacterId));
                 contents.Children.Add(WithTop(Row(arm, commit), 10));
@@ -75,6 +79,7 @@ internal sealed partial class RoutePage
         {
             var selected = preference == selection.Preference && !selection.Detour;
             var button = Choice(choice.Name, selected, () => Choose(selection, preference, false), 268);
+            button.Name = preference == Galaxy.RoutePreference.Shortest ? "route-shortest" : "route-safer";
             var jumps = Label(choice.Jumps, Subtitle, selected && _draft.Checking ? Gold : Ink);
             jumps.Margin = new Thickness(3, 6, 0, 4);
             var column = Column(button, jumps, Security(choice));
@@ -97,6 +102,8 @@ internal sealed partial class RoutePage
     private Control WatchCard(long pilotId, RouteWatchCard watch)
     {
         var card = Card(Section(watch.Title), Line(watch.State, watch.Healthy ? Good : Warn));
+        if (_draft.Options.Haul is not null)
+            card.Padding = new Thickness(card.Padding.Left, card.Padding.Top, card.Padding.Right, card.Padding.Bottom + 4);
         var contents = (StackPanel)card.Child!;
         if (watch.Attribution is not null) contents.Children.Add(Line(watch.Attribution));
         foreach (var gate in watch.Crossings)

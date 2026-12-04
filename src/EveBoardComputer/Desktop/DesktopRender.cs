@@ -1,6 +1,8 @@
 using System.Globalization;
 using Avalonia.Controls;
+using Avalonia.Automation;
 using Avalonia.Headless;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using EveBoardComputer.Computer;
@@ -10,7 +12,7 @@ namespace EveBoardComputer.Desktop;
 
 internal static class DesktopRender
 {
-    internal sealed record Case(string Page, string Name, int Width = 888, int Height = 608, bool Full = false);
+    internal sealed record Case(string Page, string Name, int Width = 888, int Height = 608, bool Full = false, string? Picker = null);
     internal static readonly Case[] Cases =
     [
         new("Ship", "ship"), new("Ship", "ship-maximized", 1024, 768),
@@ -21,10 +23,22 @@ internal static class DesktopRender
         new("Ship", "ship-reroute-evidence"), new("Ship", "ship-reroute-stopped"), new("Ship", "ship-multibox", Full: true),
         new("Ship", "ship-pilot-picker-open"), new("Trading", "trading-orders"), new("Trading", "trading-all"),
         new("Trading", "trading-buy"), new("Trading", "trading-orders-ask"), new("Trading", "trading-buy-ask"), new("Trading", "trading-unchecked"), new("Trading", "trading-ownership"),
-        new("Trading", "trading-missing-basis"), new("Trading", "trading-alt"), new("Trading", "trading-ship-orders"),
+        new("Trading", "trading-missing-basis"), new("Trading", "trading-alt"), new("Ship", "trading-ship-orders"),
         new("Timers", "timers-order"), new("Timers", "timers-order-alt"),
         new("Trading", "trading-orders-minimum", 868, 512), new("Trading", "trading-orders-wide", 1044, 708),
-        new("Trading", "trading-empty"), new("Trading", "trading-signed-out"), new("Trading", "trading-pilot-picker-open"),
+        new("Trading", "trading-empty"), new("Trading", "trading-signed-out"), new("Trading", "trading-pilot-picker-open", Picker: "Trading character"),
+        new("Trading", "trading-add-basis"), new("Trading", "trading-sale-basis"),
+        new("Trading", "trading-performance"), new("Trading", "trading-partial"), new("Trading", "trading-missing-journal"),
+        new("Trading", "trading-closed"), new("Trading", "trading-performance-scroll", 868, 512),
+        new("Trading", "trading-hubs"), new("Trading", "trading-haul"), new("Trading", "trading-contracts"), new("Trading", "trading-contract-match"),
+        new("Trading", "trading-haul-plan"), new("Trading", "trading-haul-saved-only"), new("Trading", "trading-haul-below-floor"),
+        new("Trading", "trading-haul-route", Full: true), new("Trading", "trading-haul-route-shortest", Full: true),
+        new("Trading", "trading-haul-watch"), new("Trading", "trading-haul-off-route"),
+        new("Trading", "trading-haul-plan-route", Full: true),
+        new("Trading", "trading-haul-origin-open", Picker: "Origin"),
+        new("Trading", "trading-haul-destination-open", Picker: "Destination"),
+        new("Trading", "trading-contract-region-open", Picker: "Pickup region"),
+        new("Trading", "trading-haul-stale"), new("Trading", "trading-contract-error"),
         new("Scans", "scans", Full: true), new("Scans", "scans-share", Full: true),
         new("Scans", "scans-ask", Full: true), new("Scans", "scans-question", 560, 243),
         new("Timers", "timers", Full: true), new("Timers", "timers-checks-off"), new("Timers", "timers-board-paused"),
@@ -73,10 +87,13 @@ internal static class DesktopRender
                 window.Show();
                 window.SetRenderScaling(1);
                 Dispatcher.UIThread.RunJobs();
+                if (BoardSample.HasHaulRoute(example.Name)) OpenHaulState(board, example.Name);
                 if (example.Full && window.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } scroll)
                     window.Height += Math.Ceiling(Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
                 Dispatcher.UIThread.RunJobs();
-                if (example.Name is "route-mission-level-open" or "route-mission-picker-open")
+                if (example.Picker is { } name)
+                    window.GetVisualDescendants().OfType<ComboBox>().Single(p => AutomationProperties.GetName(p) == name).IsDropDownOpen = true;
+                else if (example.Name is "route-mission-level-open" or "route-mission-picker-open")
                 {
                     var pickerName = example.Name == "route-mission-level-open" ? "mission-level" : "mission-variant";
                     window.GetVisualDescendants().OfType<ComboBox>().Single(p => p.Name == pickerName).IsDropDownOpen = true;
@@ -92,6 +109,23 @@ internal static class DesktopRender
                 window.Close();
                 if (window != board) board.Close();
             }
+        }
+    }
+
+    private static void OpenHaulState(BoardWindow board, string name)
+    {
+        Click(name == "trading-haul-plan-route" ? "haul-plan-route" : "opportunity-action");
+        if (name == "trading-haul-route-shortest") Click("route-shortest");
+        if (name is "trading-haul-watch" or "trading-haul-off-route") Click("haul-watch");
+        if (name == "trading-haul-off-route") board.DeviateHaulWatchSample();
+        Dispatcher.UIThread.RunJobs();
+
+        void Click(string id)
+        {
+            var button = board.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && b.Name == id);
+            if (!button.IsEffectivelyEnabled) throw new InvalidOperationException($"{id} is disabled for {name}");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
         }
     }
 }
