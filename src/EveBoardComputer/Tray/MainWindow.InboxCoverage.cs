@@ -24,37 +24,44 @@ internal sealed partial class MainWindow
         ];
     }
 
+    private WatchersFeature.PilotDeadlines[] InboxDeadlines(WatchersFeature? watchers, DateTime now)
+    {
+        if (!_computer.IsDemo || _computer.Config is not { Enabled: true, Watchers: true })
+            return watchers?.Deadlines() ?? [];
+        return
+        [
+            new(1, "Demo Pilot", [new("Skills", now, now, "ready", [new("training", now.AddHours(6))]),
+                new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"),
+                    new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")])]),
+            new(2, "Demo Trader", [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)]),
+                new("Contracts", now, now, "ready", [new("contract_due", now.AddHours(4), Subject: "Jita delivery")]),
+                new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
+                new("Skills", now, now.AddMinutes(-42), "stale", []),
+                new("PI", default, null, "permission_required", [])])
+        ];
+    }
+
+    private ContractWatchFeature.PilotMatches[] InboxContractMatches(DateTime now)
+    {
+        if (!_computer.IsDemo || _computer.Config is not { Enabled: true, Watchers: true })
+            return _computer.Feature<ContractWatchFeature>()?.Matches() ?? [];
+        return
+        [
+            new(1, "Demo Pilot", now.AddMinutes(-10), "ready",
+                [Demo<ContractMatch>("contract")]),
+            new(2, "Demo Trader", null, "partial",
+                [Demo<ContractMatch>("contract-partial")])
+        ];
+    }
+
     private void RefreshInboxCoverage(FlowLayoutPanel into, ref string previous)
     {
-        var watchers = _computer.Feature<WatchersFeature>();
         var now = _computer.UtcNow;
         var config = _computer.Config;
         var active = _computer.Summary.Active;
-        var deadlines = watchers?.Deadlines() ?? [];
+        var deadlines = InboxDeadlines(_computer.Feature<WatchersFeature>(), now);
         var orders = InboxTradingChecks();
-        var matches = _computer.Feature<ContractWatchFeature>()?.Matches() ?? [];
-        if (_computer.IsDemo && config is { Enabled: true, Watchers: true })
-        {
-            deadlines =
-            [
-                new(1, "Demo Pilot", [new("Skills", now, now, "ready", [new("training", now.AddHours(6))]),
-                    new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"),
-                        new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")])]),
-                new(2, "Demo Trader", [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)]),
-                    new("Contracts", now, now, "ready", [new("contract_due", now.AddHours(4), Subject: "Jita delivery")]),
-                    new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
-                    new("Skills", now, now.AddMinutes(-42), "stale", []),
-                    new("PI", default, null, "permission_required", [])])
-            ];
-            matches =
-            [
-                new(1, "Demo Pilot", now.AddMinutes(-10), "ready",
-                    [Demo<ContractMatch>("contract")]),
-                new(2, "Demo Trader", null, "partial",
-                    [Demo<ContractMatch>("contract-partial")])
-            ];
-        }
-
+        var matches = InboxContractMatches(now);
         var hasPilots = Characters().Count > 0;
         var minute = now.Ticks / TimeSpan.TicksPerMinute;
         var key = _computer.IsDemo ? $"demo:{config.Enabled}:{config.Watchers}:{minute}"
@@ -72,9 +79,9 @@ internal sealed partial class MainWindow
         else if (!hasPilots)
             deadlineCard.Controls.Add(Caption("No pilots"));
         else if (!config.Enabled)
-            Recovery("Board paused", "Resume board", c => c.Enabled = true);
+            Recovery("Resume board", c => c.Enabled = true);
         else if (!config.Watchers)
-            Recovery("Checks off", "Enable checks", c => c.Watchers = true);
+            Recovery("Enable checks", c => c.Watchers = true);
         else if (checks.Length == 0)
             deadlineCard.Controls.Add(Caption("Awaiting checks"));
         else
@@ -159,12 +166,12 @@ internal sealed partial class MainWindow
         into.ResumeLayout();
         if (focused is not null) into.Controls.Find(focused, true).FirstOrDefault()?.Focus();
 
-        void Recovery(string status, string label, Action<ComputerConfig> change)
+        void Recovery(string label, Action<ComputerConfig> change)
         {
-            deadlineCard.Controls.Add(Row(Caption(status), Action(label, () =>
+            deadlineCard.Controls.Add(Action(label, () =>
             {
                 if (Set(change)) RefreshView();
-            }, primary: true)));
+            }, primary: true));
         }
     }
 
