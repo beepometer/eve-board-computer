@@ -6,11 +6,18 @@ EVE Board Computer requires macOS 14 or later. Download `eve-board-computer-osx-
 
 Double-click **EVE Board Computer** in Finder. If macOS says it can’t check the app for malicious software, click **Done**. Within an hour, go to **Apple menu → System Settings → Privacy & Security** and scroll to **Security**. Click **Open Anyway** for EVE Board Computer, then click **Open** in the confirmation prompt. Authenticate if asked. macOS remembers the exception for that copy of the app. [Apple Support](https://support.apple.com/en-us/102445)
 
-The board opens from Finder. Close its window to keep it running in the menu bar. Use **Open** or **Quit** from the status icon menu.
+The board opens from Finder. Closing the window keeps the board running in the menu bar. Open the app again or choose **Open** from the status icon to show the same window. The menu also offers **Analyze clipboard**, **Fights**, **Mute 30 min**, **Pair phone** and **Quit**. The icon changes while muted. Choose **Resume alerts** to unmute or **Quit** to stop the board and its engine.
+
+## Notifications, login and speech
+
+- Enable desktop alerts in **Settings → Alerts** and allow **EVE Board Computer** under **System Settings → Notifications**. Expand a reroute notification and choose **Stop** to turn off further reroutes for that route. Alerts leave the current app focused. Unbundled builds and denied notification permission use a banner with **Stop** inside the board window.
+- Turn on **Start at login** in **Settings → Diagnostics**. The installed app registers itself as a login item. If prompted, search System Settings for **Login Items** and allow EVE Board Computer. An unbundled build writes a LaunchAgent in `~/Library/LaunchAgents` that starts it at the next login.
+- Turn on **Speak urgent alerts** in **Settings → Alerts**. **George** and **Nicole** use Kokoro with `afplay`. **System** uses the macOS voice through `say`. Use **Play sample** to check your audio device. Away alerts use macOS keyboard and mouse idle time.
+- Copy an EVE scan, then choose **Analyze clipboard**. The board reads the clipboard when you choose that action.
 
 ## Data and EVE sign-in
 
-App settings, caches, and board data are in `~/Library/Application Support/EVE Board Computer`. The app reads EVE logs from `~/Documents/EVE/logs` by default. `EVEBC_DATA` overrides the app data location for command-line launches.
+App settings, caches, and board data are in `~/Library/Application Support/EVE Board Computer`. The app reads EVE logs from `~/Documents/EVE/logs` by default. Check **Settings → Diagnostics** if logs are missing. `EVEBC_DATA` and `EveLogs__Path` override the app data and log locations for command-line launches. [Configuration](configuration.md)
 
 Use **Settings → Characters → Connect EVE** to sign in with CCP in your browser. Refresh tokens are stored in your default Keychain under `com.eve-board-computer.eve-logins`. If the Keychain is locked, unlock it and choose **Retry Keychain** in Characters. Use the same installed executable for the board and MCP so both can access the Keychain item.
 
@@ -31,4 +38,11 @@ With the .NET 10 SDK installed, run these commands from the repository root.
 ```sh
 dotnet build EveBoardComputer.sln
 dotnet src/EveBoardComputer/bin/Debug/net10.0/eve-board-computer.dll --desktop
+```
+
+To build the signed release ZIP, install the Xcode Command Line Tools and use the same packaging script as release CI. Use `osx-x64` for an Intel build.
+
+```sh
+bash .github/scripts/Package-Unix.sh osx-arm64 1.0.1 /tmp/eve-board-packages
+python3 .github/scripts/Smoke-Package.py --archive /tmp/eve-board-packages/eve-board-computer-osx-arm64.zip
 ```

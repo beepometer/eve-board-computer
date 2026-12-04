@@ -4,7 +4,6 @@ namespace EveBoardComputer.Setup;
 
 internal static class MacBoard
 {
-    internal const string Identifier = "com.beepometer.eve-board-computer";
     internal const string Library = "eveboard-mac";
 
     internal static bool Bundled { get; } = IsBundled();
@@ -13,11 +12,12 @@ internal static class MacBoard
     {
         if (!OperatingSystem.IsMacOS() ||
             Environment.ProcessPath?.Contains(".app/Contents/MacOS/", StringComparison.Ordinal) != true) return false;
-        try { return IsBoardBundle() != 0; }
+        try { return IsBoardBundle(BoardIdentity.Id) != 0; }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { return false; }
     }
 
-    [DllImport(Library, EntryPoint = "ebc_bundle")] private static extern int IsBoardBundle();
+    [DllImport(Library, EntryPoint = "ebc_bundle")]
+    private static extern int IsBoardBundle([MarshalAs(UnmanagedType.LPUTF8Str)] string identifier);
     [DllImport(Library, EntryPoint = "ebc_login")] internal static extern int Login(int operation);
 }
 

@@ -8,9 +8,9 @@ static board_callback respond;
 static NSString *const stopCategory = @"board-reroute";
 static NSString *const openCategory = @"board-event";
 
-int ebc_bundle(void) {
+int ebc_bundle(const char *identifier) {
     NSBundle *bundle = NSBundle.mainBundle;
-    if (![bundle.bundleIdentifier isEqualToString:@"com.beepometer.eve-board-computer"] ||
+    if (![bundle.bundleIdentifier isEqualToString:@(identifier)] ||
         ![bundle.bundleURL.pathExtension isEqualToString:@"app"]) return 0;
     SecCodeRef code = NULL;
     if (SecCodeCopySelf(kSecCSDefaultFlags, &code) != errSecSuccess) return 0;

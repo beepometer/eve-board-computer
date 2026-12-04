@@ -1,4 +1,5 @@
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -80,8 +81,10 @@ def smoke(executable, launcher, workspace, screenshots):
            "DOTNET_BUNDLE_EXTRACT_BASE_DIR": str(workspace / "dotnet bundle extraction")}
     screenshots.mkdir(parents=True)
     run(str(executable), "--render-desktop", str(screenshots), cwd=cwd, env=env)
-    pngs = list(screenshots.glob("window-*.png"))
-    assert {"window-ship.png", "window-settings-assistant.png"} <= {png.name for png in pngs}
+    pngs = list(screenshots.glob("*.png"))
+    assert {"window-ship.png", "window-settings-assistant.png", "tray-menu.png", "tray-muted.png"} <= {
+        png.name for png in pngs
+    }
     for png in pngs:
         with png.open("rb") as stream:
             assert stream.read(8) == b"\x89PNG\r\n\x1a\n", png
@@ -92,20 +95,48 @@ def smoke(executable, launcher, workspace, screenshots):
 def check_linux_install(package, workspace):
     home = workspace / "local home"
     data = home / "XDG data %"
+    config = home / "XDG config"
     home.mkdir()
-    env = {**os.environ, "HOME": str(home), "XDG_DATA_HOME": str(data)}
+    env = {**os.environ, "HOME": str(home), "XDG_DATA_HOME": str(data), "XDG_CONFIG_HOME": str(config)}
     run(str(package / "install.sh"), env=env)
     app_id = "io.github.beepometer.eve-board-computer"
     desktop = data / "applications" / f"{app_id}.desktop"
     icon = data / "icons/hicolor/256x256/apps" / f"{app_id}.png"
+    startup = config / "autostart" / desktop.name
     exe = home / ".local/bin/eve-board-computer"
     installed = data / app_id
     assert icon.is_file() and exe.resolve() == installed / "eve-board-computer"
     run("desktop-file-validate", str(desktop))
+    assert f"Icon={app_id}" in desktop.read_text().splitlines()
+    assert not startup.exists()
     check_mcp([str(exe), "--mcp"], home, {**env, "EVEBC_DATA": str(data / "EVE Board Computer")})
+
+    startup.parent.mkdir(parents=True)
+    entry = "[Desktop Entry]\nType=Application\nName=EVE Board Computer\nExec="
+    source_entry = entry + '/source/eve-board-computer "--desktop"\n'
+    startup.write_text(source_entry)
     run(str(installed / "install.sh"), "uninstall", env=env)
-    assert not (desktop.exists() or icon.exists() or exe.is_symlink() or installed.exists())
+    assert startup.read_text() == source_entry
+    run(str(package / "install.sh"), env=env)
+    assert startup.read_text() == source_entry
+    # Match the entry written by the board's Start at login setting.
+    executable = str(exe.resolve()).replace("%", "%%")
+    startup.write_text(entry + f'"{executable}" "--desktop"\nIcon={app_id}\nTerminal=false\n')
+    run("desktop-file-validate", str(startup))
+    run(str(installed / "install.sh"), "uninstall", env=env)
+    assert not (desktop.exists() or icon.exists() or exe.is_symlink() or installed.exists() or startup.exists())
     assert (data / "EVE Board Computer").is_dir()
+
+
+def check_macos_bridge(contents, arch):
+    framework = contents / "Frameworks" / "libeveboard-mac.dylib"
+    resource = contents / "Resources" / framework.name
+    assert framework.is_file() and resource.is_symlink() and resource.resolve() == framework
+    run("codesign", "--verify", "--strict", str(framework))
+    run("lipo", str(framework), "-verify_arch", arch)
+    bridge = ctypes.CDLL(str(resource))
+    for export in ("ebc_bundle", "ebc_login", "ebc_notify", "ebc_remove"):
+        assert getattr(bridge, export)
 
 
 def check_unix_archive(archive, workspace):
@@ -123,11 +154,13 @@ def check_unix_archive(archive, workspace):
         contents = bundle / "Contents"
         metadata = plistlib.loads((contents / "Info.plist").read_bytes())
         assert metadata["CFBundleIdentifier"] == "io.github.beepometer.eve-board-computer"
+        assert metadata["CFBundlePackageType"] == "APPL"
         executable = contents / "MacOS" / metadata["CFBundleExecutable"]
         arch = "arm64" if archive.stem.endswith("-arm64") else "x86_64"
         run("lipo", str(executable), "-verify_arch", arch)
         payload = contents / "Resources"
         assert (payload / metadata["CFBundleIconFile"]).is_file()
+        check_macos_bridge(contents, arch)
     else:
         run("tar", "-xzf", str(archive), "-C", str(unpacked))
         payload = unpacked / "eve-board-computer-linux-x64"
@@ -136,6 +169,7 @@ def check_unix_archive(archive, workspace):
     assert "Version 3, 29 June 2007" in (payload / "COPYING").read_text(encoding="utf-8")
     assert "eSpeak NG" in (payload / "NOTICE.md").read_text(encoding="utf-8")
     assert (payload / "LICENSE").is_file()
+    assert (payload / "configuration.md").is_file()
     return executable
 
 

@@ -40,8 +40,11 @@ fi
     -p:PublishSingleFile=false -p:DebugType=none -p:Version="$version" \
     --output "$publish"
 cp LICENSE packaging/COPYING NOTICE.md CHANGELOG.md "$publish/"
+cp docs/{configuration,mac,linux}.md "$publish/"
 
 if [[ $rid == osx-* ]]; then
+    # Notification Center and SMAppService share this native bridge.
+    test -f "$resources/libeveboard-mac.dylib"
     # The SDK requires an apphost for self-contained publish. Replace it with the bundle launcher.
     rm "$resources/eve-board-computer"
     cp docs/mac.md "$resources/README.md"
@@ -71,6 +74,7 @@ if [[ $rid == osx-* ]]; then
         codesign --sign - "$frameworks/$name"
     done
     codesign --force --sign - "$app"
+    codesign --verify --deep --strict "$app"
     archive="$asset.zip"
     rm -f "$output/$archive"
     ditto -c -k --sequesterRsrc --keepParent "$app" "$output/$archive"

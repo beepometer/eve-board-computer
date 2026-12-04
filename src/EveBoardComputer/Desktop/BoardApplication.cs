@@ -1,7 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
@@ -42,12 +41,10 @@ internal sealed class BoardApplication(IHost host) : Application
             var computer = host.Services.GetRequiredService<BoardComputer>();
             _window = new BoardWindow(host.Services);
             lifetime.MainWindow = _window;
-            using var stream = AssetLoader.Open(new Uri("avares://eve-board-computer/Assets/app-256.png"));
-            var icon = new WindowIcon(stream);
+            var icon = BoardTray.LoadIcon(false);
             _window.Icon = icon;
             var menu = new NativeMenu();
-            using var mutedStream = AssetLoader.Open(new Uri("avares://eve-board-computer/Assets/app-muted.png"));
-            var mutedIcon = new WindowIcon(mutedStream);
+            var mutedIcon = BoardTray.LoadIcon(true);
             var tray = new TrayIcon { Icon = icon, ToolTipText = "EVE Board Computer", Menu = menu, IsVisible = true };
             bool? muted = null;
             Action[] actions = [() => Reveal(), () => { Reveal(); _window.AnalyzeClipboard(); }, () => Reveal("Fights"),

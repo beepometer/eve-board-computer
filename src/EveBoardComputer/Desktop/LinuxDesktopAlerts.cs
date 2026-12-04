@@ -1,5 +1,6 @@
 using System.Security;
 using System.Threading.Channels;
+using EveBoardComputer.Setup;
 using Tmds.DBus.Protocol;
 
 namespace EveBoardComputer.Desktop;
@@ -66,7 +67,11 @@ internal sealed class LinuxDesktopAlerts : IDesktopAlerts
                 w.WriteString(notice.Title);
                 w.WriteString(SecurityElement.Escape(notice.NativeBody) ?? "");
                 w.WriteArray(notice.Button is { } label ? new[] { "board-action", label } : Array.Empty<string>());
-                w.WriteDictionaryEnd(w.WriteDictionaryStart());
+                var hints = w.WriteDictionaryStart();
+                w.WriteDictionaryEntryStart();
+                w.WriteString("desktop-entry");
+                w.WriteVariantString(BoardIdentity.Id);
+                w.WriteDictionaryEnd(hints);
                 var lifetime = notice.Route?.Expires is { } expiry ? expiry - DateTime.UtcNow
                     : TimeSpan.FromSeconds(notice.Route is null ? 5 : 15);
                 w.WriteInt32((int)Math.Clamp(lifetime.TotalMilliseconds, 1, int.MaxValue));

@@ -142,6 +142,7 @@ public sealed class OperatingSystemTests
         var plist = XDocument.Parse(UnixAutostart.Plist(args));
         Assert.Equal(args, plist.Descendants("array").Elements("string").Select(e => e.Value));
         var entry = UnixAutostart.DesktopEntry(args);
+        Assert.Contains($"Icon={BoardIdentity.Id}\nTerminal=false\n", entry);
         Assert.Contains("Exec=\"/dir with \\\\$x/50%%/dotnet\" \"/x & y/\\\\\"quotes\\\\\".dll\" \"--desktop\"", entry);
         var folder = Directory.CreateTempSubdirectory();
         try
