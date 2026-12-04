@@ -245,10 +245,10 @@ internal sealed partial class MainWindow
                 t.Dock = DockStyle.Top;
                 t.Height = 25;
             });
-            if (mode == OpportunityMode.Hubs) item.PlaceholderText = "Item, item…";
+            item.PlaceholderText = mode == OpportunityMode.Hubs ? "Item, item…" : "";
             item.MaxLength = 2000;
             item.TextChanged += (_, _) => { input.Items = item.Text; Edited(); };
-            tip.SetToolTip(item, mode == OpportunityMode.Haul ? "Item name. Leave blank for a shortlist." : "Item names or inventory paste");
+            if (mode != OpportunityMode.Haul) tip.SetToolTip(item, "Item names or inventory paste");
             FieldControl(names, item, null);
             if (mode is OpportunityMode.Hubs or OpportunityMode.Haul)
             {

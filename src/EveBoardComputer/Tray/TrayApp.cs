@@ -64,6 +64,7 @@ public static class TrayApp
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
+        Application.SetColorMode(SystemColorMode.Dark);
         Application.SetCompatibleTextRenderingDefault(false);
     }
 
@@ -351,6 +352,63 @@ public static class TrayApp
                 bitmap.Save(Path.Combine(dir, muted ? "tray-muted.png" : "tray-menu.png"), System.Drawing.Imaging.ImageFormat.Png);
                 menu.Close();
             }
+
+            computer.ResumeAlerts();
+            computer.Settings.Freeze(new ComputerConfig { Voice = true });
+            window.ShowSetting("Alerts");
+            Capture("settings-voice");
+            CapturePicker("settings-voice-open", "Voice");
+            window.ShowSetting("Characters");
+            CapturePicker("settings-contract-source-open", "Contract source");
+            window.ShowSetting("Assistant");
+            CapturePicker("settings-prompt-picker-open", "Prompt");
+            window.ShowPrepDemo("variants");
+            CapturePicker("route-mission-picker-open", "Mission variant");
+            window.ShowPrepDemo("filters");
+            CapturePicker("route-mission-level-open", "Mission level");
+            window.ShowMultiboxDemo();
+            CapturePicker("ship-pilot-picker-open", "Followed pilot");
+            window.EndMultiboxDemo();
+            window.ShowFightScrollDemo();
+            Capture("fights-scroll", fullPage: false);
+            window.ShowTradingDemo("all");
+            CapturePicker("trading-pilot-picker-open", "Trading character");
+            window.ShowOpportunityDemo("haul");
+            CapturePicker("trading-haul-origin-open", "Origin");
+            CapturePicker("trading-haul-destination-open", "Destination");
+            window.ShowOpportunityDemo("contracts");
+            CapturePicker("trading-contract-region-open", "Pickup region");
+            window.Size = window.MinimumSize;
+            window.ShowTradingDemo("all");
+            Capture("trading-orders-minimum");
+            window.Size = new Size(normalSize.Width + 260, normalSize.Height + 100);
+            Capture("trading-orders-wide");
+            window.ShowSetting("Diagnostics");
+            Capture("settings-diagnostics-wide");
+
+            void CapturePicker(string name, string label)
+            {
+                var picker = FindPicker(window);
+                picker.Focus();
+                picker.DroppedDown = true;
+                try
+                {
+                    Application.DoEvents();
+                    using var bmp = new Bitmap(window.Width, window.Height);
+                    window.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    Theme.DrawComboSelections(window, bmp);
+                    Theme.DrawComboPopup(window, picker, bmp);
+                    bmp.Save(Path.Combine(dir, $"window-{name}.png"), System.Drawing.Imaging.ImageFormat.Png);
+                }
+                finally { picker.DroppedDown = false; }
+
+                ComboBox FindPicker(Control root)
+                    => Pickers(root).Single(combo => combo.Visible && combo.AccessibleName == label);
+
+                static IEnumerable<ComboBox> Pickers(Control root)
+                    => root.Controls.Cast<Control>().SelectMany(child => child is ComboBox combo ? [combo] : Pickers(child));
+            }
+
             void ClickRow(string name) => window.Controls.Find(name, true).OfType<Button>().Single().PerformClick();
 
             void Capture(string name, bool fullPage = true)

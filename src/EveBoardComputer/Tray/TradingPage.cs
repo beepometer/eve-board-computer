@@ -187,7 +187,7 @@ internal sealed partial class MainWindow
         ClosedTradingOrders? closed = _closedTradingDemo;
         var loading = false;
         var updatingRows = false;
-        var resizingRows = false;
+        var rowSizingQueued = false;
         long? followedId = null;
         var initialRoster = TradingRoster();
         IReadOnlyList<StoredCharacter> target = _allTraders ? initialRoster
@@ -253,8 +253,8 @@ internal sealed partial class MainWindow
         BindAction(allFilter, () => SetOrderFilter(true));
         grid.SelectionChanged += (_, _) => { if (!updatingRows) UpdateActions(); };
         grid.CellPainting += PaintOrderCell;
-        grid.HandleCreated += (_, _) => SizeOrderRows();
-        grid.ColumnWidthChanged += (_, _) => { if (!updatingRows) SizeOrderRows(); };
+        grid.HandleCreated += (_, _) => QueueRowSizing();
+        grid.ColumnWidthChanged += (_, _) => QueueRowSizing();
         Task SetOrderFilter(bool all)
         {
             _allOrders = all;
@@ -516,6 +516,7 @@ internal sealed partial class MainWindow
             tradesGrid.Visible = closedGrid.Visible = false;
             performanceFooter.Visible = trades;
             opportunities.Visible = trading;
+            picker.Margin = new Padding(0, 0, trading ? 0 : _updating ? 8 : Px(8), 0);
             refresh.Visible = !trading;
             footer.Visible = !trading;
             var footerHeight = trading ? 0 : orders ? 96 : trades ? 44 : 0;
@@ -630,30 +631,36 @@ internal sealed partial class MainWindow
             UpdateActions();
         }
 
+        void QueueRowSizing()
+        {
+            // Column changes can occur inside a grid layout, which forbids row height changes.
+            if (!grid.IsHandleCreated || rowSizingQueued || updatingRows) return;
+            rowSizingQueued = true;
+            grid.BeginInvoke(() =>
+            {
+                rowSizingQueued = false;
+                SizeOrderRows();
+            });
+        }
+
         void SizeOrderRows()
         {
-            // Measure against the live grid's DPI without forcing a native handle during layout.
-            if (!grid.IsHandleCreated || resizingRows || grid.Rows.Count == 0) return;
-            resizingRows = true;
-            try
+            if (!grid.IsHandleCreated || grid.Rows.Count == 0) return;
+            using var graphics = grid.CreateGraphics();
+            foreach (DataGridViewRow row in grid.Rows)
             {
-                using var graphics = grid.CreateGraphics();
-                foreach (DataGridViewRow row in grid.Rows)
+                var height = Px(42);
+                for (var i = 0; i < 3; i++)
                 {
-                    var height = Px(42);
-                    for (var i = 0; i < 3; i++)
-                    {
-                        var cell = row.Cells[i];
-                        if (cell.Tag is not OrderCell detail) continue;
-                        var width = Math.Max(1, grid.Columns[i].Width - Px(16));
-                        var top = TextHeight(graphics, (string?)cell.Value, Theme.Body, width);
-                        var bottom = TextHeight(graphics, detail.Bottom, Theme.Small, width);
-                        height = Math.Max(height, top + bottom + Px(8));
-                    }
-                    row.Height = height;
+                    var cell = row.Cells[i];
+                    if (cell.Tag is not OrderCell detail) continue;
+                    var width = Math.Max(1, grid.Columns[i].Width - Px(16));
+                    var top = TextHeight(graphics, (string?)cell.Value, Theme.Body, width);
+                    var bottom = TextHeight(graphics, detail.Bottom, Theme.Small, width);
+                    height = Math.Max(height, top + bottom + Px(8));
                 }
+                if (row.Height != height) row.Height = height;
             }
-            finally { resizingRows = false; }
         }
 
         TradingOrderReview? Selected() => grid.CurrentCell is { } cell ? shown.ElementAtOrDefault(cell.RowIndex) : null;
@@ -808,7 +815,7 @@ internal sealed partial class MainWindow
     private static ComboBox TradingPicker(string label, int width) => new()
     {
         AccessibleName = label, Width = width, DropDownStyle = ComboBoxStyle.DropDownList,
-        FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 0, 8, 0)
+        Margin = new Padding(0, 0, 8, 0)
     };
 
     private DataGridView OrdersGrid()
@@ -879,7 +886,7 @@ internal sealed partial class MainWindow
 
     private DataGridView ReadOnlyGrid(int rowHeight)
     {
-        var grid = new DataGridView
+        var grid = new WholeRowGrid
         {
             Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
             AllowUserToResizeColumns = false, AllowUserToResizeRows = false, RowHeadersVisible = false,

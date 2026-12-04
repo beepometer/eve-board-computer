@@ -388,7 +388,6 @@
     "Id": "1-30002544-20261129190000", "PilotId": 1, "Pilot": "Demo Pilot",
     "Ship": "Confessor", "System": "Amamake", "Start": "@-1080", "At": "@-1037",
     "Outcome": "Jumped out", "DamageTaken": 1840, "DamageDealt": 1260,
-    "Change": "The jump came 30 s after the scram attempt.",
     "Estimate": {
       "At": "@-1045", "Tank": "armor about 48% (band 34–62%)", "IncomingDps": 143, "OutgoingDps": 87, "TimeToHull": 16,
       "RangeKm": 9.2, "Application": "falloff", "GrazedPercent": 54, "MissedPercent": 32,

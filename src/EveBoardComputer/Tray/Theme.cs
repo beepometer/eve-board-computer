@@ -10,6 +10,7 @@ internal static class Theme
     public static readonly Color Back = Color.FromArgb(14, 18, 24);
     public static readonly Color Panel = Color.FromArgb(22, 28, 37);
     public static readonly Color Border = Color.FromArgb(44, 56, 72);
+    public static readonly Color Hover = Color.FromArgb(34, 44, 58);
     public static readonly Color Text = Color.FromArgb(220, 228, 236);
     public static readonly Color Dim = Color.FromArgb(140, 155, 172);
     public static readonly Color Gold = Color.FromArgb(214, 170, 72);
@@ -42,11 +43,14 @@ internal static class Theme
         {
             case Button b:
                 b.FlatStyle = FlatStyle.Flat;
-                Emphasize(b, b.BackColor == AccentBack);
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(34, 44, 58);
+                if (b is not NavigationButton)
+                {
+                    Emphasize(b, b.BackColor == AccentBack);
+                    b.FlatAppearance.MouseOverBackColor = Hover;
+                }
                 b.Cursor = Cursors.Hand;
-                b.Paint -= PaintDisabledButton;
-                b.Paint += PaintDisabledButton;
+                b.Paint -= PaintButton;
+                b.Paint += PaintButton;
                 break;
             case TextBox t:
                 t.BorderStyle = BorderStyle.FixedSingle;
@@ -59,8 +63,8 @@ internal static class Theme
                 DarkCombo(cb);
                 break;
         }
-        if (root is ScrollableControl or ListView or ComboBox or TextBoxBase or ScrollBar)
-            DarkNative(root, root is ComboBox ? "DarkMode_CFD" : "DarkMode_Explorer");
+        if (root is ScrollableControl or ListView or TextBoxBase or ScrollBar)
+            DarkNative(root, "DarkMode_Explorer");
         if (root is Form f)
             DarkTitleBar(f);
         foreach (Control child in root.Controls)
@@ -107,24 +111,26 @@ internal static class Theme
 
     private static void DarkCombo(ComboBox combo)
     {
-        combo.FlatStyle = FlatStyle.Flat;
         if (combo.DrawMode != DrawMode.Normal) return;
         combo.DrawMode = DrawMode.OwnerDrawFixed;
         combo.DrawItem += (_, e) =>
         {
             var index = e.Index < 0 ? combo.SelectedIndex : e.Index;
-            if (index < 0) return;
             var inList = (e.State & DrawItemState.ComboBoxEdit) == 0;
             var background = inList && (e.State & DrawItemState.Selected) != 0 ? Border : Panel;
-            PaintComboText(e.Graphics, combo, e.Bounds, combo.GetItemText(combo.Items[index]), background);
+            PaintComboText(e.Graphics, combo, e.Bounds, index < 0 ? "" : combo.GetItemText(combo.Items[index]), background);
             if (inList) e.DrawFocusRectangle();
         };
     }
 
     internal static void DrawComboSelections(Form window, Bitmap bitmap)
     {
-        // WM_PRINT can paint the native border and arrow without drawing the closed selection.
+        // WM_PRINT falls back to classic chrome for native controls on a noninteractive desktop.
         using var graphics = Graphics.FromImage(bitmap);
+        var extraHeight = bitmap.Height - window.Height;
+        var fullPage = extraHeight <= 0 ? null : window.Controls.Cast<Control>()
+            .SelectMany(control => control.Controls.OfType<FlowLayoutPanel>())
+            .FirstOrDefault(panel => panel.Dock == DockStyle.Fill && panel.AutoScroll);
         DrawChildren(window, new Rectangle(Point.Empty, bitmap.Size));
 
         void DrawChildren(Control parent, Rectangle clip)
@@ -132,23 +138,109 @@ internal static class Theme
             foreach (Control child in parent.Controls)
             {
                 if (!child.Visible) continue;
-                var origin = child.PointToScreen(Point.Empty) - (Size)window.Location;
-                var bounds = new Rectangle(origin, child.ClientSize);
+                var origin = parent.PointToScreen(child.Location) - (Size)window.Location;
+                var bounds = new Rectangle(origin, child.Size);
+                if (child == fullPage || child == fullPage?.Parent) bounds.Height += extraHeight;
                 var visible = Rectangle.Intersect(clip, bounds);
                 if (visible.IsEmpty) continue;
-                if (child is ComboBox { SelectedItem: { } item } combo)
+                graphics.SetClip(visible);
+                switch (child)
                 {
-                    var border = Math.Max(1, combo.DeviceDpi / 96);
-                    var edit = Rectangle.FromLTRB(bounds.Left + border, bounds.Top + border,
-                        bounds.Right - SystemInformation.VerticalScrollBarWidth - border, bounds.Bottom - border);
-                    if (edit.Width <= 0 || edit.Height <= 0) continue;
-                    graphics.SetClip(visible);
-                    PaintComboText(graphics, combo, edit, combo.GetItemText(item), Panel);
-                    graphics.ResetClip();
+                    case ComboBox combo:
+                        DrawComboFrame(graphics, combo, bounds);
+                        break;
+                    case CheckBox check:
+                        DrawCheckBox(graphics, check, bounds);
+                        break;
+                    case VScrollBar bar:
+                        DrawScrollBar(graphics, bounds, bar.DeviceDpi,
+                            bar.Value - bar.Minimum, bar.Maximum - bar.Minimum + 1, bar.LargeChange);
+                        break;
+                    default:
+                        DrawChildren(child, visible);
+                        break;
                 }
-                else DrawChildren(child, visible);
             }
         }
+    }
+
+    private static void DrawComboFrame(Graphics graphics, ComboBox combo, Rectangle bounds)
+    {
+        using var outline = new Pen(combo.DroppedDown ? Dim : Border);
+        using var surface = new SolidBrush(combo.Enabled ? Hover : Panel);
+        var arrowWidth = 18 * combo.DeviceDpi / 96;
+        var edit = Rectangle.FromLTRB(bounds.Left + 1, bounds.Top + 1, bounds.Right - arrowWidth, bounds.Bottom - 1);
+        PaintComboText(graphics, combo, edit, combo.GetItemText(combo.SelectedItem), Panel);
+        var arrow = Rectangle.FromLTRB(edit.Right, edit.Top, bounds.Right - 1, edit.Bottom);
+        graphics.FillRectangle(surface, arrow);
+        graphics.DrawRectangle(outline, bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
+        var center = new PointF(arrow.Left + arrow.Width / 2f, arrow.Top + arrow.Height / 2f);
+        var scale = combo.DeviceDpi / 96f;
+        using var mark = new Pen(combo.Enabled ? Text : Dim, scale);
+        graphics.DrawLines(mark, [
+            new PointF(center.X - 3 * scale, center.Y - scale),
+            new PointF(center.X, center.Y + 2 * scale),
+            new PointF(center.X + 3 * scale, center.Y - scale)
+        ]);
+    }
+
+    private static void DrawCheckBox(Graphics graphics, CheckBox check, Rectangle bounds)
+    {
+        var scale = check.DeviceDpi / 96f;
+        var size = (int)Math.Round(13 * scale);
+        var box = new Rectangle(bounds.Left, bounds.Top + (bounds.Height - size) / 2, size, size);
+        using var fill = new SolidBrush(check.Checked && check.Enabled ? Cyan : Panel);
+        using var outline = new Pen(check.Checked && check.Enabled ? Cyan : Dim);
+        graphics.FillRectangle(fill, box);
+        graphics.DrawRectangle(outline, box.X, box.Y, box.Width - 1, box.Height - 1);
+        if (!check.Checked) return;
+        using var mark = new Pen(check.Enabled ? Back : Dim, 1.5f * scale);
+        graphics.DrawLines(mark, [
+            new PointF(box.Left + 3 * scale, box.Top + 6 * scale),
+            new PointF(box.Left + 5.5f * scale, box.Top + 8.5f * scale),
+            new PointF(box.Left + 10 * scale, box.Top + 4 * scale)
+        ]);
+    }
+
+    private static void DrawScrollBar(Graphics graphics, Rectangle track, int dpi, int value, int total, int visible)
+    {
+        using var gutter = new SolidBrush(Panel);
+        using var thumb = new SolidBrush(Dim);
+        graphics.FillRectangle(gutter, track);
+        var inset = Math.Min(8 * dpi / 96, track.Height / 4);
+        var travel = track.Height - inset * 2;
+        var height = Math.Clamp((int)Math.Round(travel * (double)visible / Math.Max(1, total)),
+            Math.Min(travel, 14 * dpi / 96), travel);
+        var top = track.Top + inset + (int)Math.Round((travel - height) * (double)value / Math.Max(1, total - visible));
+        var width = Math.Max(2, 3 * dpi / 96);
+        graphics.FillRectangle(thumb, track.Left + (track.Width - width) / 2, top, width, height);
+    }
+
+    internal static void DrawComboPopup(Form window, ComboBox combo, Bitmap bitmap)
+    {
+        if (combo.Parent is null || combo.Items.Count == 0) return;
+        // The native popup is a separate window. WM_PRINT does not include it in the form bitmap.
+        var origin = combo.Parent.PointToScreen(combo.Location) - (Size)window.Location;
+        var count = Math.Min(combo.MaxDropDownItems, combo.Items.Count);
+        var width = Math.Max(combo.Width, combo.DropDownWidth);
+        var height = combo.ItemHeight * count + 2;
+        var x = Math.Min(origin.X, bitmap.Width - width);
+        var y = origin.Y + combo.Height + height <= bitmap.Height ? origin.Y + combo.Height : origin.Y - height;
+        var start = Math.Clamp(combo.SelectedIndex - count + 1, 0, combo.Items.Count - count);
+        var scrollWidth = count < combo.Items.Count ? 16 * combo.DeviceDpi / 96 : 0;
+
+        using var graphics = Graphics.FromImage(bitmap);
+        using var outline = new Pen(Border);
+        for (var offset = 0; offset < count; offset++)
+        {
+            var index = offset + start;
+            var item = new Rectangle(x + 1, y + 1 + offset * combo.ItemHeight, width - 2 - scrollWidth, combo.ItemHeight);
+            PaintComboText(graphics, combo, item, combo.GetItemText(combo.Items[index]), index == combo.SelectedIndex ? Border : Panel);
+        }
+        if (scrollWidth > 0)
+            DrawScrollBar(graphics, new Rectangle(x + width - scrollWidth - 1, y + 1, scrollWidth, height - 2),
+                combo.DeviceDpi, start, combo.Items.Count, count);
+        graphics.DrawRectangle(outline, x, y, width - 1, height - 1);
     }
 
     private static void PaintComboText(Graphics graphics, ComboBox combo, Rectangle bounds, string? text, Color background)
@@ -160,15 +252,25 @@ internal static class Theme
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsClipping);
     }
 
-    private static void PaintDisabledButton(object? sender, PaintEventArgs e)
+    private static void PaintButton(object? sender, PaintEventArgs e)
     {
-        if (sender is not Button { Enabled: false } button) return;
-        e.Graphics.Clear(Panel);
-        using var border = new Pen(Border);
-        e.Graphics.DrawRectangle(border, 0, 0, button.Width - 1, button.Height - 1);
-        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        if (sender is not Button button || button.Text.Length == 0) return;
+        var hover = button.Enabled && button.ClientRectangle.Contains(button.PointToClient(Control.MousePosition));
+        var back = !button.Enabled ? Panel : hover ? button.FlatAppearance.MouseOverBackColor : button.BackColor;
+        e.Graphics.Clear(back);
+        if (button.FlatAppearance.BorderSize != 0)
+        {
+            using var border = new Pen(button.Enabled ? button.FlatAppearance.BorderColor : Border);
+            e.Graphics.DrawRectangle(border, 0, 0, button.Width - 1, button.Height - 1);
+        }
+        var bounds = Rectangle.FromLTRB(button.Padding.Left + 3, button.Padding.Top,
+            button.Width - button.Padding.Right - 3, button.Height - button.Padding.Bottom);
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
+            | (button.TextAlign == ContentAlignment.MiddleLeft ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter);
         if (!button.UseMnemonic) flags |= TextFormatFlags.NoPrefix;
-        TextRenderer.DrawText(e.Graphics, button.Text, button.Font, button.ClientRectangle, Dim, flags);
+        TextRenderer.DrawText(e.Graphics, button.Text, button.Font, bounds, button.Enabled ? button.ForeColor : Dim, flags);
+        if (button.Focused)
+            ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(button.ClientRectangle, -4, -4), Dim, back);
     }
 
     /// <summary>Width a button needs for its text, in 96-DPI pixels.</summary>
@@ -206,6 +308,12 @@ internal sealed class DarkMenuRenderer() : ToolStripProfessionalRenderer(new Dar
         e.Graphics.FillRectangle(brush, e.AffectedBounds);
     }
 
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+    {
+        using var border = new Pen(Theme.Border);
+        e.Graphics.DrawRectangle(border, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+    }
+
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
     {
         e.TextColor = e.Item.Enabled ? Theme.Text : Theme.Dim;
@@ -237,9 +345,9 @@ internal sealed class DarkMenuRenderer() : ToolStripProfessionalRenderer(new Dar
         public override Color ImageMarginGradientEnd => Theme.Panel;
         public override Color MenuBorder => Theme.Border;
         public override Color MenuItemBorder => Theme.Border;
-        public override Color MenuItemSelected => Color.FromArgb(34, 44, 58);
-        public override Color MenuItemSelectedGradientBegin => Color.FromArgb(34, 44, 58);
-        public override Color MenuItemSelectedGradientEnd => Color.FromArgb(34, 44, 58);
+        public override Color MenuItemSelected => Theme.Hover;
+        public override Color MenuItemSelectedGradientBegin => Theme.Hover;
+        public override Color MenuItemSelectedGradientEnd => Theme.Hover;
         public override Color MenuItemPressedGradientBegin => Theme.Panel;
         public override Color MenuItemPressedGradientEnd => Theme.Panel;
         public override Color SeparatorDark => Theme.Border;

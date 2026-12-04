@@ -328,6 +328,7 @@ internal sealed partial class MainWindow
         _missionName = "The Blockade";
         _missionLevel = 3;
         _missionFaction = "Guristas";
+        _missionFilters = state == "filters";
         _missionTitles = [title];
         _missionPreview = state == "preview" ? plan : null;
         _computer.Fight.SetMission(title, state is "tracked" or "flight" ? MissionService.Waves(plan) : null);
