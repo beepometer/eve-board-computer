@@ -40,7 +40,7 @@ public static class AutopsyBuilder
     /// <param name="samples">The recorded fight (empty when none was seen).</param>
     /// <param name="alerts">The journal around the loss: fight calls, intel, threats, kills.</param>
     public static Autopsy Build(Evidence.Kill loss, string? system, IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> alerts, string? debriefId = null,
-        DateTime? recordedAt = null, IReadOnlyList<AutopsyEvent>? recordedEvents = null)
+        DateTime? recordedAt = null)
     {
         var at = loss.Time;
         var from = at - Lookback;
@@ -48,9 +48,7 @@ public static class AutopsyBuilder
         var calls = alerts.Where(a => a.Time >= from && a.Time <= at + TimeSpan.FromSeconds(5)).OrderBy(a => a.Time).ToList();
         var timeline = Timeline(loss, fight, calls);
         var start = recordedAt ?? fight.FirstOrDefault()?.At;
-        if (recordedEvents is { } events)
-            timeline = timeline.Concat(events).OrderBy(e => e.At).ToList();
-        else if (fight.Count == 0 && start is { } contact)
+        if (fight.Count == 0 && start is { } contact)
             timeline.Insert(0, new(contact, "Combat logged"));
         var verdict = new List<string>();
         verdict.Add($"Lost{(start is { } s ? $" {(at - s).TotalSeconds:0} s into the fight" : "")}{(loss.Attackers is null ? "" : $" to {loss.Attackers}")}.");

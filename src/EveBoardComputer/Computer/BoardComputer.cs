@@ -142,9 +142,6 @@ public sealed class BoardComputer : BackgroundService
     internal bool CanInterrupt(Alert alert)
     {
         if (!Config.Enabled || !_voice.CanInterrupt(alert) || alert.Delivery is not { } delivery) return false;
-        if (GameLogFeature.IsAbyssAlert(alert.RuleId))
-            return Config.CombatAlerts && Config.Events.GetValueOrDefault("combat")?.Enabled != false &&
-                _gamelog.IsAbyssAlertCurrent(delivery);
         var fix = _pilot.FixFor(delivery.PilotId);
         if (delivery.PilotId != fix.Who?.CharacterId) return false;
         if (alert.RuleId == RouteFeature.AutopilotStopped)

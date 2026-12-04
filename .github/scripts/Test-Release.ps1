@@ -73,7 +73,7 @@ try {
     foreach ($archive in @($WindowsZip, $Bundle)) {
         $folder = Join-Path $temp.FullName ([IO.Path]::GetExtension($archive).TrimStart('.'))
         [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $archive).Path, $folder)
-        foreach ($name in @('LICENSE', 'COPYING', 'NOTICE.md', 'ABYSS-ROOMS-LICENSE.txt')) {
+        foreach ($name in @('LICENSE', 'COPYING', 'NOTICE.md')) {
             if (-not (Test-Path -LiteralPath (Join-Path $folder $name) -PathType Leaf)) { throw "$name missing from $archive" }
         }
         $copying = Get-Content -LiteralPath (Join-Path $folder 'COPYING') -Raw

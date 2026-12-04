@@ -37,6 +37,6 @@ public sealed partial class FightState
             Shots = review ? ShotMix() : null,
             Capacitor = review ? Cap(now) : null,
             NeutralizedGj = review ? _capEvents.Where(e => e.At <= now).Sum(e => Math.Max(0, -e.Transfer)) : 0,
-            NpcDamage = review ? FightCoach.IncomingFaction(_attackers.Values, Recording.Site?.Sde) : null
+            NpcDamage = review ? FightCoach.IncomingFaction(_attackers.Values) : null
         };
 }

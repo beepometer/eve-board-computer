@@ -18,8 +18,6 @@ public sealed partial class TrustFeature : IBoardFeature
     private readonly KillfeedFeature _killfeed;
     private readonly SettingsStore _settings;
     private readonly IPilotKillmails _killmails;
-    private readonly Services.Abyss.AbyssHistory? _abyss;
-    private readonly Logs.EveLogService? _logs;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
     private readonly string _folder;
@@ -30,8 +28,7 @@ public sealed partial class TrustFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public TrustFeature(AlertBus bus, GameLogFeature gamelog, KillfeedFeature killfeed, PilotTracker pilot, SettingsStore settings,
-        ComputerOptions options, IPilotKillmails killmails, ILogger<TrustFeature> logger, TimeProvider? time = null,
-        Services.Abyss.AbyssHistory? abyss = null, Logs.EveLogService? logs = null)
+        ComputerOptions options, IPilotKillmails killmails, ILogger<TrustFeature> logger, TimeProvider? time = null)
     {
         _bus = bus;
         _gamelog = gamelog;
@@ -40,8 +37,6 @@ public sealed partial class TrustFeature : IBoardFeature
         _killfeed = killfeed;
         _settings = settings;
         _killmails = killmails;
-        _abyss = abyss;
-        _logs = logs;
         _logger = logger;
         _time = time ?? TimeProvider.System;
         _folder = options.Folder;
@@ -92,7 +87,6 @@ public sealed partial class TrustFeature : IBoardFeature
             WatchMoves(now);
             foreach (var live in _gamelog.FightPilots())
                 WatchFight(now, _pilot.FixFor(live.Id), live);
-            PublishAbyssDebriefs();
         }
         await PollKillmailsAsync(now, stop);
         lock (_reviewLock)
@@ -270,20 +264,6 @@ public sealed partial class TrustFeature : IBoardFeature
                 if (live.Active)
                     RecordSample(track, live, track.SampledEvent != lastEvent ? logged : null, now);
             }
-            if (frame.AbyssEntry is not null)
-            {
-                if (live is null && frame.AbyssExit is { } exit)
-                {
-                    track.Lost |= exit.Outcome == AbyssOutcome.Lost;
-                    EndFight(track, exit.Outcome switch
-                    {
-                        AbyssOutcome.Lost => "ship lost",
-                        AbyssOutcome.LikelyLost => AbyssExit.LikelyLost,
-                        _ => AbyssExit.Left
-                    }, exit.At, now);
-                }
-                return;
-            }
             if (docked is { } dock && (jump is null || dock < jump.At))
                 EndFight(track, "docked", dock, now);
             else if (jump?.At is { } jumped)
@@ -310,14 +290,10 @@ public sealed partial class TrustFeature : IBoardFeature
         track.LeftAt = leftAt;
         var finalCheck = now.AddMinutes(5.5);
         var minimum = track.LastEvent + PredictionRules.LossGrace;
-        var lastAbyssCheck = leftAt + AbyssExit.LossWindow - TimeSpan.FromMinutes(1);
-        track.Checks = track.Recording.AbyssExit is { Outcome: AbyssOutcome.LikelyLost }
-            && lastAbyssCheck is { } check && check > finalCheck
-            ? [now.AddSeconds(45), now.AddMinutes(3), finalCheck, check]
-            : [now.AddSeconds(45), now.AddMinutes(3), finalCheck > minimum ? finalCheck : minimum];
+        track.Checks = [now.AddSeconds(45), now.AddMinutes(3), finalCheck > minimum ? finalCheck : minimum];
         _finishedFights.Add(track);
         Feed(new Evidence.FightEnded(track.LastEvent, track.Encounter, how, leftAt));
-        FightEnded(track, leftAt is not null && (track.Recording.AbyssExit is null or { Outcome: AbyssOutcome.Left }), how, leftAt, now);
+        FightEnded(track, leftAt is not null, how, leftAt, now);
     }
 
     partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now);

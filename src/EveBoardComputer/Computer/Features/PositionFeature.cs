@@ -4,7 +4,6 @@ using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Services.Abyss;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -104,9 +103,6 @@ public sealed class PositionFeature : IBoardFeature
     internal void MovedByLog(long? characterId, long systemId, long? from, DateTime at, bool undocked)
     {
         var fix = _pilot.FixFor(characterId);
-        if (fix.SystemId != systemId && at < fix.SystemChangedAt &&
-            (AbyssHistory.IsPocket(fix.Sde, fix.SystemId) || AbyssHistory.IsPocket(fix.Sde, fix.PreviousSystemId)))
-            return;
         var poll = fix.Who is { } who ? _polls.GetOrAdd(who.GrantId, _ => new()) : null;
         if (poll is null) Move();
         else lock (poll.Gate) { poll.LastLogPosition = Now; Move(); }

@@ -34,7 +34,6 @@ public sealed class LiveVictim
     [JsonPropertyName("character_id")] public long? CharacterId { get; set; }
     [JsonPropertyName("corporation_id")] public long? CorporationId { get; set; }
     [JsonPropertyName("ship_type_id")] public long ShipTypeId { get; set; }
-    [JsonPropertyName("items")] public List<KillmailItem>? Items { get; set; }
 }
 
 public sealed record KillPosition(

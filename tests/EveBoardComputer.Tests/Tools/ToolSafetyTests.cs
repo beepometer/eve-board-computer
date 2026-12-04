@@ -57,7 +57,6 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true });
         b.Configuration["EVEBC_MCP_CATALOGUE"] = "native";
-        b.Configuration["Abyss:Enabled"] = "true";
         b.Services.AddDataServices(new DataPathOptions(Path.GetTempPath()));
         b.AddEveCore().AddMcpSurface().AddRemoteBoardComputer();
         using var sp = b.Services.BuildServiceProvider();
@@ -82,7 +81,7 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
         Assert.False(destination.GetProperty("addWaypoint").GetProperty("default").GetBoolean());
         Assert.True(destination.GetProperty("checkedRoute").GetProperty("properties").TryGetProperty("systems", out _));
         Assert.True(destination.TryGetProperty("checkedRouteRef", out _));
-        Assert.Equal(86, tools.Count);
+        Assert.Equal(83, tools.Count);
         Assert.True(tools["eve_fleet"].ProtocolTool.Annotations!.ReadOnlyHint);
         var save = tools["eve_board_save"].ProtocolTool;
         Assert.False(save.Annotations!.ReadOnlyHint);

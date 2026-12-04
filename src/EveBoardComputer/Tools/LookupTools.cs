@@ -10,19 +10,19 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 internal static class LookupTools
 {
-    [McpServerTool(Name = "eve_lookup"), Description("Cite CCP patches, EVE University, item stats, missions, exploration or Abyss/fitting rules.")]
+    [McpServerTool(Name = "eve_lookup"), Description("Cite CCP patches, EVE University, item stats, missions, exploration or fitting rules.")]
     public static Task<string> Lookup(IHttpClientFactory httpFactory, PatchNotesArchive archive, SdeService sdeService,
         DogmaService dogmaService, WormholeStore wormholes,
         [Description("Question, wiki terms or title.")] string question,
-        [Description("patches, wiki, items, missions, exploration, abyss, wiki_results (titles), wiki_text (top article).")] string? detail = null,
+        [Description("patches, wiki, items, missions, exploration, wiki_results (titles), wiki_text (top article).")] string? detail = null,
         [Description(ToolProjection.LimitParam)] int? limit = null,
         string? cursor = null, CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (string.IsNullOrWhiteSpace(question) || question.Length > 2000)
                 throw new ArgumentException("Give a question of 1–2000 characters.", nameof(question));
-            if (detail is not (null or "patches" or "wiki" or "wiki_results" or "wiki_text" or "items" or "missions" or "exploration" or "abyss"))
-                throw new ArgumentException("Use patches, wiki, wiki_results, wiki_text, items, missions, exploration or abyss.", nameof(detail));
+            if (detail is not (null or "patches" or "wiki" or "wiki_results" or "wiki_text" or "items" or "missions" or "exploration"))
+                throw new ArgumentException("Use patches, wiki, wiki_results, wiki_text, items, missions or exploration.", nameof(detail));
             var page = new ReferencePage(new { tool = "eve_lookup", question, detail }, limit, cursor, ct);
             if (detail is "wiki_results" or "wiki_text")
                 return await ReadWiki(httpFactory, question, detail == "wiki_text", page, ct);
@@ -57,12 +57,6 @@ internal static class LookupTools
 
             if (Want("wiki"))
                 jobs.Add(Check("EVE University wiki", () => Wiki(httpFactory, query, items, missions.FirstOrDefault().Value?.Name, ct)));
-            if (Want("abyss") && (query.Abyss || detail == "abyss"))
-            {
-                jobs.Add(Task.FromResult<LookupExcerpt[]>([LookupLocalSources.AbyssRules()]));
-                if (sde is not null && items.Count > 0)
-                    jobs.Add(Check("Abyss hull lists", () => Task.Run(() => LookupLocalSources.AbyssHulls(items, sde, sdeService.ZipPath).ToArray(), ct)));
-            }
             if (Want("items") && sde is not null && items.Count > 0)
                 jobs.Add(Check("Item catalog", async () =>
                 {

@@ -1,7 +1,6 @@
 using System.Text.RegularExpressions;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Services.Abyss;
 
 namespace EveBoardComputer.Tools;
 
@@ -22,8 +21,6 @@ internal sealed partial class LookupQuery
         Codes = Words.Where(w => ReferenceCode().IsMatch(w)).ToArray();
         if (Has("hole", "holes", "j space")) Terms.Add("wormhole");
         if (Has("grid")) Terms.Add("powergrid");
-        Abyss = Has("abyss", "abyssal", "filament", "filaments") || AbyssData.Tiers.Any(t => Has(t))
-            || AbyssWeather.Names.Any(w => w != "dark" && Has(w, w + "s")) || Words.Any(w => Regex.IsMatch(w, "^t[0-6]$"));
         Mission = Has("agent", "agents", "mission", "missions", "standings", "rats") || Words.Any(w => Regex.IsMatch(w, "^l[1-5]s?$"));
         Exploration = Has("hole", "holes", "wormhole", "wormholes", "signature", "signatures", "site", "sites", "scanning", "static", "relic", "exploration")
             || Words.Any(w => Regex.IsMatch(w, @"^(?:c[1-6]|j\d{6}|[a-z]\d{3})$"));
@@ -37,7 +34,6 @@ internal sealed partial class LookupQuery
     internal string[] Words { get; }
     internal string Phrase { get; }
     internal HashSet<string> Terms { get; }
-    internal bool Abyss { get; }
     internal bool Mission { get; }
     internal bool Exploration { get; }
     internal bool Has(params string[] names) => names.Any(n => Phrase.Contains(" " + n.ToLowerInvariant() + " ", StringComparison.Ordinal));
@@ -78,7 +74,6 @@ internal sealed partial class LookupQuery
         List<string> queries = [];
         if (mission is not null) queries.Add(mission);
         if (Codes.Length > 0) queries.Add(Codes[0].ToUpperInvariant());
-        if (Abyss) queries.Add("Abyssal Deadspace");
         if (Exploration)
             queries.Add(Has("relic", "data site", "hacking") ? "Relic and data sites"
                 : Has("hole", "holes", "wormhole", "wormholes", "static") ? "Wormholes" : "Exploration");

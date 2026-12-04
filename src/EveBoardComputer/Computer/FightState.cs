@@ -155,7 +155,7 @@ public sealed partial class FightState
     [MethodImpl(MethodImplOptions.Synchronized)]
     internal void ObserveLogCoverage(DateTime at, bool gap)
     {
-        if (Active(at) || Recording.AbyssEntry is not null || Recording.LogGaps.Open is not null)
+        if (Active(at) || Recording.LogGaps.Open is not null)
             Recording.LogGaps.Observe(at, gap);
     }
 
@@ -174,16 +174,15 @@ public sealed partial class FightState
     internal List<Call> Feed(string line, DateTime now, PilotFix? site)
         => EveLogService.ParseGameLine(line) is { } parsed ? Feed(parsed, now, site) : [];
 
-    internal List<Call> Feed(LogLine line, DateTime now, PilotFix? site = null, string? listener = null,
-        DateTime? abyssEntry = null)
+    internal List<Call> Feed(LogLine line, DateTime now, PilotFix? site = null, string? listener = null)
     {
         var failure = line.Category == "notify" ? CapFailure().Match(line.Text) : null;
         if (line.Category != "combat" && failure?.Success != true) return [];
-        return FeedCombat(line.Time, line.Text, now, site, listener, failure, abyssEntry);
+        return FeedCombat(line.Time, line.Text, now, site, listener, failure);
     }
 
     internal List<Call> FeedCombat(DateTime time, string text, DateTime now, PilotFix? site = null, string? listener = null,
-        Match? capFailure = null, DateTime? abyssEntry = null)
+        Match? capFailure = null)
     {
         var effect = CombatLogEffect.Parse(text);
         // The client also logs effects between other ships in view.
@@ -191,9 +190,9 @@ public sealed partial class FightState
 
         var lag = (now - time).TotalSeconds;
         if (lag is > -5 and < 120) { _lagSeconds.Add(lag); if (_lagSeconds.Count > 60) _lagSeconds.RemoveAt(0); }
-        if (Started is null || Recording.AbyssEntry != abyssEntry || abyssEntry is null && time - LastEvent >= FightGap ||
+        if (Started is null || time - LastEvent >= FightGap ||
             site is not null && (Recording.Site?.SystemId != site.SystemId || Recording.Site?.Who?.CharacterId != site.Who?.CharacterId))
-            StartFight(time, site, abyssEntry);
+            StartFight(time, site);
         Recording.ObserveCombat(time);
         LastEvent = Recording.LastCombat;
 
@@ -290,9 +289,9 @@ public sealed partial class FightState
         _anchorRepair = _remoteRepairs.Count;
     }
 
-    private void StartFight(DateTime time, PilotFix? site = null, DateTime? abyssEntry = null)
+    private void StartFight(DateTime time, PilotFix? site = null)
     {
-        Recording = new() { Site = site, Start = time, Ship = Ship?.Ship, AbyssEntry = abyssEntry };
+        Recording = new() { Site = site, Start = time, Ship = Ship?.Ship };
         _in.Clear(); _out.Clear(); _shots.Clear(); _attackers.Clear(); _tackle.Clear();
         Started = time;
         _verdict = Verdict.Idle;

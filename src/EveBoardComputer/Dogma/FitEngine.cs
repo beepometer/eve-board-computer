@@ -397,9 +397,6 @@ public sealed class FitEngine
         return result;
     }
 
-    internal bool HasActiveTargetEffect(DogmaItem item)
-        => (_dogma.TypeEffects.GetValueOrDefault(item.TypeId) ?? []).Any(e => _dogma.Effects.GetValueOrDefault(e)?.Category == 2);
-
     public bool HasEffect(DogmaItem item, string effectName)
         => (_dogma.TypeEffects.GetValueOrDefault(item.TypeId) ?? []).Any(e => _dogma.Effects.TryGetValue(e, out var ef) && ef.Name == effectName);
 }

@@ -125,7 +125,7 @@ public static partial class GamelogAnalyzer
             _quality);
     }
 
-    internal static (long Amount, bool Incoming, string Actor, string Quality, string? Weapon)? TryReadHit(string text)
+    private static (long Amount, bool Incoming, string Actor, string Quality)? TryReadHit(string text)
     {
         var hit = CombatHit().Match(text);
         if (!hit.Success || !long.TryParse(hit.Groups[1].Value, CultureInfo.InvariantCulture, out var amount))
@@ -133,7 +133,7 @@ public static partial class GamelogAnalyzer
         var tail = hit.Groups[4].Value;
         var divider = tail.LastIndexOf(" - ", StringComparison.Ordinal);
         return (amount, hit.Groups[2].Value == "from", hit.Groups[3].Value.Trim(),
-            divider >= 0 ? tail[(divider + 3)..].Trim() : tail.Trim(), divider >= 0 ? tail[..divider].Trim() : null);
+            divider >= 0 ? tail[(divider + 3)..].Trim() : tail.Trim());
     }
 
     // "52 to Guristas Despoiler - Light Missile - Hits" / "34 from Guristas Despoiler - Smashes"
