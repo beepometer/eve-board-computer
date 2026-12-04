@@ -10,8 +10,6 @@ namespace EveBoardComputer.Tray;
 
 internal sealed partial class MainWindow
 {
-    private static readonly (string Url, string Kind)[] DemoNetworks =
-        [("http://192.168.1.4:8790", "local network"), ("http://100.64.0.10:8790", "Tailscale")];
     private string? _pin;
     private bool _pairing;
     private bool _intelSettings;
@@ -176,7 +174,7 @@ internal sealed partial class MainWindow
         _demoPaired = paired;
         _demoPhoneUnavailable = unavailable;
         _pairing = !paired;
-        _pin = paired ? null : "0427";
+        _pin = paired ? null : Desktop.BoardSample.PairPin;
         ShowSetting("Phone");
     }
 
@@ -211,10 +209,10 @@ internal sealed partial class MainWindow
             var active = _computer.Summary.Active;
             var tailscale = _computer.IsDemo ? !_demoLan : _computer.Config.WebUiTailscale;
             var listener = _computer.IsDemo
-                ? _demoPhoneUnavailable ? null : new WebUiServer.Listener(8790, DemoNetworks)
+                ? _demoPhoneUnavailable ? null : new WebUiServer.Listener(8790, Desktop.BoardSample.Networks)
                 : _web.CurrentListener;
             var serve = tailscale && listener is not null && enabled
-                ? _computer.IsDemo ? new TailscaleServe("board.demo.ts.net", _demoServe) : listener.Serve : null;
+                ? _computer.IsDemo ? new TailscaleServe(Desktop.BoardSample.PhoneHost, _demoServe) : listener.Serve : null;
             var phones = listener?.PhoneAddresses.Where(a => WebUiServer.InScope(a.Kind, tailscale)).ToArray() ?? [];
             if (_computer.IsDemo && serve?.Origin is { } origin) phones = [(origin, "Tailscale")];
             var problem = _computer.IsDemo ? _demoPhoneUnavailable ? "Port unavailable" : null : _web.Problem;
@@ -274,7 +272,7 @@ internal sealed partial class MainWindow
                     pairing.Controls.Add(Action("New PIN", NewPin, primary: true));
                 else
                 {
-                    var secret = _computer.IsDemo ? new string('a', 43) : WebUiAccess.QrSecret(_pin!);
+                    var secret = _computer.IsDemo ? Desktop.BoardSample.PairSecret : WebUiAccess.QrSecret(_pin!);
                     if (secret is not null)
                     {
                         var (here, phone) = PairingLinks(listener.Port, secret, phones);
@@ -354,7 +352,7 @@ internal sealed partial class MainWindow
             void IssuePin()
             {
                 _devicesAtPin = devices.Select(d => d.Hash).ToHashSet();
-                _pin = _computer.IsDemo ? "0427" : WebUiAccess.NewPin();
+                _pin = _computer.IsDemo ? Desktop.BoardSample.PairPin : WebUiAccess.NewPin();
             }
 
             Control PairingDetails(string url)
@@ -395,10 +393,7 @@ internal sealed partial class MainWindow
 
     private static PictureBox PairingQr(string url, string network)
     {
-        using var generator = new QRCoder.QRCodeGenerator();
-        using var data = generator.CreateQrCode(url, QRCoder.QRCodeGenerator.ECCLevel.M);
-        using var qr = new QRCoder.PngByteQRCode(data);
-        using var stream = new MemoryStream(qr.GetGraphic(4));
+        using var stream = new MemoryStream(Desktop.PairingCode.Png(url));
         using var image = Image.FromStream(stream);
         var preview = new Bitmap(image);
         var picture = new PictureBox

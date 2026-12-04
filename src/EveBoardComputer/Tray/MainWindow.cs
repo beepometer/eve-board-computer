@@ -306,10 +306,7 @@ internal sealed partial class MainWindow : Form
     }
 
     private IReadOnlyList<StoredCharacter> Characters() => _computer.IsDemo
-        ? _demoFirstRun ? [] : _demoMultibox
-            ? [new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow), new(2, "Demo Trader", "", [], DateTimeOffset.UtcNow),
-                new(3, "Demo Scout", "", [], DateTimeOffset.UtcNow), new(4, "Demo Hauler", "", [], DateTimeOffset.UtcNow)]
-            : [new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow), new(2, "Demo Trader", "", [], DateTimeOffset.UtcNow)]
+        ? _demoFirstRun ? [] : Desktop.BoardSample.Pilots(_computer.UtcNow, _demoMultibox)
         : _roster.Current?.Characters ?? [];
 
     private StoredCharacter? Followed(IReadOnlyList<StoredCharacter> characters)

@@ -188,44 +188,10 @@ internal sealed partial class MainWindow
     }
 
     internal static string ShipPosition(PilotFix fix, DateTime now, bool active, bool matches, bool? demoDocked = null)
-        => !active ? "Inactive" : !matches ? "Locating…" : demoDocked is { } demo
-            ? demo ? "Docked" : "In space"
-            : !fix.Online ? "Offline" : fix.ConfirmedDocked(now) ? "Docked"
-            : fix.HasCurrentPosition(now) && fix.Docked == false ? "In space" : "Position unknown";
+        => Desktop.ShipProjection.ShipPosition(fix, now, active, matches, demoDocked);
 
-    private RouteFeature.WatchedRoute DemoShipRoute(bool camp)
-    {
-        var at = _computer.UtcNow.AddMinutes(-2);
-        return camp
-            ? new("Huola", "watching", 3, ["Auga", "Kourmonen", "Huola"],
-                [new("Auga", "the Amamake gate", 1, "arrival", "likely_camp",
-                    at.AddMinutes(-5), at, "Killmails", "3 observed losses") { Kills = 3 }],
-                null, WatchOnly: false) { Checked = [true, true, false] }
-            : new("Rens", "watching", 3, ["Osoggur", "Abudban", "Rens"], [], null, WatchOnly: false)
-                { Checked = [true, true, false] };
-    }
-
-    private static Alert DemoTackle()
-    {
-        var at = DateTime.UtcNow.AddSeconds(-4);
-        return new(at, 2, "combat", "Scrambled", RuleId: "fight.tackle",
-            Delivery: new("demo-alt-tackle", 4, "Scrambled", 3, "Demo Hauler", "Dal",
-                at, at.AddSeconds(20), at.AddMinutes(5), Source: "Hostile Pilot · Demo Ship"));
-    }
-
-    private static Alert DemoUndockCharge()
-    {
-        var at = DateTime.UtcNow.AddSeconds(-5);
-        var delivery = GameLogFeature.UndockChargeDelivery(1, "Demo Pilot", at, ["Small Capacitor Booster II"]);
-        return new(at, 2, "briefing", delivery.Title, RuleId: GameLogFeature.UndockChargeWarning, Delivery: delivery);
-    }
-
-    private static Alert DemoCamp()
-    {
-        var at = DateTime.UtcNow.AddMinutes(-2);
-        return new(at, 2, "intel", "Three ship losses at the Amamake gate in Auga.", RuleId: "route.camp_ahead",
-            SystemId: 30002537, Subject: "Amamake gate",
-            Delivery: new("demo-camp", 1, "Likely gate camp", 1, "Demo Pilot", "Amamake gate · Auga",
-                at, at.AddMinutes(3), at.AddMinutes(5), Source: "zKill · 3 observed losses"));
-    }
+    private RouteFeature.WatchedRoute DemoShipRoute(bool camp) => Desktop.BoardSample.ShipRoute(camp, _computer.UtcNow);
+    private static Alert DemoTackle() => Desktop.BoardSample.Tackle(DateTime.UtcNow);
+    private static Alert DemoUndockCharge() => Desktop.BoardSample.UndockCharge(DateTime.UtcNow);
+    private static Alert DemoCamp() => Desktop.BoardSample.Camp(DateTime.UtcNow);
 }

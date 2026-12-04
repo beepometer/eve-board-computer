@@ -35,12 +35,7 @@ internal sealed partial class MainWindow
         ShowPage("Fights");
     }
 
-    private FightReview[] DemoFightReviews() =>
-    [
-        Demo<FightReview>("fight"),
-        WebUiDemo.Detail<FightReview>("fight-partial", _computer.UtcNow.AddMinutes(-18)) with { System = "Vard" },
-        Demo<FightReview>("loss")
-    ];
+    private FightReview[] DemoFightReviews() => Desktop.BoardSample.Fights(_computer.UtcNow);
 
     private TrustFeature.EncounterSummary[] FightEncounters(IEnumerable<FightReview> demos)
         => _computer.IsDemo ? demos.Select(f => new TrustFeature.EncounterSummary(f.Id, f.PilotId, f.Pilot,
