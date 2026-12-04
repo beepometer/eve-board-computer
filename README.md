@@ -68,7 +68,7 @@ To check a download, compare its SHA-256 with the `.sha256` file next to it on t
 - Every warning shows its evidence: which side of the gate, the source, how old it is, how many kills over what span.
 - **Watch only** warns you on the route you picked and leaves your in-game waypoints alone. **Set destination & watch** also sets the waypoints.
 - Reports from your intel channels count too. Set the channels and system aliases in **Settings → Alerts → Intel channels**.
-- Warnings appear on the board, as a Windows notification, on your phone, and spoken if you turn on **Speak urgent alerts**.
+- Warnings appear on the board, as a desktop notification, on your phone, and spoken if you turn on **Speak urgent alerts**.
 
 ### Camps on autopilot
 
