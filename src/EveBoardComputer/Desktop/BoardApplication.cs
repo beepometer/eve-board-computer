@@ -47,8 +47,9 @@ internal sealed class BoardApplication(IHost host) : Application
             var mutedIcon = BoardTray.LoadIcon(true);
             var tray = new TrayIcon { Icon = icon, ToolTipText = "EVE Board Computer", Menu = menu, IsVisible = true };
             bool? muted = null;
+            var quitting = false;
             Action[] actions = [() => Reveal(), () => { Reveal(); _window.AnalyzeClipboard(); }, () => Reveal("Fights"),
-                ToggleMute, () => Reveal("Pair phone"), () => lifetime.Shutdown()];
+                ToggleMute, () => Reveal("Pair phone"), Quit];
             var labels = BoardTray.Labels(false);
             for (var i = 0; i < actions.Length; i++) Add(labels[i], actions[i]);
             void RefreshMute()
@@ -80,8 +81,22 @@ internal sealed class BoardApplication(IHost host) : Application
                     _window.Hide();
                 }
             };
+            lifetime.ShutdownRequested += (_, e) =>
+            {
+                if (!_window.HasPendingRouteCommands) return;
+                e.Cancel = true;
+                Dispatcher.UIThread.Post(Quit);
+            };
             var registration = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping
-                .Register(() => Dispatcher.UIThread.Post(() => lifetime.Shutdown()));
+                .Register(() => Dispatcher.UIThread.Post(Quit));
+
+            async void Quit()
+            {
+                if (quitting) return;
+                quitting = true;
+                await _window.StopAsync();
+                lifetime.Shutdown();
+            }
             var log = host.Services.GetRequiredService<ILogger<DesktopNotifications>>();
             IDesktopAlerts? native;
             var voice = new DesktopVoice(host.Services.GetService<Func<IVoiceCommands>>(), log);

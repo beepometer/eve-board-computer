@@ -22,13 +22,21 @@ internal sealed class RouteDraft
     internal bool UseDetour { get; set; }
     internal RouteService.Preview? Result { get; set; }
     internal RouteService.Preview? SampleProgress { get; set; }
-    internal RouteSelection? Confirmation { get; set; }
+    private RouteSelection? _confirmation;
+    private Guid? _confirmationGrant;
+    internal RouteSelection? Confirmation
+    {
+        get => _confirmation;
+        set { _confirmation = value; _confirmationGrant = _grant; }
+    }
+    internal bool IsConfirmed(RouteSelection selection) => Confirmation == selection && _confirmationGrant == _grant;
     internal RouteWarning? Warning { get; set; }
     internal RouteSelection? WatchedHaul { get; set; }
     internal (long PilotId, RouteFeature.WatchedRoute Route)? SampleHaulWatch { get; set; }
     internal Galaxy.RoutePreference PublicPreference { get; set; } = Galaxy.RoutePreference.Safer;
     internal long? PilotId { get; private set; }
     private bool _bound;
+    private Guid? _grant;
     private CancellationTokenSource? _check;
     private RouteService.Preview? _progress;
 
@@ -53,7 +61,7 @@ internal sealed class RouteDraft
         return true;
     }
 
-    internal void Bind(long? pilotId)
+    internal void Bind(long? pilotId, Guid? grant = null)
     {
         if (_bound && PilotId != pilotId)
         {
@@ -62,6 +70,7 @@ internal sealed class RouteDraft
             Warning = null;
         }
         PilotId = pilotId;
+        _grant = grant;
         _bound = true;
     }
 
@@ -75,7 +84,7 @@ internal sealed class RouteDraft
     internal bool CanUse(RouteSelection selection, long? pilotId, Galaxy.RoutePreference preference, bool write)
         => !Checking && PilotId == pilotId && ReferenceEquals(Result, selection.Preview)
             && selection.Preview.CharacterId == pilotId && selection.Preference == preference && selection.Detour == UseDetour
-            && (!write || Confirmation == selection);
+            && (!write || IsConfirmed(selection));
 
     internal void CancelCheck()
     {

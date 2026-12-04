@@ -13,7 +13,8 @@ using static EveBoardComputer.Desktop.BoardControls;
 namespace EveBoardComputer.Desktop;
 
 internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<Alert> openEvent,
-    Action<string?, string?, RouteOptions?> openRoute, Action<Func<Task>> run, Action<string?> feedback, CancellationToken stop)
+    Action<string?, string?, RouteOptions?> openRoute, Action<long, long> openOrder, Action<string> openFight,
+    Action<Func<Task>> run, Action<string?> feedback, CancellationToken stop)
 {
     internal StackPanel View { get; } = Page();
     private string? _previous, _hull;
@@ -61,17 +62,22 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<A
         var position = ShipProjection.ShipPosition(fix, now, computer.Summary.Active, match, demo ? docked : null);
         var hull = demo ? docked || charge ? "Confessor" : "Vexor" : !match ? null
             : _hull is null ? _reading ? "Checking…" : null : online && _confirmed ? _hull : $"{_hull} · Last known";
+        var orders = data.Orders;
+        var exceptions = orders.SelectMany(p => p.Items).Take(2).ToArray();
+        var order = exceptions.Length == 1 ? exceptions[0] : null;
+        var fight = data.Encounters().FirstOrDefault();
         var ship = ShipProjection.Build(now, data.Sample == "ship-muted" ? now.AddMinutes(30) : computer.AlertsMutedUntil,
             alert, position, hull, demo ? docked ? "Amarr" : reroute is null ? "Amamake" : "Vard" : match ? fix.SystemName : null,
             demo ? docked ? 0.9 : 0.4 : fix.Sde?.Systems.GetValueOrDefault(fix.SystemId)?.Security, online, watch,
             notices.FirstOrDefault(n => n.PilotId == pilot.CharacterId && n.Crossing is not null), computer.Config,
-            computer.Summary.Active ? data.Deadlines : [], data.Orders, data.Encounters().FirstOrDefault());
+            computer.Summary.Active ? data.Deadlines : [], orders, fight);
         var receipt = !match || !data.AssistantConnected ? null : demo ? data.Sample == "ship-assistant" ? WebUiDemo.Detail<WriteReceipt>("assistant-fitting", now).Text : null
             : computer.Receipts?.LatestAssistant(pilot.CharacterId, null, null)?.Text;
         var mission = demo ? data.Sample == "ship-trigger" ? SampleMission() : null : computer.FlightMission(ownedFix);
         var names = data.Pilots.Select(p => p.Name).ToArray();
         var needsShipGrant = !demo && !pilot.Scopes.Contains(ShipScope);
-        if (!Changed(new { ship, notices, mission, names, pilot.Name, receipt, needsShipGrant })) return;
+        if (!Changed(new { ship, notices, mission, names, pilot.Name, receipt, needsShipGrant,
+            OrderPilot = order?.PilotId, OrderId = order?.OrderId, FightId = fight?.Id })) return;
         if (ship.Warning is not null)
         {
             var warning = Card(Label(ship.Warning, Title, Warn));
@@ -134,8 +140,8 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<A
                 Caption(string.Join(" · ", new[] { trigger.Pocket, trigger.Wave, trigger.Effect }.OfType<string>())),
                 Spaced(BoardControls.Action("Mission", () => navigate("Mission")))));
         for (var i = 0; i < ship.Cards.Length; i += 2)
-            View.Children.Add(Cells("*,8,*", Status(ship.Cards[i], watch), new Border(),
-                i + 1 < ship.Cards.Length ? Status(ship.Cards[i + 1], watch) : new Border()));
+            View.Children.Add(Cells("*,8,*", Status(ship.Cards[i], watch, order, fight), new Border(),
+                i + 1 < ship.Cards.Length ? Status(ship.Cards[i + 1], watch, order, fight) : new Border()));
     }
 
     private async Task ReadHull(StoredCharacter pilot)
@@ -171,7 +177,8 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<A
         return true;
     }
 
-    private Control Status(StatusCard card, RouteFeature.WatchedRoute? watch)
+    private Control Status(StatusCard card, RouteFeature.WatchedRoute? watch,
+        WatchersFeature.TradingInboxOrder? order, TrustFeature.EncounterSummary? fight)
     {
         var contents = Column();
         var title = Cells("*,Auto", Label(card.Name, Subtitle), Label("›", Subtitle, Cyan));
@@ -189,7 +196,13 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<A
         var button = BoardControls.Action(card.Name, () =>
         {
             if (card.Name == "Route") openRoute(null, watch?.Destination, new(ShowPlanner: false));
-            else navigate(card.Name == "Orders" ? "Order exceptions" : card.Destination);
+            else if (card.Name == "Orders")
+            {
+                if (order is not null) openOrder(order.PilotId, order.OrderId);
+                else navigate("Order exceptions");
+            }
+            else if (card.Name == "Fight" && fight is not null) openFight(fight.Id);
+            else navigate(card.Destination);
         });
         button.Content = contents; button.Height = double.NaN;
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch; button.VerticalContentAlignment = VerticalAlignment.Top;

@@ -401,7 +401,8 @@ public sealed class FlightBoardTests
             {
                 Assert.Same(ready.Task, await Task.WhenAny(ready.Task, engine).WaitAsync(TimeSpan.FromSeconds(10)));
                 Task reading = Task.CompletedTask;
-                var page = new ShipPage(data, _ => { }, _ => { }, (_, _, _) => { }, read => reading = read(), _ => { }, default);
+                var page = new ShipPage(data, _ => { }, _ => { }, (_, _, _) => { }, (_, _) => { }, _ => { },
+                    read => reading = read(), _ => { }, default);
                 var view = new Window { Content = page.View };
                 try
                 {

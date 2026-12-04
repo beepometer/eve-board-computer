@@ -96,7 +96,7 @@ internal sealed record RouteGate(string Title, string Badge, string Tone, string
 }
 
 internal sealed record RouteWatchCard(string Title, string State, bool Healthy, string? Attribution,
-    RouteCrossing[] Crossings, RouteGate[] Evidence, bool CanStop, bool CanPlan)
+    RouteCrossing[] Crossings, RouteGate[] Evidence, Guid? WatchId, bool CanPlan)
 {
     internal static RouteWatchCard? Build(string pilot, RouteFeature.WatchedRoute? watch, RouteWarning? warning,
         bool followed, DateTime now)
@@ -126,7 +126,7 @@ internal sealed record RouteWatchCard(string Title, string State, bool Healthy, 
         return new(title, status, state is "watching" or "arrived",
             followed && warning is null && watch?.SetBy is { } actor ? $"Set by {actor}" : null,
             crossings, watch?.Reports.Select(report => RouteGate.Build(report, now)).ToArray() ?? [],
-            watch is not null, followed && watch?.State is ("watching" or "paused" or "pending"));
+            watch?.WatchId, followed && watch?.State is ("watching" or "paused" or "pending"));
     }
 }
 

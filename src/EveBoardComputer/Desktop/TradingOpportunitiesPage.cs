@@ -63,7 +63,8 @@ internal sealed class TradingOpportunitiesPage
     private (long Revision, long Minute)? _planVersion;
     private Guid? _planId;
     private HaulTrip? _previousTrip;
-    private bool _busy, _opening, _active;
+    private bool _busy, _active;
+    private (long Id, CancellationTokenSource Scope)? _opening;
     private string? _error, _receipt;
     private DateTimeOffset? _paintedAt;
     private Control? _controls;
@@ -135,7 +136,7 @@ internal sealed class TradingOpportunitiesPage
         if (!active)
         {
             ResetScope();
-            _busy = _opening = false;
+            _busy = false;
             _requestedNames.Clear();
             _planVersion = null;
             SetBusy();
@@ -149,6 +150,7 @@ internal sealed class TradingOpportunitiesPage
 
     internal void Dispose()
     {
+        CancelOpen();
         _scope?.Cancel();
         _scope?.Dispose();
         _scope = null;
@@ -161,7 +163,7 @@ internal sealed class TradingOpportunitiesPage
         {
             _pilotId = id;
             ResetScope();
-            _busy = _opening = false;
+            _busy = false;
             var haul = _modes[(int)OpportunityMode.Haul];
             haul.Input = null;
             haul.ClearQuotes();
@@ -480,11 +482,16 @@ internal sealed class TradingOpportunitiesPage
     {
         if (_action is null || _status is null || _ask is null) return;
         var row = Selected;
+        if (_opening is { } opening && (_mode != OpportunityMode.Contracts || row?.ContractId != opening.Id))
+        {
+            CancelOpen();
+            _error = _receipt = null;
+        }
         var now = new DateTimeOffset(_data.Now);
         var who = _pilot();
         var current = Current(_pilotToken, _pilotId);
         var route = row?.Trip?.CanCheckRoute(who?.CharacterId, now) == true;
-        _action.IsEnabled = current && !_busy && !_opening && (_mode switch
+        _action.IsEnabled = current && !_busy && _opening is null && (_mode switch
         {
             OpportunityMode.Hubs => row is not null, OpportunityMode.Haul => route, _ => row?.CanOpenContract(who?.CharacterId, now) == true
         });
@@ -621,7 +628,7 @@ internal sealed class TradingOpportunitiesPage
 
     private async Task Activate()
     {
-        if (!_active || _busy || _opening || !Current(_pilotToken, _pilotId) || Selected is not { } row) return;
+        if (!_active || _busy || _opening is not null || !Current(_pilotToken, _pilotId) || Selected is not { } row) return;
         if (_mode == OpportunityMode.Hubs && row is { Origin: { } from, Destination: { } to, Item: { } item })
         {
             var haul = _modes[(int)OpportunityMode.Haul];
@@ -641,15 +648,15 @@ internal sealed class TradingOpportunitiesPage
 
     private async Task OpenContract(OpportunityRow row, StoredCharacter who)
     {
-        var token = _pilotToken;
-        _opening = true;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_pilotToken);
+        var token = request.Token;
+        _opening = (row.ContractId!.Value, request);
         _error = _receipt = null;
         UpdateActions();
         try
         {
-            if (!await _eve.Grant(who, token, Feedback) || !StillSelected() || !row.CanOpenContract(who.CharacterId, _data.Now)) return;
-            var me = _data.Get<CharacterDataService>();
-            await ActionTools.OpenContractAsync(me, _data.Get<EveSsoService>(), me.RequireCharacter(who.CharacterId), row.ContractId!.Value, token);
+            if (await _eve.Grant(who, token, Feedback) is not { } grant || !StillSelected() || !row.CanOpenContract(who.CharacterId, _data.Now)) return;
+            await ActionTools.OpenContractAsync(_data.Get<CharacterDataService>(), _data.Get<EveSsoService>(), grant, row.ContractId.Value, token);
             if (StillSelected()) _receipt = "Request sent";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -659,9 +666,9 @@ internal sealed class TradingOpportunitiesPage
         }
         finally
         {
-            if (Current(token, who.CharacterId))
+            if (_opening?.Scope == request)
             {
-                _opening = false;
+                _opening = null;
                 UpdateActions();
             }
         }
@@ -675,6 +682,13 @@ internal sealed class TradingOpportunitiesPage
             _error = text;
             UpdateActions();
         }
+    }
+
+    private void CancelOpen()
+    {
+        var opening = _opening;
+        _opening = null;
+        opening?.Scope.Cancel();
     }
 
     private static int HubIndex(TradeHub hub) => Array.IndexOf(TradeHubs.All, hub);

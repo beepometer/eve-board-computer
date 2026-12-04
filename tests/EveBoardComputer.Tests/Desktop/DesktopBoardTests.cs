@@ -1,3 +1,5 @@
+using EveBoardComputer.Auth;
+using Avalonia.Automation;
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
@@ -119,6 +121,80 @@ public sealed class DesktopBoardTests
         public override void Initialize() => Styles.Add(new FluentTheme());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShipCardOpensTheDisplayedOrderOrFightAfterAnEngineUpdate(bool fight)
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopBoardTests));
+        await session.Dispatch(async () =>
+        {
+            var alpha = new StoredCharacter(1, "Alpha", "alpha", [TradingOrderService.OrdersScope], Now);
+            var bravo = new StoredCharacter(2, "Bravo", "bravo", [TradingOrderService.OrdersScope], Now);
+            var (esi, responses) = TestEsiClientFactory.Create();
+            using var replies = responses;
+            for (var i = 0; i < 10; i++) responses.Queue404();
+            using var replay = new ReplayEngine(Now, new(), esi);
+            var computer = replay.Get<BoardComputer>();
+            computer.UseDemoData();
+            computer.Settings.Freeze(new ComputerConfig { Character = alpha.Name, TradingAlts = [2] });
+            var store = replay.Get<TokenStore>();
+            store.Upsert(alpha);
+            store.Upsert(bravo);
+            replay.Get<EveSsoService>().SeedAccessToken(1, "test-a", TimeSpan.FromMinutes(20));
+            replay.Get<EveSsoService>().SeedAccessToken(2, "test-b", TimeSpan.FromMinutes(20));
+            await replay.Get<CharacterRoster>().RefreshAsync(true);
+            var debriefs = replay.Get<TrustFeature>().Debriefs;
+            var first = new Debrief("shown", Now.AddMinutes(-5), Now.AddMinutes(-4), "Vexor", "Tama",
+                null, null, null, null, null, "Left grid", true, null, [], []);
+            if (fight) debriefs.Put(first);
+            else SetOrderException(alpha);
+
+            var window = new BoardWindow(replay.Services);
+            try
+            {
+                window.Show();
+                window.UpdateLayout();
+                var card = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
+                    b => AutomationProperties.GetName(b) == (fight ? "Fight" : "Orders"));
+                if (fight) debriefs.Put(first with { Id = "newest", End = Now, Ship = "Rifter" });
+                else SetOrderException(bravo);
+
+                card.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                window.UpdateLayout();
+                if (fight)
+                {
+                    var list = Assert.Single(window.GetVisualDescendants().OfType<WholeRowListBox>());
+                    Assert.Equal("shown", Assert.IsType<EncounterRow>(list.SelectedItem).Id);
+                }
+                else
+                {
+                    var picker = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(),
+                        c => AutomationProperties.GetName(c) == "Trading character");
+                    Assert.Equal(alpha.Name, picker.SelectedItem);
+                }
+            }
+            finally { window.Stop(); window.Close(); }
+            return true;
+
+            void SetOrderException(StoredCharacter pilot)
+            {
+                // Publish just the inbox snapshot that Ship and the drill-down consume.
+                const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var polls = typeof(WatchersFeature).GetField("_tradingPolls", hidden)!.GetValue(replay.Get<WatchersFeature>())!;
+                var item = new WatchersFeature.TradingInboxOrder(pilot.CharacterId, pilot.Name, pilot.CharacterId * 100,
+                    "Tritanium", "Jita", "Undercut", 100, 99, Now, Now.AddDays(1), Now, Now, Now.AddMinutes(10), "ready");
+                var type = polls.GetType();
+                type.GetMethod("Clear")!.Invoke(polls, null);
+                var pollType = type.GenericTypeArguments[1];
+                var poll = Activator.CreateInstance(pollType, Now, (DateTime?)Now, new TradingOrderService.PilotOrders(pilot, []),
+                    true, true, (DateTimeOffset?)new DateTimeOffset(Now.AddMinutes(10)), new[] { item },
+                    new HashSet<Guid> { alpha.GrantId, bravo.GrantId });
+                type.GetProperty("Item")!.SetValue(polls, poll, [pilot.GrantId]);
+            }
+        }, CancellationToken.None);
+    }
+
     [Fact]
     public async Task SelectingAnotherOrderUpdatesItsFooterAndRefreshKeepsSelection()
     {
@@ -126,24 +202,55 @@ public sealed class DesktopBoardTests
         await session.Dispatch(() =>
         {
             using var replay = new ReplayEngine(Now, new());
-            replay.Get<BoardComputer>().UseDemoData();
-            var window = new BoardWindow(replay.Services, "trading-orders", "Trading");
+            var window = new Window { Width = 680, Height = 300 };
+            var page = new OrdersPage(new BoardData(replay.Services, "trading-orders"), _ => { },
+                window, CancellationToken.None, _ => { }, _ => Task.CompletedTask);
+            var sample = TradingSample.Create("review", Now).Review;
+            var template = sample.Orders.First(o => o.OrderId == 1);
+            var review = sample with { Orders = Enumerable.Range(1, 12).Select(i => template with
+            {
+                OrderId = i, Item = $"Order {i}", UnitsAhead = i
+            }).ToArray() };
+            page.Show(review, allPilots: true, loading: false, connect: null);
+            window.Content = page.View;
             try
             {
                 window.Show();
-                var list = window.GetVisualDescendants().OfType<WholeRowListBox>().Single();
-                var buy = list.Items.OfType<OrderProjection>().Single(o => o.Order.Item == "Mexallon");
-                list.SelectedItem = buy;
-                list.ScrollIntoView(buy);
                 window.UpdateLayout();
-                Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == buy.Facts[0]);
-                Assert.True(list.ContainerFromItem(buy)!.IsHitTestVisible);
-                var all = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "All orders"));
-                all.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                Assert.Equal(buy.Key, ((OrderProjection)list.SelectedItem!).Key);
-                Assert.All(list.GetRealizedContainers().Where(c => c.Opacity == 0), c => Assert.False(c.IsHitTestVisible));
+                var list = Assert.Single(window.GetVisualDescendants().OfType<WholeRowListBox>());
+                var selected = list.Items.OfType<OrderProjection>().Single(o => o.Key == (1L, 6L));
+                list.SelectedItem = selected;
+                list.ScrollIntoView(selected);
+                window.UpdateLayout();
+                var scroll = Assert.Single(list.GetVisualDescendants().OfType<ScrollViewer>());
+                Assert.True(scroll.Offset.Y > 0);
+                scroll.Offset += new Vector(0, 8);
+                window.UpdateLayout();
+                var offset = scroll.Offset;
+                Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == selected.Facts[0]);
+                Assert.True(list.ContainerFromItem(selected)!.IsHitTestVisible);
+
+                var updated = review with { Orders = review.Orders.Select(o => o.OrderId == selected.Key.Item2
+                    ? o with { UnitsAhead = 760 } : o).ToArray() };
+                page.Show(updated, allPilots: true, loading: false, connect: null);
+                window.UpdateLayout();
+
+                var refreshed = Assert.IsType<OrderProjection>(list.SelectedItem);
+                Assert.Equal(selected.Key, refreshed.Key);
+                Assert.Equal(760, refreshed.Order.UnitsAhead);
+                Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == refreshed.Facts[0]);
+                Assert.Equal(offset, scroll.Offset);
+                var viewport = Assert.Single(list.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ScrollContentPresenter>());
+                var clipped = list.GetRealizedContainers().Where(row => row.TranslatePoint(default, viewport) is { } top
+                    && (top.Y < -0.5 || top.Y + row.Bounds.Height > viewport.Bounds.Height + 0.5)).ToArray();
+                Assert.NotEmpty(clipped);
+                Assert.All(clipped, row =>
+                {
+                    Assert.Equal(0, row.Opacity);
+                    Assert.False(row.IsHitTestVisible);
+                });
             }
-            finally { window.Stop(); window.Close(); }
+            finally { window.Close(); }
         }, CancellationToken.None);
     }
 

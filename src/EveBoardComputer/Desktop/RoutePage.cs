@@ -101,13 +101,13 @@ internal sealed partial class RoutePage : IDisposable
     {
         if (_page.IsCancellationRequested) return;
         var pilot = _data.Pilot;
+        _draft.Bind(pilot?.CharacterId, _data.Demo ? null : pilot?.GrantId);
         if (_pilotScope is null || pilot?.CharacterId != _pilot?.CharacterId)
         {
             _pilotScope?.Cancel();
             _pilotScope?.Dispose();
             _pilotScope = CancellationTokenSource.CreateLinkedTokenSource(_page);
             _busy = false;
-            _draft.Bind(pilot?.CharacterId);
             if (SampleHaul && _draft.PlannerOpen && !_draft.Options.CheckOnOpen && _draft.Result is null)
                 SeedHaulPreview(pilot?.CharacterId);
             Say(null);
@@ -157,7 +157,7 @@ internal sealed partial class RoutePage : IDisposable
         var blocked = selection?.Option.Path.Count > 1 && hasPilot
             ? Blocked(selection.Option) ?? (preview?.CharacterId is null && !_draft.Checking ? "Check route again" : null)
             : null;
-        var confirm = selection is not null && _draft.Confirmation == selection;
+        var confirm = selection is not null && _draft.IsConfirmed(selection);
         if (!ReferenceEquals(_drawnPreview, preview))
         {
             _drawn.Remove(_result);
@@ -321,7 +321,7 @@ internal sealed partial class RoutePage : IDisposable
     {
         if (_page.IsCancellationRequested || _busy) return;
         var stop = _pilotScope!.Token;
-        if (!CanArm()) return;
+        if (!CanArm(write)) return;
         if (_data.Demo)
         {
             if (SampleHaul) ArmHaulSample(selection, pilotId, write);
@@ -332,8 +332,9 @@ internal sealed partial class RoutePage : IDisposable
         Refresh();
         try
         {
-            if (write && !await _actions.Grant(pilotId, CurrentFeedback, stop)) return;
-            if (!CanArm())
+            var grant = write && _pilot is { } pilot ? await _actions.Grant(pilot, CurrentFeedback, stop) : null;
+            if (write && grant is null) return;
+            if (!CanArm(requireConfirmation: false) || write && _draft.Confirmation != selection)
             {
                 CurrentFeedback(Blocked(selection.Option) ?? "Route changed");
                 return;
@@ -344,7 +345,7 @@ internal sealed partial class RoutePage : IDisposable
             var option = selection.Option;
             var outcome = write
                 ? await RouteService.SetAndWatchAsync(_data.Get<CharacterDataService>(), engine, pilotId, preview.Target,
-                    stop, path: option.Path, allowInsecureRoute: option.Security != default)
+                    stop, path: option.Path, allowInsecureRoute: option.Security != default, expectedGrant: grant!.GrantId)
                 : await RouteService.WatchAsync(engine, pilotId, preview.Target, option.Path, stop);
             if (!IsCurrent(pilotId, stop)) return;
             if (outcome is RouteService.WatchFailure error) _draft.Warning = new(pilotId, preview.Target.Name, error.Note);
@@ -356,16 +357,19 @@ internal sealed partial class RoutePage : IDisposable
         }
         catch (Exception ex) when (ToolRunner.Describe(ex) is not null)
         {
+            if (write && ex is (RouteFeature.WaypointRecoveryException or NotLoggedInException) && _draft.Confirmation == selection)
+                _draft.Confirmation = null;
             CurrentFeedback(RouteActions.ArmError(ex, write));
         }
         finally { Finish(stop); }
 
-        bool CanArm() => selection.Option.Path.Count > 1 && IsCurrent(pilotId, stop)
-            && _draft.CanUse(selection, pilotId, Preference, write) && Blocked(selection.Option) is null;
+        bool CanArm(bool requireConfirmation) => selection.Option.Path.Count > 1 && IsCurrent(pilotId, stop)
+            && (!requireConfirmation || _data.Pilot?.GrantId == _pilot?.GrantId)
+            && _draft.CanUse(selection, pilotId, Preference, requireConfirmation) && Blocked(selection.Option) is null;
         void CurrentFeedback(string? message) { if (IsCurrent(pilotId, stop)) Say(message); }
     }
 
-    private async Task Stop(long pilotId, Guid? routeId)
+    private async Task Stop(long pilotId, Guid? routeId = null, Guid? watchId = null)
     {
         if (_page.IsCancellationRequested || _busy) return;
         if (_data.Demo)
@@ -396,7 +400,7 @@ internal sealed partial class RoutePage : IDisposable
         Task Apply()
         {
             if (routeId is not { } id)
-                return _data.Get<IBoardComputerView>().RouteAsync(new RouteRequest(0, Clear: true), stop, pilotId);
+                return _data.Get<IBoardComputerView>().RouteAsync(new RouteRequest(0, Clear: true, ExpectedWatch: watchId), stop, pilotId);
             stop.ThrowIfCancellationRequested();
             if (!_data.Computer.Summary.Active || _data.Computer.Feature<RouteFeature>() is not { } feature)
                 throw new InvalidOperationException("Stop unavailable");
@@ -413,6 +417,7 @@ internal sealed partial class RoutePage : IDisposable
         _busy = true;
         Refresh();
         try { await _actions.Connect(Say, stop); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         finally { Finish(stop); }
     }
 

@@ -17,6 +17,7 @@ internal sealed partial class BoardWindow : Window
         VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly TextBlock _notice = Caption("", Warn);
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly HashSet<Task> _routeCommands = [];
     private CancellationTokenSource? _page;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     private (string Page, int Orders, int Timers)? _railState;
@@ -26,7 +27,7 @@ internal sealed partial class BoardWindow : Window
     private TradingPage? _trading;
     internal event Action<HaulTrip>? HaulRouteRequested;
     private TradingHaulReturn? _haulReturn;
-    private bool _refreshing;
+    private bool _refreshing, _stopped;
     private readonly RouteDraft _routeDraft = new();
     private readonly MissionDraft _missionDraft = new();
     private readonly BoardSample.RouteExample? _routeSample;
@@ -78,6 +79,7 @@ internal sealed partial class BoardWindow : Window
     private void Navigate(string page, (long Pilot, long Order)? order, string? review = null,
         ContractWatchFeature.ContractMatch? contract = null, bool reopenRoute = false)
     {
+        if (_stopped) return;
         var mission = page == "Mission";
         if (!reopenRoute && (page == "Route" && _route is not null || mission && _mission is not null))
         {
@@ -111,7 +113,8 @@ internal sealed partial class BoardWindow : Window
         switch (page)
         {
             case "Ship":
-                var ship = new ShipPage(_data, Navigate, OpenEvent, OpenRoute, Run, Feedback, token);
+                var ship = new ShipPage(_data, Navigate, OpenEvent, OpenRoute, OpenTradingOrder,
+                    id => Navigate("Fights", null, id), Run, Feedback, token);
                 content = ship.View;
                 _refresh = ship.Refresh;
                 break;
@@ -121,7 +124,7 @@ internal sealed partial class BoardWindow : Window
                 _refresh = _mission.Refresh;
                 break;
             case "Route":
-                _route = new RoutePage(_data, _routeDraft, () => Navigate("Mission"), Run, Feedback, token, _routeSample,
+                _route = new RoutePage(_data, _routeDraft, () => Navigate("Mission"), RunRoute, Feedback, token, _routeSample,
                     () => Navigate("Trading"));
                 content = _route.View;
                 _refresh = _route.Refresh;
@@ -203,7 +206,7 @@ internal sealed partial class BoardWindow : Window
             var button = BoardControls.Action(name, () =>
             {
                 if (name == "Route" && _routeDraft.Options.Haul is not null) OpenRoute(null, null, new(ShowPlanner: false));
-                else Navigate(name);
+                else if (name != "Trading" || _destination != name) Navigate(name);
             });
             button.Content = line;
             button.Width = 112; button.Height = 36;
@@ -221,8 +224,19 @@ internal sealed partial class BoardWindow : Window
         }
     }
 
-    internal async void Run(Func<Task> command)
+    internal async void Run(Func<Task> command) => await RunCommand(command);
+
+    private async void RunRoute(Func<Task> command)
     {
+        var running = RunCommand(command);
+        _routeCommands.Add(running);
+        try { await running; }
+        finally { _routeCommands.Remove(running); }
+    }
+
+    private async Task RunCommand(Func<Task> command)
+    {
+        if (_stopped) return;
         var token = _page!.Token;
         try { await command(); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -240,8 +254,19 @@ internal sealed partial class BoardWindow : Window
         _notice.IsVisible = !string.IsNullOrEmpty(message);
     }
 
+    internal bool HasPendingRouteCommands => _routeCommands.Count != 0;
+
+    internal async Task StopAsync()
+    {
+        Stop();
+        // Route recovery can resume on the dispatcher after cancellation.
+        await Task.WhenAll(_routeCommands);
+    }
+
     internal void Stop()
     {
+        if (_stopped) return;
+        _stopped = true;
         _timer.Stop();
         _lifetime.Cancel();
         _route?.Dispose();

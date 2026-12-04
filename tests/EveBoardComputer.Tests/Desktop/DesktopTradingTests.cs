@@ -115,6 +115,64 @@ public sealed class DesktopTradingTests
     }
 
     [Fact]
+    public Task SelectingTheTradingRailAgainKeepsPilotTabAndPeriod() => OnBoard("trading-orders", (window, _) =>
+    {
+        Picker(window, "Trading character").SelectedItem = "Demo Trader";
+        Click(Button(window, "Performance"));
+        Click(Button(window, "30 d"));
+        var period = Button(window, "30 d");
+        Assert.Equal("Demo Trader", Picker(window, "Trading character").SelectedItem);
+        Assert.Equal(BoardControls.Selected, period.Background);
+        Click(Assert.Single(Visible<Button>(window), b => AutomationProperties.GetName(b)?.StartsWith("Trading, selected", StringComparison.Ordinal) == true));
+        window.UpdateLayout();
+        Assert.Equal("Demo Trader", Picker(window, "Trading character").SelectedItem);
+        Assert.Equal(BoardControls.Selected, Button(window, "30 d").Background);
+    });
+
+    [Fact]
+    public async Task OrderRecommendationExpiresOnTheFirstTickAfterBookExpiry()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopBoardTests));
+        await session.Dispatch(async () =>
+        {
+            using var replay = new ReplayEngine(Now, new());
+            replay.Get<TokenStore>().Upsert(new StoredCharacter(1, "Pilot", "test", [TradingOrderService.OrdersScope], Now));
+            await replay.Get<CharacterRoster>().RefreshAsync(true);
+            var window = new Window();
+            var trading = new TradingPage(new BoardData(replay.Services, null), _ => { },
+                window, _ => { }, _ => { }, CancellationToken.None);
+            trading.Refresh();
+            var review = TradingSample.Create("review", Now).Review;
+            SetOrderReview(trading, review with { Orders = review.Orders.Select(row => row with
+            {
+                BookUntil = Now.AddSeconds(5)
+            }).ToArray() });
+            trading.Refresh();
+            window.Content = trading.View;
+            try
+            {
+                window.Show();
+                Assert.True(CopyPrice().IsEnabled);
+                replay.Time.Advance(TimeSpan.FromSeconds(6));
+                trading.Refresh();
+                Assert.False(CopyPrice().IsEnabled);
+            }
+            finally { trading.Dispose(); window.Close(); }
+            return true;
+
+            Button CopyPrice()
+            {
+                window.UpdateLayout();
+                return Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Copy price"));
+            }
+        }, CancellationToken.None);
+    }
+
+    private static void SetOrderReview(TradingPage page, TradingReview review)
+        => typeof(TradingPage).GetField("_review",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(page, review);
+
+    [Fact]
     public Task PilotSwitchInvalidatesPreviousHaulQuoteAndRebuildsVisibleInputs() => OnBoard("trading-haul-plan", (window, _) =>
     {
         HaulTrip? handedOff = null;
@@ -378,6 +436,127 @@ public sealed class DesktopTradingTests
         Assert.DoesNotContain(Visible<Button>(window), b => b.Content is string s && s.StartsWith("Confirm open", StringComparison.Ordinal));
     });
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ChangingTradingSelectionCancelsThePendingEveOpen(bool contract, bool change)
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopBoardTests));
+        await session.Dispatch(async () =>
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var now = DateTime.UtcNow;
+            var (esi, requests) = TestEsiClientFactory.Create();
+            using var replies = requests;
+            var owner = new StoredCharacter(42, "Pilot", "refresh", [TradingOrderService.OrdersScope, ActionTools.OpenWindowScope], now);
+            var alt = new StoredCharacter(43, "Alt", "alt-refresh", [TradingOrderService.OrdersScope], now);
+            var refreshStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var tokenHandler = new MockHttpMessageHandler();
+            using var tokenHttp = new HttpClient(tokenHandler);
+            static string Encode(string value) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(value))
+                .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            var claims = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                iss = "login.eveonline.com", aud = "test", sub = "CHARACTER:EVE:42", name = owner.Name, scp = owner.Scopes
+            });
+            tokenHandler.QueueJsonResponse(new
+            {
+                access_token = $"{Encode("{\"alg\":\"RS256\"}")}.{Encode(claims)}.sig",
+                refresh_token = "rotated", expires_in = 1200
+            });
+            tokenHandler.BeforeResponse = async (_, ct) =>
+            {
+                refreshStarted.TrySetResult();
+                await releaseRefresh.Task.WaitAsync(ct);
+            };
+            using var replay = new ReplayEngine(now, new ComputerConfig { Character = owner.Name, TradingAlts = [43] }, esi,
+                configure: b =>
+                {
+                    b.Services.AddSingleton(new SsoOptions { ClientId = "test", TokenFile = b.Configuration["EveSso:TokenFile"] });
+                    b.Services.AddSingleton(sp => new EveSsoService(sp.GetRequiredService<SsoOptions>(),
+                        sp.GetRequiredService<TokenStore>(), tokenHttp, NullLogger<EveSsoService>.Instance));
+                });
+            replay.Get<TokenStore>().Upsert(owner);
+            replay.Get<TokenStore>().Upsert(alt);
+            replay.Get<EveSsoService>().SeedAccessToken(owner.CharacterId, "test", TimeSpan.FromMinutes(20));
+            await replay.Get<CharacterRoster>().RefreshAsync(true);
+            var sample = TradingSample.Create("review", now).Review;
+            var review = sample with { Orders = sample.Orders.Select(row => row with { PilotId = owner.CharacterId }).ToArray() };
+            var window = new Window();
+            var commands = new List<Task>();
+            string? feedback = null;
+            using var stop = new CancellationTokenSource();
+            var match = contract ? TradingOpportunitySample.Match(now) with { PilotId = owner.CharacterId } : null;
+            bool armed = false;
+            var trading = new TradingPage(new BoardData(replay.Services, null), run => { if (armed) commands.Add(run()); },
+                window, text => feedback = text, _ => { }, stop.Token, order: contract ? null : (owner.CharacterId, review.Orders[0].OrderId),
+                contract: match);
+            if (match is not null)
+            {
+                const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var opportunities = typeof(TradingPage).GetField("_opportunities", hidden)!.GetValue(trading)!;
+                var state = opportunities.GetType().GetProperty("State", hidden)!.GetValue(opportunities)!;
+                var first = TradingOpportunityProjection.Match(match, now);
+                var other = TradingOpportunityProjection.Match(match with { ContractId = match.ContractId + 1 }, now);
+                state.GetType().GetField("Result", hidden)!.SetValue(state, new OpportunityResult([.. first.Rows, .. other.Rows]));
+                opportunities.GetType().GetMethod("ShowRows", hidden)!.Invoke(opportunities, null);
+            }
+            else
+            {
+                trading.Refresh();
+                SetOrderReview(trading, review);
+                trading.Refresh();
+            }
+            requests.QueueResponse(System.Net.HttpStatusCode.NoContent);
+            window.Content = trading.View;
+            try
+            {
+                window.Show();
+                replay.Get<EveSsoService>().SeedAccessToken(owner.CharacterId, "expired", TimeSpan.Zero);
+                var title = contract ? "Open contract in EVE" : "Open market in EVE";
+                var button = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, title));
+                Assert.True(button.IsEnabled);
+                armed = true;
+                Click(button);
+                await refreshStarted.Task.WaitAsync(deadline.Token);
+                var opening = Assert.Single(commands);
+                if (change && contract)
+                {
+                    var rows = Assert.Single(window.GetVisualDescendants().OfType<WholeRowListBox>());
+                    Assert.Equal(0, rows.SelectedIndex);
+                    rows.SelectedIndex = 1;
+                    Assert.Equal(1, rows.SelectedIndex);
+                }
+                else if (change)
+                {
+                    var picker = window.GetVisualDescendants().OfType<ComboBox>()
+                        .Single(b => AutomationProperties.GetName(b) == "Trading character");
+                    Assert.Contains(alt.Name, picker.Items);
+                    picker.SelectedItem = alt.Name;
+                    Assert.Equal(alt.Name, picker.SelectedItem);
+                }
+                releaseRefresh.TrySetResult();
+                await opening.WaitAsync(deadline.Token);
+                if (change)
+                    Assert.DoesNotContain(requests.Requests, request => request.Method == HttpMethod.Post);
+                else
+                    Assert.True(requests.Requests.Any(r => r.Method == HttpMethod.Post),
+                        $"{feedback} · {string.Join(" / ", window.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text))}");
+            }
+            finally
+            {
+                releaseRefresh.TrySetResult();
+                stop.Cancel();
+                trading.Dispose();
+                window.Close();
+            }
+            return true;
+        }, CancellationToken.None);
+    }
+
     [Fact]
     public async Task LiveContractOpenSendsOneRequestAndShowsTheEsiErrorInline()
     {
@@ -417,6 +596,7 @@ public sealed class DesktopTradingTests
                 Assert.True(Button(window, "Open contract in EVE").IsEffectivelyEnabled);
             }
             finally { window.Stop(); window.Close(); }
+            return true;
         }, CancellationToken.None);
     }
 
@@ -533,8 +713,11 @@ public sealed class DesktopTradingTests
         new(new(Guid.NewGuid(), "Codex", at, new(AssistantBoard.HaulPlan, pilotId, load.QuoteId(at, at),
             "Plan", ["quote"], at, "quote", HaulRoute: load)), "current");
 
-    private static T[] Visible<T>(BoardWindow window) where T : Control =>
-        window.GetVisualDescendants().OfType<T>().Where(c => c.IsEffectivelyVisible).ToArray();
+    private static T[] Visible<T>(BoardWindow window) where T : Control
+    {
+        window.UpdateLayout();
+        return window.GetVisualDescendants().OfType<T>().Where(c => c.IsEffectivelyVisible).ToArray();
+    }
     private static string[] Labels(BoardWindow window) => Visible<TextBlock>(window).Select(t => t.Text ?? "").ToArray();
     private static Button Button(BoardWindow window, string label) => Visible<Button>(window).Single(b => Equals(b.Content, label));
     [Fact]
@@ -571,6 +754,7 @@ public sealed class DesktopTradingTests
                 await test(window, replay);
             }
             finally { window.Stop(); window.Close(); }
+            return true;
         }, CancellationToken.None);
     }
 }

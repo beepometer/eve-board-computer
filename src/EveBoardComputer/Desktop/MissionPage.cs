@@ -75,6 +75,7 @@ internal sealed class MissionPage : IDisposable
             _pilotScope = CancellationTokenSource.CreateLinkedTokenSource(_page);
             _draft.Bind(pilotId);
             _busy = false;
+            _content.IsEnabled = true;
             _feedback(null);
         }
         var tracked = pilotId is { } id ? Tracked(id) : null;

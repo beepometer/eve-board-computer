@@ -147,6 +147,71 @@ public sealed class AuthTests : IDisposable
         Assert.Equal("fresh", Assert.Single(store.Load()).RefreshToken);
     }
 
+    [Fact]
+    public async Task CancelledDesktopGrantLetsAnotherPilotSignInAndDiscardsTheOldCallback()
+    {
+        using var available = new TcpListener(IPAddress.Loopback, 0);
+        available.Start();
+        var port = ((IPEndPoint)available.LocalEndpoint).Port;
+        available.Stop();
+        var options = new SsoOptions
+        {
+            ClientId = "client-123", CallbackPort = port, TokenFile = Path.Combine(_dir, "tokens.bin")
+        };
+        var store = new TokenStore(options, null);
+        var alpha = new StoredCharacter(1, "Alpha", "alpha", ["publicData"], DateTimeOffset.UtcNow);
+        var bravo = new StoredCharacter(2, "Bravo", "bravo", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(alpha);
+        store.Upsert(bravo);
+        var exchangeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exchangeReply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstUrl = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        const string scope = ActionTools.OpenWindowScope;
+        using var http = new HttpClient(new TokenHandler((_, _) =>
+        {
+            exchangeEntered.SetResult();
+            return exchangeReply.Task;
+        }));
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance, null,
+            url => { firstUrl.TrySetResult(url); return true; });
+        using var engine = new ReplayEngine(DateTime.UtcNow, new(), configure: b =>
+        {
+            b.Services.AddSingleton(store);
+            b.Services.AddSingleton(sso);
+        });
+        var data = new BoardData(engine.Services, null);
+        await data.Roster.RefreshAsync(true);
+        using var stop = new CancellationTokenSource(TestTimeout);
+        using var browser = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var signIn = BoardSignIn.GrantAsync(data, null, alpha, [scope], _ => { }, stop.Token);
+        var url = await firstUrl.Task.WaitAsync(TestTimeout);
+        var first = sso.BeginLogin(1, ["publicData", scope], openBrowser: false);
+        var state = System.Web.HttpUtility.ParseQueryString(new Uri(url).Query)["state"];
+        var callback = browser.GetAsync($"{options.CallbackUrl}?code=code&state={state}");
+        (string Url, Task<EveSsoService.LoginResult> Completion, bool BrowserOpened)? second = null;
+        try
+        {
+            await exchangeEntered.Task.WaitAsync(TestTimeout);
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => signIn);
+            second = sso.BeginLogin(2, ["publicData", scope], openBrowser: false);
+        }
+        finally
+        {
+            exchangeReply.SetResult(TokenResponse("cancelled-grant", scopes: ["publicData", scope]));
+            try { using var reply = await callback.WaitAsync(TestTimeout); }
+            catch (HttpRequestException) { }
+            if (second is { } next)
+            {
+                var nextState = System.Web.HttpUtility.ParseQueryString(new Uri(next.Url).Query)["state"];
+                using var decline = await browser.GetAsync($"{options.CallbackUrl}?error=access_denied&state={nextState}").WaitAsync(TestTimeout);
+                await next.Completion.WaitAsync(TestTimeout);
+            }
+        }
+        Assert.False((await first.Completion.WaitAsync(TestTimeout)).Success);
+        Assert.Equal(alpha.GrantId, store.Load().Single(p => p.CharacterId == 1).GrantId);
+    }
+
     [Theory]
     [InlineData(2L, "publicData", false, "Different pilot selected.")]
     [InlineData(1L, "esi-ui.write_waypoint.v1", false, "EVE permission missing.")]
@@ -529,7 +594,7 @@ public sealed class AuthTests : IDisposable
         {
             store.Upsert(new StoredCharacter(1, "Pilot", "previous", SsoOptions.DefaultReadScopes.ToList(), now));
             await data.Roster.RefreshAsync().WaitAsync(stop.Token);
-            board = new RouteActions(data, () => null).Grant(1, _ => { }, stop.Token);
+            board = new RouteActions(data, () => null).Grant(Assert.Single(data.Pilots), _ => { }, stop.Token);
         }
 
         var signIn = board ?? assistant!;

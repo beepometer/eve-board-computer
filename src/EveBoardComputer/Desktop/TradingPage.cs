@@ -31,8 +31,8 @@ internal sealed class TradingPage
     private long? _selectedPilot;
     private (long Id, Guid Grant)[] _target = [];
     private long _minute = -1;
-    private CancellationTokenSource? _load, _basis;
-    private bool _loading, _seenRoster, _editingBasis, _disposed, _openingMarket;
+    private CancellationTokenSource? _load, _basis, _market;
+    private bool _loading, _seenRoster, _editingBasis, _disposed;
     private (long Id, string Name)[]? _shownChoices;
     private long? _shownPickerId;
     private Button? _refresh;
@@ -46,18 +46,13 @@ internal sealed class TradingPage
         _data = data; _stop = stop; _run = run; _feedback = feedback;
         _eve = new(data, window);
         _orders = new(data, run, window, stop, OpenOrderBasis, OpenMarket);
+        _orders.SelectionChanged += () => _market?.Cancel();
         _performance = new((gaps, names) => OpenBasis(gaps.Select(g => new LotBasisChoice(g, TradingPerformanceProjection.Name(names, g.TypeId))).ToArray()));
         if (data.Demo) SetSample();
         if (openExceptions)
         {
-            var exceptions = data.Orders.SelectMany(p => p.Items).ToArray();
-            _selectedPilot = exceptions.Length == 1 ? exceptions[0].PilotId : 0;
-            if (data.Demo)
-            {
-                var sample = exceptions.Length == 1 ? exceptions[0].PilotId == 2 ? "alt" : "review" : "exceptions";
-                _review = TradingSample.Create(sample, data.Now).Review;
-            }
-            if (exceptions.Length == 1) order = (exceptions[0].PilotId, exceptions[0].OrderId);
+            _selectedPilot = 0;
+            if (data.Demo) _review = TradingSample.Create("exceptions", data.Now).Review;
         }
         if (order is { } lookup)
         {
@@ -105,6 +100,7 @@ internal sealed class TradingPage
     {
         _disposed = true;
         _load?.Cancel();
+        _market?.Cancel();
         EndBasis();
         _opportunities.Dispose();
     }
@@ -120,8 +116,11 @@ internal sealed class TradingPage
             {
                 _review = null;
                 _closed = null;
-                if (!_orders.IsLocating && !_target.Select(p => p.Id).SequenceEqual(target.Select(p => p.Id)))
-                    _orders.Select(null);
+                if (!_target.Select(p => p.Id).SequenceEqual(target.Select(p => p.Id)))
+                {
+                    _market?.Cancel();
+                    if (!_orders.IsLocating) _orders.Select(null);
+                }
                 _performance.ResetSelection();
                 if (_editingBasis) CloseBasis();
             }
@@ -136,8 +135,9 @@ internal sealed class TradingPage
             return;
         }
 
-        var minute = _data.Now.Ticks / TimeSpan.TicksPerMinute;
-        if (changed || minute != _minute)
+        var now = _data.Now;
+        var minute = now.Ticks / TimeSpan.TicksPerMinute;
+        if (changed || minute != _minute || _tab == Tab.Orders && _orders.BookExpired(now))
         {
             _minute = minute;
             Draw();
@@ -260,7 +260,7 @@ internal sealed class TradingPage
         switch (_tab)
         {
             case Tab.Orders:
-                _orders.Show(_review, _selectedPilot == 0, _loading || _openingMarket, connect);
+                _orders.Show(_review, _selectedPilot == 0, _loading || _market is not null, connect);
                 _body.Content = _orders.View;
                 break;
             case Tab.Opportunities:
@@ -317,6 +317,7 @@ internal sealed class TradingPage
         var selected = id == followedId ? (long?)null : id;
         if (id < 0 || selected == _selectedPilot) return;
         _selectedPilot = selected;
+        _market?.Cancel();
         _feedback(null);
         _opportunities.Refresh();
         if (_data.Demo)
@@ -384,6 +385,7 @@ internal sealed class TradingPage
     {
         if (_tab == tab) return;
         _tab = tab;
+        _market?.Cancel();
         _feedback(null);
         Draw();
         if (tab == Tab.Closed && _closed is null) _run(Load);
@@ -404,6 +406,7 @@ internal sealed class TradingPage
     {
         if (_loading || _stop.IsCancellationRequested || lots.Length == 0) return;
         _editingBasis = true;
+        _market?.Cancel();
         _basis = CancellationTokenSource.CreateLinkedTokenSource(_stop);
         _opportunities.SetActive(false);
         _feedback(null);
@@ -432,31 +435,33 @@ internal sealed class TradingPage
 
     private async Task OpenMarket(TradingOrderReview row)
     {
-        if (_loading || _openingMarket || _data.Demo) return;
+        if (_loading || _market is not null || _data.Demo) return;
         var owner = Target().FirstOrDefault(c => c.CharacterId == row.PilotId);
-        if (owner is null) return;
-        _openingMarket = true;
+        if (owner is null || _orders.SelectedKey != (row.PilotId, row.OrderId)) return;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_stop);
+        _market = request;
+        var stop = request.Token;
         Draw();
         try
         {
-            if (!await _eve.Grant(owner, _stop, _feedback) || !Current()) return;
-            var me = _data.Get<CharacterDataService>();
-            await ActionTools.OpenMarketAsync(me, _data.Get<EveSsoService>(), me.RequireCharacter(owner.CharacterId), row.TypeId, _stop);
-            if (Current()) _feedback("Request sent");
+            if (await _eve.Grant(owner, stop, Feedback) is not { } grant || !Current()) return;
+            await ActionTools.OpenMarketAsync(_data.Get<CharacterDataService>(), _data.Get<EveSsoService>(), grant, row.TypeId, stop);
+            Feedback("Request sent");
         }
-        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception ex) when (ToolRunner.Describe(ex) is not null)
         {
-            if (Current()) _feedback(ex is SsoException or NotLoggedInException ? $"Reconnect {row.Pilot}" : "Market window unavailable");
+            Feedback(ex is SsoException or NotLoggedInException ? $"Reconnect {row.Pilot}" : "Market window unavailable");
         }
         finally
         {
-            _openingMarket = false;
+            _market = null;
             if (!_stop.IsCancellationRequested) Draw();
         }
 
-        bool Current() => !_stop.IsCancellationRequested && _tab == Tab.Orders
-            && Target().Any(c => c.CharacterId == row.PilotId) && _orders.SelectedOrderId == row.OrderId;
+        bool Current() => !stop.IsCancellationRequested && _tab == Tab.Orders
+            && Target().Any(c => c.CharacterId == row.PilotId) && _orders.SelectedKey == (row.PilotId, row.OrderId);
+        void Feedback(string? text) { if (Current()) _feedback(text); }
     }
 
     private static Button TabButton(string title, bool selected, Action action)

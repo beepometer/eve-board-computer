@@ -33,10 +33,13 @@ internal sealed class OrdersPage
         VerticalAlignment = VerticalAlignment.Center };
     private readonly Dictionary<(long, long), decimal> _exits = [];
     private TradingReview? _review;
+    private DateTimeOffset _paintedAt;
     private (long, long)? _selected;
     private bool _allPilots, _loading, _updating, _locating;
     private bool _allOrders;
     internal Grid View { get; } = new() { RowDefinitions = new("*,96") };
+    internal event Action? SelectionChanged;
+    internal (long, long)? SelectedKey => (_list.SelectedItem as OrderProjection)?.Key;
     internal long? SelectedOrderId => _selected?.Item2;
     internal bool AllOrders => _allOrders;
     internal bool IsLocating => _locating;
@@ -65,9 +68,16 @@ internal sealed class OrdersPage
 
     internal void Select((long, long)? order, bool locate = false, bool showAll = true)
     {
-        _selected = order;
+        SetSelection(order);
         _locating = locate;
         if (locate) _allOrders = showAll;
+    }
+
+    private void SetSelection((long, long)? order)
+    {
+        if (_selected == order) return;
+        _selected = order;
+        SelectionChanged?.Invoke();
     }
 
     internal void SetFilter(bool all)
@@ -85,7 +95,7 @@ internal sealed class OrdersPage
         _list.SelectionChanged += (_, _) =>
         {
             if (_updating) return;
-            _selected = (_list.SelectedItem as OrderProjection)?.Key;
+            SetSelection((_list.SelectedItem as OrderProjection)?.Key);
             _locating = false;
             Footer();
         };
@@ -123,9 +133,15 @@ internal sealed class OrdersPage
         ShowRows();
     }
 
+    internal bool BookExpired(DateTimeOffset now) => _review?.Orders.Any(row =>
+        row.BookUntil > _paintedAt && row.BookUntil <= now
+        && row.Coverage is TradingBookCoverage.Complete or TradingBookCoverage.Partial) == true;
+
     private void ShowRows()
     {
         var now = _data.Now;
+        _paintedAt = now;
+        var previousSelection = SelectedKey;
         var rows = TradingOrderService.Sort(_review?.Orders ?? [], now)
             .Where(o => (_allOrders || TradingOrderService.NeedsReview(o, now)))
             .Select(o => OrderProjection.Build(o, now, _allPilots, _exits.TryGetValue((o.PilotId, o.OrderId), out var price) ? price : null)).ToArray();
@@ -137,9 +153,11 @@ internal sealed class OrdersPage
         _list.SelectedItem = rows.FirstOrDefault(r => r.Key == _selected) ?? (_locating ? null : rows.FirstOrDefault());
         if (_list.SelectedItem is OrderProjection selected)
         {
-            _selected = selected.Key;
+            SetSelection(selected.Key);
             _locating = false;
         }
+        else if (previousSelection is not null)
+            SelectionChanged?.Invoke();
         _updating = false;
         if (locating && _list.SelectedItem is OrderProjection linked)
         {
