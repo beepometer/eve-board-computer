@@ -13,28 +13,32 @@ internal sealed partial class MainWindow
         if (!_computer.IsDemo) return _computer.Feature<WatchersFeature>()?.TradingChecks() ?? [];
         if (_computer.Config is not { Enabled: true, Watchers: true }) return [];
         var now = new DateTimeOffset(_computer.UtcNow);
-        return
+        WatchersFeature.TradingInboxPilot[] checks =
         [
             new(1, "Demo Pilot", now.UtcDateTime.AddMinutes(-2), "ready",
                 [new(1, "Demo Pilot", 1, "Large Skill Injector", "Jita IV - Moon 4", "Undercut", 921_500_000, 919_900_000,
                     now.AddMinutes(-4), now.AddDays(1), now.AddMinutes(-2), now.AddMinutes(-2), now.AddMinutes(3), "ready")]),
             new(2, "Demo Trader", now.UtcDateTime.AddMinutes(-7), "ready",
-                [new(2, "Demo Trader", 6, "Nanite Repair Paste", "Jita IV - Moon 4", "Outbid", 38_500, null,
-                    now.AddMinutes(-12), now.AddDays(2), now.AddMinutes(-7), now.AddMinutes(-7), now.AddMinutes(-2), "stale")])
+                [new(2, "Demo Trader", 6, "Nanite Repair Paste", "Jita IV - Moon 4", "Outbid", 38_500, 38_510,
+                    now.AddMinutes(-12), now.AddDays(2), now.AddMinutes(-7), now.AddMinutes(-7), now.AddMinutes(3), "ready")])
         ];
+        return _demoSingleOrder ? [checks[1]] : checks;
     }
 
-    private WatchersFeature.PilotDeadlines[] InboxDeadlines(WatchersFeature? watchers, DateTime now)
+    private WatchersFeature.PilotDeadlines[] InboxDeadlines(DateTime now)
     {
-        if (!_computer.IsDemo || _computer.Config is not { Enabled: true, Watchers: true })
-            return watchers?.Deadlines() ?? [];
+        if (!_computer.IsDemo) return _computer.Feature<WatchersFeature>()?.Deadlines() ?? [];
+        if (_computer.Config is not { Enabled: true, Watchers: true }) return [];
+        WatchersFeature.Deadline[] idle = _demoFullInbox
+            ? [new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")] : [];
+        WatchersFeature.DeadlineCheck[] industry = _demoFullInbox
+            ? [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)])] : [];
         return
         [
             new(1, "Demo Pilot", [new("Skills", now, now, "ready", [new("training", now.AddHours(6))]),
-                new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"),
-                    new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")])]),
-            new(2, "Demo Trader", [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)]),
-                new("Contracts", now, now, "ready", [new("contract_due", now.AddHours(4), Subject: "Jita delivery")]),
+                new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"), .. idle])]),
+            new(2, "Demo Trader", [.. industry,
+                new("Contracts", now, now, "ready", [new("contract_due", now.AddMinutes(48), Subject: "Jita delivery")]),
                 new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
                 new("Skills", now, now.AddMinutes(-42), "stale", []),
                 new("PI", default, null, "permission_required", [])])
@@ -43,8 +47,8 @@ internal sealed partial class MainWindow
 
     private ContractWatchFeature.PilotMatches[] InboxContractMatches(DateTime now)
     {
-        if (!_computer.IsDemo || _computer.Config is not { Enabled: true, Watchers: true })
-            return _computer.Feature<ContractWatchFeature>()?.Matches() ?? [];
+        if (!_computer.IsDemo) return _computer.Feature<ContractWatchFeature>()?.Matches() ?? [];
+        if (!_demoFullInbox || _computer.Config is not { Enabled: true, Watchers: true }) return [];
         return
         [
             new(1, "Demo Pilot", now.AddMinutes(-10), "ready",
@@ -59,7 +63,7 @@ internal sealed partial class MainWindow
         var now = _computer.UtcNow;
         var config = _computer.Config;
         var active = _computer.Summary.Active;
-        var deadlines = InboxDeadlines(_computer.Feature<WatchersFeature>(), now);
+        var deadlines = InboxDeadlines(now);
         var orders = InboxTradingChecks();
         var matches = InboxContractMatches(now);
         var hasPilots = Characters().Count > 0;
@@ -131,11 +135,8 @@ internal sealed partial class MainWindow
                         : $"{order.Station} · {Price(order.Price)} ISK"
                         : order.Station;
                     card.Controls.Add(InboxRow(order.Item, meta, EveTime.Age(order.At.UtcDateTime, now),
-                        status ?? new(order.Status, Theme.Bad), open: () =>
-                        {
-                            if (_computer.IsDemo) ShowTradingDemo(order.PilotId == 2 ? "alt" : "review");
-                            else OpenTradingOrder(group.PilotId, order.OrderId);
-                        }).Also(row => row.Name = $"inbox-order-{group.PilotId}-{order.OrderId}"));
+                        status ?? new(order.Status, Theme.Bad), open: () => OpenOrderException(order))
+                        .Also(row => row.Name = $"inbox-order-{group.PilotId}-{order.OrderId}"));
                 }
                 if (group.Items.Length == 0 && group.State == "ready")
                     card.Controls.Add(InboxRow("No exceptions", color: Theme.Dim));

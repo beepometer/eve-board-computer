@@ -28,10 +28,12 @@ public sealed class MainWindowTests
             var buttons = Descendants(view).OfType<NavigationButton>().ToDictionary(button => button.Text);
             Assert.Equal(7, buttons.Count);
             Assert.Equal("Ship, selected", buttons["Ship"].AccessibleName);
-            Assert.Equal("Timers, 6 to review", buttons["Timers"].AccessibleName);
-            Assert.Equal("Trading, 1 to review", buttons["Trading"].AccessibleName);
+            Assert.Equal("Timers, 3 to review", buttons["Timers"].AccessibleName);
+            Assert.Equal("Trading, 2 to review", buttons["Trading"].AccessibleName);
             buttons["Timers"].PerformClick();
-            Assert.Equal("Timers, selected, 6 to review", buttons["Timers"].AccessibleName);
+            Assert.Equal("Timers, selected, 3 to review", buttons["Timers"].AccessibleName);
+            window.ShowTimers(fullDemo: true);
+            Assert.Equal("Timers, selected, 7 to review", buttons["Timers"].AccessibleName);
             computer.Settings.Freeze(new ComputerConfig { Watchers = false });
             window.RefreshView();
             Assert.Equal("Timers, selected", buttons["Timers"].AccessibleName);
@@ -59,6 +61,53 @@ public sealed class MainWindowTests
             }
             return Task.CompletedTask;
         });
+    });
+
+    [Fact]
+    public Task ShipCardsAndSetupShareTheCenteredColumnAtDefaultAndWideSizes() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            int? initialLeft = null;
+            foreach (var width in new[] { view.Width, view.Width + 300 })
+            {
+                view.Width = width;
+                window.ShowConnectedDemo();
+                var picker = Assert.Single(Descendants(view).OfType<ComboBox>(), c => c.AccessibleName == "Followed pilot");
+                var profile = picker.Parent!.Parent!;
+                var tiles = Descendants(view).OfType<Button>().Where(b => b.Visible && b.Name.StartsWith("ship-board-", StringComparison.Ordinal))
+                    .Select(b => b.Parent!).ToArray();
+                Assert.Equal(4, tiles.Length);
+                var left = Left(profile);
+                if (initialLeft is { } prior) Assert.Equal(prior + 150, left);
+                initialLeft = left;
+                Assert.Equal(left, Left(tiles[0]));
+                Assert.Equal(left, Left(tiles[2]));
+                Assert.Equal(left + profile.Width, Left(tiles[1]) + tiles[1].Width);
+                Assert.Equal(left + profile.Width, Left(tiles[3]) + tiles[3].Width);
+                Assert.Equal(tiles[0].Top, tiles[1].Top);
+                Assert.Equal(tiles[2].Top, tiles[3].Top);
+                var cardWidth = profile.Width;
+
+                window.ShowFirstRunDemo(failed: true);
+                var connect = Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Connect EVE");
+                var setup = connect.Parent!.Parent!;
+                Assert.Equal(left, Left(setup));
+                Assert.Equal(cardWidth, setup.Width);
+                Assert.Equal(Left(connect), Left(Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Retry")));
+            }
+            return Task.CompletedTask;
+        });
+
+        static int Left(Control control)
+        {
+            var x = 0;
+            for (Control? parent = control; parent is not null; parent = parent.Parent) x += parent.Left;
+            return x;
+        }
     });
 
     [Fact]
@@ -132,6 +181,119 @@ public sealed class MainWindowTests
     });
 
     [Fact]
+    public Task ShipBoardShowsUpcomingWorkAndOpensItsSource() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var computer = replay.Get<BoardComputer>();
+        computer.UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowConnectedDemo();
+            Assert.Contains("Likely gate camp", Labels());
+            Assert.Contains("Auto reroute on", Labels());
+            Assert.Contains("Kills reported", Labels());
+            Assert.Contains("No kills", Labels());
+            Assert.Contains("No coverage", Labels());
+            Assert.Contains("3 jumps left", Labels());
+            var gateState = Assert.Single(Descendants(view).OfType<Label>(), label => label.Text == "Kills reported");
+            Assert.True(gateState.Width > 0 && gateState.Height > 0);
+            Assert.InRange(gateState.Right, 1, gateState.Parent!.Width);
+            var route = Card("Route");
+            var deadlines = Card("Deadlines");
+            Assert.Equal(route.Parent!.Top, deadlines.Parent!.Top);
+            var deadline = deadlines.AccessibleName!;
+            Assert.Equal("Deadlines, War starts, Demo Trader, in 17m, Extractor expires, Demo Pilot, in 32m, Courier due, Demo Trader, in 48m", deadline);
+            Assert.Contains("1 undercut", Card("Orders").AccessibleName!);
+            Assert.Contains("1 outbid", Card("Orders").AccessibleName!);
+            Assert.Contains(Descendants(view).OfType<NavigationButton>(), b => b.AccessibleName == "Timers, 3 to review");
+            Assert.Contains(Descendants(view).OfType<NavigationButton>(), b => b.AccessibleName == "Trading, 2 to review");
+            Assert.Contains("Confessor · Amamake", Card("Fight").AccessibleName!);
+
+            route.PerformClick();
+            Assert.Contains("Huola · Demo Pilot", Labels());
+            window.ShowPage("Ship");
+            Card("Fight").PerformClick();
+            var fight = Descendants(view).OfType<DataGridView>().Single().SelectedRows[0];
+            Assert.Equal("Confessor", fight.Cells[2].Value);
+            Assert.Equal("Amamake", fight.Cells[3].Value);
+            Assert.Equal("Jumped out", fight.Cells[4].Value);
+
+            window.ShowPage("Ship");
+            Card("Deadlines").PerformClick();
+            Assert.Contains(Descendants(view), control => control.AccessibleName?.StartsWith("War starts, Demo Trader", StringComparison.Ordinal) == true);
+
+            window.ShowConnectedDemo(quiet: true);
+            Assert.DoesNotContain("Likely gate camp", Labels());
+            computer.Configure(config => { config.AutoReroute = false; config.Watchers = false; });
+            window.RefreshView();
+            Assert.Contains("Auto reroute off", Labels());
+            Assert.DoesNotContain(Descendants(view), c => c.Visible && c.Name is "ship-board-deadlines" or "ship-board-orders");
+            Assert.True(Card("Fight").Visible);
+            return Task.CompletedTask;
+
+            Button Card(string title) => Assert.Single(Descendants(view).OfType<Button>(),
+                button => button.Visible && button.Name == $"ship-board-{title.ToLowerInvariant()}");
+            IEnumerable<string> Labels() => Descendants(view).OfType<Label>().Where(label => label.Visible).Select(label => label.Text);
+        });
+    });
+
+    [Theory]
+    [InlineData(false, "All trading characters", "Large Skill Injector")]
+    [InlineData(true, "Demo Trader", "Nanite Repair Paste")]
+    public Task ShipOrdersOpenTheReviewOrSelectTheOnlyException(bool single, string character, string item) => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowTimers();
+            window.ShowConnectedDemo(quiet: true, singleOrder: single);
+            Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Name == "ship-board-orders").PerformClick();
+            Assert.Equal(character, Assert.Single(Descendants(view).OfType<ComboBox>(), c => c.AccessibleName == "Trading character").Text);
+            var grid = Assert.Single(Descendants(view).OfType<DataGridView>(), grid => grid.Visible);
+            Assert.Equal(item, grid.SelectedRows[0].Cells[0].Value);
+            return Task.CompletedTask;
+        });
+    });
+
+    [Fact]
+    public Task FirstRunShowsDataReadinessAndLinksToSetupPages() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowFirstRunDemo(failed: false);
+            Assert.Contains("Setup", Labels());
+            Assert.Contains("Downloading · 42%", Labels());
+            Assert.Equal(42, Assert.Single(Descendants(view).OfType<ProgressBar>(), bar => bar.Visible).Value);
+            Assert.DoesNotContain(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Retry");
+            Click("Pair");
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Pair phone");
+            Assert.DoesNotContain("Setup", Labels());
+            window.ShowPage("Ship");
+            Click("Set up");
+            Assert.Contains("Claude Code", Labels());
+            window.ShowFirstRunDemo(failed: true);
+            Assert.Contains("Download failed", Labels());
+            Click("Retry");
+            window.ShowFirstRunDemo(failed: false, ready: true);
+            Assert.Contains("Ready", Labels());
+            Assert.DoesNotContain(Descendants(view).OfType<ProgressBar>(), bar => bar.Visible);
+            window.ShowConnectedDemo();
+            Assert.DoesNotContain("Setup", Labels());
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.Name == "ship-board-route");
+            return Task.CompletedTask;
+
+            IEnumerable<string> Labels() => Descendants(view).OfType<Label>().Where(label => label.Visible).Select(label => label.Text);
+            void Click(string text) => Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == text).PerformClick();
+        });
+    });
+
+    [Fact]
     public Task TimersSortAcrossPilotsAndCanResumeTheBoardOrEnableChecks() => RunOnSta(async _ =>
     {
         using var http = new MockHttpMessageHandler();
@@ -140,7 +302,7 @@ public sealed class MainWindowTests
         computer.UseDemoData();
         await WithViewAsync(replay.Services, (window, view) =>
         {
-            window.ShowTimers();
+            window.ShowTimers(fullDemo: true);
             var rows = Descendants(view).Where(control => control.AccessibleName?.Contains(" UTC", StringComparison.Ordinal) == true)
                 .Select(control => control.AccessibleName!).ToArray();
             Assert.StartsWith("War starts, Demo Trader", rows[0]);
@@ -224,6 +386,7 @@ public sealed class MainWindowTests
             await WithViewAsync(replay.Services, async (window, view) =>
             {
                 var label = Descendants(view).OfType<Label>().Single(l => l.AccessibleName == "Ship");
+                Assert.DoesNotContain(Descendants(view), control => control.Visible && control.Name.StartsWith("ship-board-", StringComparison.Ordinal));
                 const string ship = "Confessor · Demo Ship";
                 var lastKnown = $"{ship} · Last known";
                 await AssertShipLabelAsync(lastKnown);

@@ -259,8 +259,7 @@ internal sealed partial class MainWindow : Form
         if (_computer.Config is { Enabled: true, Watchers: true } && _computer.Summary.Active && Characters().Count > 0)
         {
             var now = _computer.UtcNow;
-            var watchers = _computer.Feature<WatchersFeature>();
-            timers = DeadlineRows(InboxDeadlines(watchers, now), now)
+            timers = DeadlineRows(InboxDeadlines(now), now)
                 .Count(row => row.State == "ready" && (row.Item.At is not { } due || due <= now.AddHours(1)));
             timers += InboxContractMatches(now).Sum(group => group.Items.Count(item => item.Expires > now));
             trading = InboxTradingChecks().Sum(group => group.Items.Count(item => item.Coverage == "ready"));
@@ -312,9 +311,9 @@ internal sealed partial class MainWindow : Form
 
     private IReadOnlyList<StoredCharacter> Characters() => _computer.IsDemo
         ? _demoFirstRun ? [] : _demoMultibox
-            ? [new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow), new(2, "Demo Scout", "", [], DateTimeOffset.UtcNow),
-                new(3, "Demo Hauler", "", [], DateTimeOffset.UtcNow)]
-            : [new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow)]
+            ? [new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow), new(2, "Demo Trader", "", [], DateTimeOffset.UtcNow),
+                new(3, "Demo Scout", "", [], DateTimeOffset.UtcNow), new(4, "Demo Hauler", "", [], DateTimeOffset.UtcNow)]
+            : [new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow), new(2, "Demo Trader", "", [], DateTimeOffset.UtcNow)]
         : _roster.Current?.Characters ?? [];
 
     private StoredCharacter? Followed(IReadOnlyList<StoredCharacter> characters)

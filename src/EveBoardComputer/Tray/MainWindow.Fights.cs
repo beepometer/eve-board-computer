@@ -73,6 +73,18 @@ internal sealed partial class MainWindow
         ShowPage("Fights");
     }
 
+    private FightReview[] DemoFightReviews() =>
+    [
+        Demo<FightReview>("fight"),
+        WebUiDemo.Detail<FightReview>("fight-partial", _computer.UtcNow.AddMinutes(-18)) with { System = "Vard" },
+        Demo<FightReview>("loss")
+    ];
+
+    private TrustFeature.EncounterSummary[] FightEncounters(IEnumerable<FightReview> demos)
+        => _computer.IsDemo ? demos.Select(f => new TrustFeature.EncounterSummary(f.Id, f.PilotId, f.Pilot,
+            f.Ship, f.System, f.At, f.Outcome)).OrderByDescending(f => f.At).ToArray()
+            : _computer.Feature<TrustFeature>()?.Encounters() ?? [];
+
     private Control FightsPage()
     {
         var page = Page();
@@ -82,12 +94,7 @@ internal sealed partial class MainWindow
         page.Controls.Add(heading);
         var trust = _computer.Feature<TrustFeature>();
         var characters = Characters();
-        var demos = _computer.IsDemo ? new[]
-        {
-            Demo<FightReview>("fight"),
-            WebUiDemo.Detail<FightReview>("fight-partial", _computer.UtcNow.AddMinutes(-18)) with { System = "Vard" },
-            Demo<FightReview>("loss")
-        } : [];
+        var demos = _computer.IsDemo ? DemoFightReviews() : [];
         if (_computer.IsDemo && _demoFightOverflow)
         {
             var encounter = demos[^1];
@@ -135,9 +142,7 @@ internal sealed partial class MainWindow
 
         void Update()
         {
-            var rows = _computer.IsDemo ? demos.Select(f => new TrustFeature.EncounterSummary(f.Id, f.PilotId, f.Pilot,
-                f.Ship, f.System, f.At, f.Outcome)).OrderByDescending(f => f.At).ToArray()
-                : trust?.Encounters() ?? [];
+            var rows = FightEncounters(demos);
             var visibleRows = Math.Min(rows.Length, 3);
             encounters.Height = encounters.ColumnHeadersHeight + encounters.RowTemplate.Height * visibleRows;
             if (initialized && rows.SequenceEqual(previous))
