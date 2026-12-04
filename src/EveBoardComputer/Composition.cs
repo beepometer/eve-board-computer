@@ -84,9 +84,7 @@ public static class Composition
         ssoOptions.TokenFile = ResolveSharedPath(ssoOptions.TokenFile, builder.Environment.ContentRootPath);
         services.AddSingleton(ssoOptions);
         services.AddSingleton<TokenStore>();
-#if WINDOWS
-        services.AddSingleton<Tray.CharacterRoster>();
-#endif
+        services.AddSingleton<CharacterRoster>();
         services.AddThirdPartyHttpClient<EveSsoService>(esiOptions.UserAgent, TimeSpan.FromSeconds(30));
         services.AddSingleton(sp => new EveSsoService(
             sp.GetRequiredService<SsoOptions>(),

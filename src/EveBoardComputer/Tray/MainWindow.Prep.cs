@@ -316,14 +316,8 @@ internal sealed partial class MainWindow
         var now = _computer.UtcNow;
         if (_computer.Scans.Revision(DemoScanScope) == 0)
             foreach (var scan in WebUiDemo.ScanDetails(now)) _computer.Scans.RecordResult(DemoScanScope, scan);
-        const string title = "The Blockade (Guristas Pirates) (Level 3)";
-        var plan = MissionPlan.Parse(title, """
-            === Single Pocket ===
-            {{NPCTableHead|Initial Group}}
-            {{NPCTableRow|Destroyer|1|Pithior Renegade|trigger=Spawns reinforcement 1}}
-            {{NPCTableHead|Reinforcement 1}}
-            {{NPCTableRow|Battlecruiser|8-9|Pithatis Assassin/Assaulter/Enforcer/Executor|trigger=Highest bounty spawns reinforcement 2}}
-            """);
+        var plan = Desktop.BoardSample.Mission();
+        var title = plan.Title;
         _missionPilot = 1;
         _missionName = "The Blockade";
         _missionLevel = 3;

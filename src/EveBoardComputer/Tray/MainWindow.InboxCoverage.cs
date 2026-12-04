@@ -13,36 +13,14 @@ internal sealed partial class MainWindow
         if (!_computer.IsDemo) return _computer.Feature<WatchersFeature>()?.TradingChecks() ?? [];
         if (_computer.Config is not { Enabled: true, Watchers: true }) return [];
         var now = new DateTimeOffset(_computer.UtcNow);
-        WatchersFeature.TradingInboxPilot[] checks =
-        [
-            new(1, "Demo Pilot", now.UtcDateTime.AddMinutes(-2), "ready",
-                [new(1, "Demo Pilot", 1, "Large Skill Injector", "Jita IV - Moon 4", "Undercut", 921_500_000, 919_900_000,
-                    now.AddMinutes(-4), now.AddDays(1), now.AddMinutes(-2), now.AddMinutes(-2), now.AddMinutes(3), "ready")]),
-            new(2, "Demo Trader", now.UtcDateTime.AddMinutes(-7), "ready",
-                [new(2, "Demo Trader", 6, "Nanite Repair Paste", "Jita IV - Moon 4", "Outbid", 38_500, 38_510,
-                    now.AddMinutes(-12), now.AddDays(2), now.AddMinutes(-7), now.AddMinutes(-7), now.AddMinutes(3), "ready")])
-        ];
-        return _demoSingleOrder ? [checks[1]] : checks;
+        return Desktop.BoardSample.TradingChecks(now, _demoSingleOrder);
     }
 
     private WatchersFeature.PilotDeadlines[] InboxDeadlines(DateTime now)
     {
         if (!_computer.IsDemo) return _computer.Feature<WatchersFeature>()?.Deadlines() ?? [];
         if (_computer.Config is not { Enabled: true, Watchers: true }) return [];
-        WatchersFeature.Deadline[] idle = _demoFullInbox
-            ? [new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")] : [];
-        WatchersFeature.DeadlineCheck[] industry = _demoFullInbox
-            ? [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)])] : [];
-        return
-        [
-            new(1, "Demo Pilot", [new("Skills", now, now, "ready", [new("training", now.AddHours(6))]),
-                new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"), .. idle])]),
-            new(2, "Demo Trader", [.. industry,
-                new("Contracts", now, now, "ready", [new("contract_due", now.AddMinutes(48), Subject: "Jita delivery")]),
-                new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
-                new("Skills", now, now.AddMinutes(-42), "stale", []),
-                new("PI", default, null, "permission_required", [])])
-        ];
+        return Desktop.BoardSample.Deadlines(now, _demoFullInbox);
     }
 
     private ContractWatchFeature.PilotMatches[] InboxContractMatches(DateTime now)
@@ -190,25 +168,7 @@ internal sealed partial class MainWindow
         return parent.Focused ? parent : null;
     }
 
-    internal static string DeadlineLabel(WatchersFeature.Deadline item, bool complete) => item.Kind switch
-    {
-        "training" => "Training ends",
-        "queue_empty" => "Skill queue empty",
-        "training_paused" => "Training paused",
-        "jobs_ready" => complete && item.Count is { } n ? $"{n:N0} {(n == 1 ? "job" : "jobs")} ready" : "Jobs ready",
-        "job_ready" => "Industry job ready",
-        "job_due" => "Industry job due",
-        "jobs_paused" => "Jobs paused",
-        "extractor" => "Extractor expires",
-        "extractor_idle" => item.Count is > 1 ? $"{item.Count:N0} extractors idle" : "Extractor idle",
-        "contract_expires" => "Contract expires",
-        "contract_due" => "Courier due",
-        "courier_overdue" => "Courier overdue",
-        "war_starts" => "War starts",
-        "war_ends" => "War ends",
-        "war_active" => "War active",
-        _ => item.Kind
-    };
+    internal static string DeadlineLabel(WatchersFeature.Deadline item, bool complete) => Desktop.ShipProjection.DeadlineLabel(item, complete);
 
     private Control InboxPilot(string pilot, string state, DateTime? checkedAt, DateTime now, string partial = "Partial", string? evidence = null)
     {

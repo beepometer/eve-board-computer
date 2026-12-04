@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using EveBoardComputer;
 using EveBoardComputer.Computer;
 using EveBoardComputer.WebUi;
@@ -13,16 +14,23 @@ using System.Text.Json;
 //   --computer --on-demand         → the same, started by the MCP process when no engine answered;
 //                                    exits if another engine host is active, steps aside when the tray starts
 //   --pair-phone (Mac)             → get a one-time PIN from the active engine
+var renderIndex = Array.IndexOf(args, "--render-desktop");
+var desktopMode = !args.Contains("--mcp") && (args.Contains("--desktop") || renderIndex >= 0);
+if (desktopMode && renderIndex >= 0 && renderIndex + 1 >= args.Length)
+{
+    Console.Error.WriteLine("--render-desktop requires an output folder.");
+    return 2;
+}
 #if WINDOWS
-var mcpMode = args.Contains("--mcp") || (!args.Contains("--tray") && !args.Contains("--computer") && EveBoardComputer.Tray.StdIo.InputIsPipe());
-var trayMode = !mcpMode && !args.Contains("--computer");
+var mcpMode = args.Contains("--mcp") || (!desktopMode && !args.Contains("--tray") && !args.Contains("--computer") && EveBoardComputer.Tray.StdIo.InputIsPipe());
+var trayMode = !desktopMode && !mcpMode && !args.Contains("--computer");
 #else
 if (args.Any(a => a is "--tray" or "--render-ui" or "--render-web" or "--serve-web"))
 {
     Console.Error.WriteLine("Use --computer or --mcp on macOS.");
     return 2;
 }
-var mcpMode = args.Contains("--mcp") || (!args.Contains("--computer") && Console.IsInputRedirected);
+var mcpMode = args.Contains("--mcp") || (!desktopMode && !args.Contains("--computer") && Console.IsInputRedirected);
 const bool trayMode = false;
 var pairPhone = args.Contains("--pair-phone");
 if (pairPhone) args = args.Where(a => a != "--pair-phone").ToArray();
@@ -64,11 +72,13 @@ if (trayMode)
 EveBoardComputer.Sde.StaticDataServices.AddDataServices(builder.Services, DataPaths.Current);
 
 // Each mode composes what it needs (see Composition)
+if (desktopMode && renderIndex >= 0)
+    builder.Services.AddSingleton<TimeProvider>(new EveBoardComputer.Desktop.RenderClock());
 builder.AddEveCore();
 if (!mcpMode)
 {
     // The engine host: tray or --computer. The web control center lives here, never in the MCP process.
-    builder.AddBoardComputerEngine(host: trayMode ? "tray" : "computer", exitIfPassive: !trayMode && args.Contains("--on-demand"));
+    builder.AddBoardComputerEngine(host: trayMode || desktopMode ? "tray" : "computer", exitIfPassive: !trayMode && !desktopMode && args.Contains("--on-demand"));
     builder.AddWebUi();
 }
 else
@@ -79,6 +89,8 @@ else
 }
 
 var host = builder.Build();
+if (desktopMode)
+    return EveBoardComputer.Desktop.DesktopHost.Run(host, renderIndex >= 0 ? args[renderIndex + 1] : null);
 #if WINDOWS
 if (trayMode)
     return EveBoardComputer.Tray.TrayApp.Run(host);

@@ -85,18 +85,7 @@ internal sealed partial class MainWindow
         route.StopReroute(cue.PilotId, id);
     }
 
-    internal static RouteFeature.RouteNotice DemoReroute(string state) => state switch
-    {
-        "auto" => new(1, "Demo Pilot", "Rerouted", "Avoided Auga / Amamake gate", "+2 jumps · -1 low-sec",
-            StopRouteId: Guid.Parse("16700000-0000-0000-0000-000000000011")),
-        "evidence" => new(1, "Demo Pilot", RouteFeature.NotRerouted, "Osoggur / Amamake gate",
-            "2 jumps ahead", Reason: RouteFeature.NoSaferRoute, Crossing: 2, CampSystem: "Osoggur", CampSide: "arrival"),
-        "security" => new(1, "Demo Pilot", RouteFeature.NotRerouted, "Osoggur / Amamake gate",
-            "2 jumps ahead · Detour +3 · 2 low-sec", Reason: RouteFeature.AddsLowSec,
-            Crossing: 2, CampSystem: "Osoggur", CampSide: "arrival"),
-        _ => new(1, "Demo Pilot", "Likely camp", "Auga / Amamake gate", Reason: RouteFeature.Stopped,
-            Crossing: 2, CampSystem: "Auga", CampSide: "arrival")
-    };
+    internal static RouteFeature.RouteNotice DemoReroute(string state) => Desktop.BoardSample.Reroute(state);
 
     internal void ShowRerouteDemo(string? state)
     {
@@ -108,19 +97,7 @@ internal sealed partial class MainWindow
         };
         _routeOrigin = "Vard";
         _routeDestination = state == "stopped" ? "Huola" : "Rens";
-        _demoRoute = state is null ? null : new RouteFeature.WatchedRoute(_routeDestination, "watching",
-            state == "stopped" ? 4 : 3, state switch
-            {
-                "security" or "evidence" => ["Amamake", "Osoggur", "Rens"],
-                "stopped" => ["Amamake", "Auga", "Kourmonen"],
-                _ => ["Amamake", "Dal", "Rens"]
-            },
-            [], null, WatchOnly: false)
-        {
-            AutoRerouteStopped = state == "stopped",
-            SetBy = "Codex",
-            Checked = state == "auto" ? [true, true, true] : []
-        };
+        _demoRoute = state is null ? null : Desktop.BoardSample.RerouteWatch(state);
         ShowPage("Ship");
     }
 }

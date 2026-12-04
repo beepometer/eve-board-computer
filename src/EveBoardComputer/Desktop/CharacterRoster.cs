@@ -1,7 +1,7 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Sde;
 
-namespace EveBoardComputer.Tray;
+namespace EveBoardComputer;
 
 /// <summary>Publishes the token store's roster without taking its mutex on the UI thread.</summary>
 internal sealed class CharacterRoster(TokenStore store)
