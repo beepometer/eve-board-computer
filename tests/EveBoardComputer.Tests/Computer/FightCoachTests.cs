@@ -13,7 +13,7 @@ public sealed class FightCoachTests
             new("Pithum Nullifier", null, false, 600, at, 3, 0),
             new("Demo Guristas Pilot", "Comet", true, 400, at, 1, 0)
         ];
-        Assert.Equal("60% from Guristas (kinetic and thermal)", FightCoach.IncomingFaction(attackers, null));
-        Assert.Null(FightCoach.IncomingFaction([attackers[1]], null));
+        Assert.Equal("60% from Guristas (kinetic and thermal)", FightCoach.IncomingFaction(attackers));
+        Assert.Null(FightCoach.IncomingFaction([attackers[1]]));
     }
 }

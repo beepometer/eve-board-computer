@@ -2,8 +2,6 @@ using System.IO.Compression;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-using EveBoardComputer.Dogma;
-
 namespace EveBoardComputer.Sde;
 
 /// <summary>What an NPC does, from CCP's static data (flight assistant phase C).</summary>
@@ -20,10 +18,6 @@ public sealed record NpcInfo(long TypeId, string Name, string Group, double[] Da
     double TurretCycle = 0, double MissileCycle = 0, string? MissileName = null, double CruiseSpeed = 0, double[]? MissileDamage = null)
 {
     public double Dps => Damage.Sum();
-    public double SpoolPerCycle { get; init; }
-    public double SpoolMaximum { get; init; }
-    public double TurretMultiplierAtCycle(int previousCycles) =>
-        new WeaponSpool(SpoolPerCycle, SpoolMaximum).Multiplier(previousCycles);
 
     /// <summary>
     /// Paper damage of a group (the mission planner's per-wave line and the fight's wave call): each NPC's
@@ -78,7 +72,7 @@ public sealed record NpcInfo(long TypeId, string Name, string Group, double[] Da
 public sealed partial class NpcCatalog
 {
     /// <summary>Bumped whenever <see cref="NpcInfo"/> gains data: older cached catalogs are rebuilt.</summary>
-    public const int Version = 3;
+    public const int Version = 4;
     public int CatalogVersion { get; set; }
     public DateTime Built { get; set; }
     public string? Source { get; set; }
@@ -279,7 +273,6 @@ public sealed partial class NpcCatalog
                 }
             }
             var reso = ResonanceAttrs.Select(layer => layer.Select(k => a.TryGetValue(k, out var v) ? v : 1.0).ToArray()).ToArray();
-            var spool = fx.Contains("targetDisintegratorAttack") ? WeaponSpool.Read(A) : default;
             catalog.ByName.TryAdd(name, new NpcInfo(id, name, group, damage.Select(d => Math.Round(d, 2)).ToArray(),
                 Math.Max(A(MaxRange), A(EntityAttackRange)), A(EntityFlyRange), A(MaxVelocity), A(Signature),
                 [A(ShieldCapacity), A(ArmorHp), A(Hp)], reso,
@@ -288,7 +281,7 @@ public sealed partial class NpcCatalog
                 Neut: fx.Any(e => e.Contains("EnergyNeutralizer", StringComparison.OrdinalIgnoreCase)),
                 Jam: A(TargetJam) > 0 || fx.Any(e => e.Contains("ECM", StringComparison.Ordinal)),
                 A(Bounty), Math.Round(turretCycle, 3), Math.Round(missileCycle, 3),
-                missileCycle > 0 ? names.GetValueOrDefault((long)A(MissileType)) : null, A(CruiseSpeed), missileDamage) { SpoolPerCycle = spool.PerCycle, SpoolMaximum = spool.Maximum });
+                missileCycle > 0 ? names.GetValueOrDefault((long)A(MissileType)) : null, A(CruiseSpeed), missileDamage));
         }
         return catalog;
     }

@@ -74,7 +74,7 @@ public abstract record Evidence(DateTime Time)
     public sealed record Kill(DateTime Time, long SystemId, long? GateId, bool Npc, bool PilotVictim, bool PilotAttacker, bool Pod,
         string? VictimShip, IReadOnlyCollection<long> AttackerIds, int? JumpsFromPilot, long KillmailId = 0, string? Attackers = null,
         long? CharacterId = null, long? VictimId = null, FightEncounter? Encounter = null,
-        IReadOnlyCollection<string>? AbyssNpcs = null, long? DistancePilotId = null) : Evidence(Time);
+        long? DistancePilotId = null) : Evidence(Time);
 
     /// <summary>The pilot entered a system (a jump in the game log).</summary>
     public sealed record Arrived(DateTime Time, long FromSystemId, long SystemId, long? CharacterId = null) : Evidence(Time);

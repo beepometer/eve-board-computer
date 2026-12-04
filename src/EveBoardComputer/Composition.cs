@@ -6,7 +6,6 @@ using EveBoardComputer.Esi;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Services.Abyss;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -141,14 +140,6 @@ public static class Composition
         services.AddSingleton<HistoryStore>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<PatchNotesArchive>();
-        if (config.AbyssEnabled())
-        {
-            services.AddSingleton<AbyssHistory>();
-            services.AddSingleton<AbyssPredictions>();
-            services.AddSingleton(sp => new AbyssTelemetry(
-                sp.GetRequiredService<IHttpClientFactory>().CreateClient(ThirdPartyHttp.Name), computerOptions,
-                sp.GetRequiredService<ILogger<AbyssTelemetry>>()));
-        }
         services.AddSingleton<AssistantActivity>();
         services.AddSingleton<WriteReceipts>();
         services.AddSingleton<HaulQuoteIds>();
@@ -169,8 +160,6 @@ public static class Composition
 
     internal static string ResolveComputerFolder(string? path, DataPathOptions paths, string contentRoot)
         => string.IsNullOrWhiteSpace(path) ? paths.Root : Path.GetFullPath(path, contentRoot);
-
-    internal static bool AbyssEnabled(this IConfiguration config) => config.GetValue<bool>("Abyss:Enabled");
 
     // On Mac the same files must resolve from both the MCP client and the detached engine.
     private static string? ResolveSharedPath(string? path, string contentRoot)
@@ -294,14 +283,13 @@ public static class Composition
             "native" => false,
             _ => throw new InvalidOperationException("EVEBC_MCP_CATALOGUE must be compact or native.")
         };
-        var abyssEnabled = config.AbyssEnabled();
         builder.Services.AddSingleton<Setup.McpDataSetup>();
-        builder.Services.AddSingleton(sp => new ToolCatalogue(sp, config, abyssEnabled));
+        builder.Services.AddSingleton(sp => new ToolCatalogue(sp, config));
         builder.Services.AddOptions<McpServerOptions>()
             .Configure<ToolCatalogue>((options, catalogue) => options.ToolCollection = new CatalogueTools(catalogue).PublicTools(compact));
 
         builder.Services
-            .AddMcpServer(options => options.ServerInstructions = McpInstructions(abyssEnabled, compact))
+            .AddMcpServer(options => options.ServerInstructions = McpInstructions(compact))
             .WithStdioServerTransport()
             .WithMessageFilters(f => f.AddIncomingFilter(McpProtocolValidation.ValidateRequest)
                 .AddIncomingFilter(McpAssistant.TrackUse))
@@ -340,15 +328,14 @@ public static class Composition
     }
 
     // Answers from memory miss renamed items, patch changes and exceptions; the tools hold the current data.
-    internal static string McpInstructions(bool abyssEnabled, bool compact) =>
+    internal static string McpInstructions(bool compact) =>
         "Check mechanics, numbers, names and patch-dependent facts with eve_lookup before stating them. " +
         "Prefer the newest relevant source, cite it, and say when a claim is unchecked. " +
         "For fit and market numbers use eve_fit_stats, eve_fit_check or eve_get_market_summary via eve_tool_index." +
         " For paged tools, limit is at most 100. Pass next_cursor as cursor with the same filters." +
         " When detail_fields are returned, pass a listed JSON Pointer as detail." +
         " Give the pilot name or ID for login selection when several pilots are linked." +
-        (compact ? " For tools taking an arguments object, use the schema and invocation from eve_tool_index." : "") +
-        (abyssEnabled ? " For Abyss numbers use the alpha tool eve_abyss_check via eve_tool_index." : "");
+        (compact ? " For tools taking an arguments object, use the schema and invocation from eve_tool_index." : "");
 
     /// <summary>
     /// The MCP process never takes the engine role: it asks the tray over the engine channel

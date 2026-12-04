@@ -65,7 +65,6 @@ public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Sh
     /// <summary>The ship was lost in this fight (set by the loss autopsy).</summary>
     public bool Lost { get; init; }
 
-    public DateTime? AbyssEntry { get; init; }
     public string? AutopsyId { get; init; }
     public FightEncounter? Encounter { get; init; }
     public string? Pilot { get; init; }
@@ -75,13 +74,8 @@ public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Sh
 
     public TimeSpan Duration => End - Start;
 
-    internal bool MatchesLoss(long? pilot, long system, DateTime at, DateTime now)
-        => Encounter is { } encounter && (AbyssEntry is null || LeftAt is not { } exit || now <= exit + AbyssExit.LossWindow)
-            && encounter.Contains(pilot, system, at, End, LeftAt);
-
-    internal Debrief ConfirmLoss(string id, DateTime at)
-        => AbyssEntry is null ? this with { Lost = true, AutopsyId = id }
-            : this with { Lost = true, AutopsyId = id, Left = false, Ending = "ship lost", Evidence = Evidence?.Through(at, FightMarker.Loss) };
+    internal bool MatchesLoss(long? pilot, long system, DateTime at)
+        => Encounter is { } encounter && encounter.Contains(pilot, system, at, End, LeftAt);
 }
 
 /// <summary>Builds the debrief from what the trust feature recorded during the fight. Pure.</summary>

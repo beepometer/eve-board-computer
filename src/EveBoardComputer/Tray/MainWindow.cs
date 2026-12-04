@@ -4,7 +4,6 @@ using System.Windows.Forms;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Logs;
-using EveBoardComputer.Services.Abyss;
 using EveBoardComputer.Setup;
 using EveBoardComputer.WebUi;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,7 +18,6 @@ internal sealed partial class MainWindow : Form
     private const int PageInset = 18;
     private readonly IServiceProvider _services;
     private readonly BoardComputer _computer;
-    private readonly AbyssHistory? _abyssHistory;
     private readonly EveSsoService _sso;
     private readonly CharacterRoster _roster;
     private bool _refreshingRoster;
@@ -42,7 +40,6 @@ internal sealed partial class MainWindow : Form
     private bool _updating;
     private bool _saving;
     private Action? _refreshPage;
-    internal bool AbyssEnabled => _abyssHistory is not null;
 
     private static readonly string[] Destinations = ["Ship", "Route", "Scans", "Fights", "Trading", "Timers", "Settings"];
     internal static readonly string[] SettingsSections = ["Characters", "Phone", "Alerts", AssistantSection, "Diagnostics"];
@@ -51,7 +48,6 @@ internal sealed partial class MainWindow : Form
     {
         _services = services;
         _computer = services.GetRequiredService<BoardComputer>();
-        _abyssHistory = services.GetService<AbyssHistory>();
         _sso = services.GetRequiredService<EveSsoService>();
         _roster = services.GetRequiredService<CharacterRoster>();
         _setup = services.GetRequiredService<DataSetup>();
@@ -230,7 +226,7 @@ internal sealed partial class MainWindow : Form
                 "Route" => _routeMission ? MissionPage() : RoutePage(routeProgress),
                 "Scans" => ScansPage(),
                 "Timers" => TimersPage(),
-                "Fights" => _showAbyssRun ? AbyssRunPage() : FightsPage(),
+                "Fights" => FightsPage(),
                 _ => throw new ArgumentOutOfRangeException(nameof(page))
             };
             body.Scale(new SizeF(S, S));

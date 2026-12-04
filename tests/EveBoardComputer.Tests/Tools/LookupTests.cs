@@ -12,15 +12,13 @@ namespace EveBoardComputer.Tests.Tools;
 public sealed class LookupTests
 {
     [Theory]
-    [InlineData("Is this Fierce Exotic filament usable?", true, false, false)]
-    [InlineData("Where does N110 lead?", false, false, true)]
-    [InlineData("Why did this storyline agent turn me away?", false, true, false)]
-    [InlineData("Is this relic site part of my mission?", false, true, true)]
-    [InlineData("Price of a cloak?", false, false, false)]
-    public void RoutesIndependentTopics(string question, bool abyss, bool mission, bool exploration)
+    [InlineData("Where does N110 lead?", false, true)]
+    [InlineData("Why did this storyline agent turn me away?", true, false)]
+    [InlineData("Is this relic site part of my mission?", true, true)]
+    [InlineData("Price of a cloak?", false, false)]
+    public void RoutesIndependentTopics(string question, bool mission, bool exploration)
     {
         var query = new LookupQuery(question);
-        Assert.Equal(abyss, query.Abyss);
         Assert.Equal(mission, query.Mission);
         Assert.Equal(exploration, query.Exploration);
     }
@@ -132,10 +130,9 @@ public sealed class LookupTests
         var archive = new PatchNotesArchive(feed, paths, TimeProvider.System, NullLogger<PatchNotesArchive>.Instance);
         var payload = await LookupTools.Lookup(feed, archive, data.Service,
             new DogmaService(data.Service, NullLogger<DogmaService>.Instance), new WormholeStore(paths),
-            "Which filament do I need for a survey probe?");
+            "How far does a survey probe reach?");
         using var json = JsonDocument.Parse(payload);
         var sources = json.RootElement.GetProperty("excerpts").EnumerateArray().Select(r => r.GetProperty("source").GetString()).ToArray();
-        Assert.Contains("Abyss entry rules", sources);
         Assert.Contains(LookupEvidence.Patch, sources);
         Assert.Contains(json.RootElement.GetProperty("warnings").EnumerateArray(), w => w.GetString()!.Contains("wiki unavailable"));
     }

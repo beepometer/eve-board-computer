@@ -150,8 +150,7 @@ public sealed class AlertBus
             Deliver("speech", kind, () => _speech.Enqueue(new SpeechArbiter.Item(alert.Speech ?? text, 2, kind, alert.Delivery!.Observed)
             {
                 Expires = alert.Delivery.Expires,
-                IsCurrent = (alert.Delivery.NextSystem is not null || alert.RuleId == RouteFeature.AutopilotStopped
-                    || GameLogFeature.IsAbyssAlert(alert.RuleId))
+                IsCurrent = (alert.Delivery.NextSystem is not null || alert.RuleId == RouteFeature.AutopilotStopped)
                     && CanDispatchAlert is { } check ? () => check(alert) : null,
                 IsCurrentAtPlayback = kind == "combat" && CanDispatchAlert is { } checkCombat ? () => checkCombat(alert) : null
             }));

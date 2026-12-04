@@ -13,10 +13,8 @@ public static class FitParser
     {
         public List<FitItemResolution> Resolutions { get; init; } = [];
         internal Dictionary<long, long> Cargo { get; } = [];
-        internal DateTimeOffset? AssetSnapshotAt { get; init; }
         internal DateTimeOffset? ChargeSnapshotAt { get; init; }
         internal long? ShipItemId { get; init; }
-        internal bool ShipInAssetSnapshot { get; init; }
 
         internal bool HasChargeDataAfter(DateTime boundary, DateTime now)
             => ChargeSnapshotAt is { } at && at > boundary && at <= now && Unknown.Count == 0;
@@ -140,10 +138,7 @@ public static class FitParser
         DateTimeOffset? chargeAt = null;
         if (assetPage.ModifiedAt is { } assetAt && shipPage.ModifiedAt is { } shipAt && CharacterDataService.IsFresh(shipPage) && shipInAssets)
             chargeAt = assetAt < shipAt ? assetAt : shipAt;
-        return FromAssets(ship, assets, sde) with
-        {
-            AssetSnapshotAt = assetPage.ModifiedAt, ChargeSnapshotAt = chargeAt, ShipInAssetSnapshot = shipInAssets
-        };
+        return FromAssets(ship, assets, sde) with { ChargeSnapshotAt = chargeAt };
     }
 
     internal static ParsedFit FromAssets(CharShip ship, IReadOnlyList<CharAsset> assets, SdeLite sde)

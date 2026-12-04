@@ -1,5 +1,4 @@
 using EveBoardComputer.Computer;
-using EveBoardComputer.Services.Abyss;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -52,10 +51,8 @@ public sealed class CompositionTests
         Assert.Equal(BackgroundServiceExceptionBehavior.Ignore, sp.GetRequiredService<IOptions<HostOptions>>().Value.BackgroundServiceExceptionBehavior);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void EngineMode_ResolvesTheEngineAndEveryFeatureOnce(bool abyssEnabled)
+    [Fact]
+    public void EngineMode_ResolvesTheEngineAndEveryFeatureOnce()
     {
         var folder = Path.Combine(Path.GetTempPath(), "evebc-composition-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -63,11 +60,7 @@ public sealed class CompositionTests
         {
             var b = Builder();
             b.Configuration["Computer:DataPath"] = folder;
-            if (abyssEnabled) b.Configuration["Abyss:Enabled"] = "true";
             b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
-            Assert.Equal(abyssEnabled, Has<AbyssHistory>(b.Services));
-            Assert.Equal(abyssEnabled, Has<AbyssPredictions>(b.Services));
-            Assert.Equal(abyssEnabled, Has<AbyssTelemetry>(b.Services));
             using (var sp = b.Services.BuildServiceProvider())
             {
                 // Constructing starts nothing: the features only run once the engine is active

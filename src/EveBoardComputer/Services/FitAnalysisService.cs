@@ -44,10 +44,10 @@ public sealed record FitAnalysis(string SkillNote, FitVariant Fit, FitVariant? C
 /// </summary>
 public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sdeService, CharacterDataService me)
 {
-    internal sealed record PreparedFit(SdeLite Sde, DogmaData Dogma, FitParser.ParsedFit Fit,
-        string SkillSource, string SkillNote, IReadOnlyDictionary<string, long> Modes,
+    internal sealed record PreparedFit(SdeLite Sde, FitParser.ParsedFit Fit,
+        string SkillNote, IReadOnlyDictionary<string, long> Modes,
         string? Mode, Func<FitParser.ParsedFit, long?, double[]?, FitEngine> BuildWithProfile,
-        List<string> Unknown, List<FitItemResolution> Resolutions, string? Listener = null, long? CharacterId = null)
+        List<string> Unknown, List<FitItemResolution> Resolutions, long? CharacterId)
     {
         public FitEngine Build(FitParser.ParsedFit fit, long? mode) => BuildWithProfile(fit, mode, null);
         public FitEngine BuildChosen(FitParser.ParsedFit fit, double[]? profile = null)
@@ -151,11 +151,11 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
             var chosen = modes.Count == 0 ? null : request.TacticalMode?.Trim().ToLowerInvariant() ?? "defense";
             if (chosen is not null && !modes.ContainsKey(chosen))
                 throw new ArgumentException($"mode must be one of: {string.Join(", ", modes.Keys)}.");
-            return new PreparedFit(sde, dogma, parsed, mode, skillNote, modes, chosen, Build, unknown, resolutions, who?.Name, who?.CharacterId);
+            return new PreparedFit(sde, parsed, skillNote, modes, chosen, Build, unknown, resolutions, who?.CharacterId);
         };
     }
 
-    internal static Dictionary<string, long> TacticalModes(SdeLite sde, long shipTypeId)
+    private static Dictionary<string, long> TacticalModes(SdeLite sde, long shipTypeId)
     {
         var hull = sde.Types.GetValueOrDefault(shipTypeId)?.Name;
         return hull is null ? [] : sde.Types
@@ -163,7 +163,7 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
             .ToDictionary(kv => kv.Value.Name[(hull.Length + 1)..^5].ToLowerInvariant(), kv => kv.Key);
     }
 
-    internal static FitEngine BuildEngine(SdeLite sde, DogmaData dogma, FitParser.ParsedFit parsed, long? modeType,
+    private static FitEngine BuildEngine(SdeLite sde, DogmaData dogma, FitParser.ParsedFit parsed, long? modeType,
         Func<long, int> skillLevel, IEnumerable<long> implants, IEnumerable<long> boosters, double[] adaptationProfile,
         bool overheat = false, long? environment = null, bool boosterSideEffects = false)
     {

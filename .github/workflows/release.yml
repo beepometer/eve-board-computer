@@ -57,7 +57,7 @@ jobs:
 
           # One-click Claude Desktop bundle (.mcpb = zip with manifest.json at the root)
           New-Item -ItemType Directory mcpb | Out-Null
-          Copy-Item publish/eve-board-computer.exe, publish/eve-board-computer-mcp.exe, publish/appsettings.json, publish/ABYSS-ROOMS-LICENSE.txt, publish/NOTICE.md, LICENSE, publish/COPYING mcpb/ -ErrorAction Stop
+          Copy-Item publish/eve-board-computer.exe, publish/eve-board-computer-mcp.exe, publish/appsettings.json, publish/NOTICE.md, LICENSE, publish/COPYING mcpb/ -ErrorAction Stop
           Copy-Item src/EveBoardComputer/Assets/app-256.png mcpb/icon.png
           (Get-Content packaging/mcpb/manifest.json -Raw).Replace('"0.0.0"', "`"$version`"") | Set-Content mcpb/manifest.json
           Compress-Archive -Path mcpb/* -DestinationPath eve-board-computer.zip

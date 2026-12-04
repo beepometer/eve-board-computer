@@ -291,6 +291,8 @@ public static class TrayApp
             Capture("timers-history");
             window.OpenEvent(computer.Recent(1)[0]);
             Capture("timers-event");
+            window.ShowEmptyFightsDemo();
+            Capture("fights-empty");
             window.OpenFights();
             Capture("fights");
             Capture("fights-viewport", fullPage: false);
@@ -307,11 +309,6 @@ public static class TrayApp
             Capture("fights-partial");
             window.ShowLossDemo();
             Capture("fights-killmail");
-            if (window.AbyssEnabled)
-            {
-                window.ShowLastAbyssRun();
-                Capture("fights-abyss-run");
-            }
             window.ShowTimers(fullDemo: true);
             Capture("timers-inbox");
             ClickRow("inbox-contract-1-710001");

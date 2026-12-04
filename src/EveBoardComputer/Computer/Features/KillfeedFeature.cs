@@ -1,7 +1,6 @@
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Services.Abyss;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -15,7 +14,6 @@ public sealed partial class KillfeedFeature : IBoardFeature
     private readonly IKillFeed _feed;
     private readonly IEveKillFeed? _eveKill;
     private readonly IKillHistory? _history;
-    private readonly AbyssHistory? _abyss;
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
@@ -49,7 +47,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
     /// <param name="reporters">Intel reporters whose open reports a kill confirms.</param>
     public KillfeedFeature(IKillFeed feed, SettingsStore settings, AlertBus alerts, IPilotContext pilot, ILogger<KillfeedFeature> logger, TimeProvider? time = null,
         HazardPriorStore? hazard = null, ReporterReliability? reporters = null, ComputerOptions? options = null,
-        IEveKillFeed? eveKill = null, IKillHistory? history = null, AbyssHistory? abyss = null,
+        IEveKillFeed? eveKill = null, IKillHistory? history = null,
         IEveKillStream? eveKillStream = null, IKillmailStream? killmailStream = null, IEveCynoCamps? eveCyno = null)
     {
         _reporters = reporters;
@@ -61,7 +59,6 @@ public sealed partial class KillfeedFeature : IBoardFeature
         _killmailStream = killmailStream;
         _eveCyno = eveCyno;
         _history = history;
-        _abyss = abyss;
         _settings = settings;
         _alerts = alerts;
         _pilot = pilot;
@@ -213,9 +210,6 @@ public sealed partial class KillfeedFeature : IBoardFeature
     private void PublishKill(LiveKill kill, LiveKillEsi esi, DateTime observed, bool notify)
     {
         var fix = _pilot.Now;
-        try { _abyss?.ObserveKill(kill, fix.Sde, fix.Who?.CharacterId); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { _logger.LogWarning(ex, "Abyss kill evidence could not be saved"); }
         KillSeen?.Invoke(kill);
         if (fix.Sde is not { } sde) return;
         // A player kill confirms the intel reports on its system

@@ -1,8 +1,6 @@
-using System.IO.Compression;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Services.Abyss;
 
 namespace EveBoardComputer.Tools;
 
@@ -10,7 +8,6 @@ internal static class LookupLocalSources
 {
     private const string SdeUrl = "https://sde.evetech.net/tranquility/latest/";
     private const string WormholesUrl = "https://github.com/wormholesystems/wormholesystems/tree/main/data/static";
-    private const string AbyssUrl = "https://wiki.eveuniversity.org/Abyssal_Deadspace";
 
     internal static IEnumerable<LookupExcerpt> Items(LookupQuery query, SdeLite sde, DogmaData? dogma, IReadOnlyList<FitItemResolver.Match> items)
     {
@@ -108,33 +105,5 @@ internal static class LookupLocalSources
         foreach (var (site, _) in sites)
             yield return new("Exploration sites", site.Name, site.Source ?? WormholesUrl,
                 $"{site.Category}. Spawn areas: {string.Join(", ", site.SpawnAreas.Select(NavTools.ClassName))}.");
-    }
-
-    internal static LookupExcerpt AbyssRules()
-    {
-        var tiers = AbyssData.Tiers.Select((name, tier) => $"T{tier} {name}");
-        var rules = AbyssTrace.All.Select(t => $"{t.Name} trace: {t.Filaments} matching filament(s) in the activating ship, " +
-            $"1–{t.MaxShips} ship(s)" + (t.RequiresFleet ? ", activate for fleet (can be a fleet of one)" : ""));
-        return new("Abyss entry rules", "Trace activation and time limit", AbyssUrl,
-            string.Join(". ", rules) + $". Run timer {AbyssSimulation.Budget / 60} minutes. " + string.Join(", ", tiers) + ".");
-    }
-
-    internal static IEnumerable<LookupExcerpt> AbyssHulls(IReadOnlyList<FitItemResolver.Match> items, SdeLite sde, string zipPath)
-    {
-        var hulls = items.Where(i => sde.Groups.GetValueOrDefault(sde.Types[i.Id].GroupId)?.CategoryId == 6).ToArray();
-        if (hulls.Length == 0) yield break;
-        using var file = SdeService.OpenArchive(zipPath);
-        if (FileStamp.OfOpenFile(file) != sde.Source) throw new SdeGenerationChangedException();
-        using var zip = new ZipArchive(file, ZipArchiveMode.Read);
-        foreach (var hull in hulls)
-        {
-            var allowed = AbyssData.AllowedTraces(zip, hull.Id, sde.Types[hull.Id].GroupId);
-            if (allowed.Count == 0)
-                yield return new("CCP Abyss hull lists", hull.Name, "https://developers.eveonline.com/static-data",
-                    $"{hull.Name} is ineligible for all Abyss traces.", version: sde.Build.ToString());
-            foreach (var trace in AbyssTrace.All.Where(t => allowed.Contains(t.Name)))
-                yield return new("CCP Abyss hull lists", hull.Name, SdeUrl + $"typeLists/{trace.HullList}.json",
-                    $"{hull.Name} is eligible for the {trace.Name} trace.", version: sde.Build.ToString());
-        }
     }
 }
