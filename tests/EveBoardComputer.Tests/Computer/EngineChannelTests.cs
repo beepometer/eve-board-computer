@@ -100,7 +100,7 @@ public class EngineChannelTests : IDisposable
         using var esiClient = esi;
         using var ssoHttp = new HttpClient();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
-        var tokens = new TokenStore(options);
+        var tokens = new TokenStore(options, null);
         tokens.Upsert(new StoredCharacter(id, "Demo Pilot", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow));
         var sso = new EveSsoService(options, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);
         sso.SeedAccessToken(id, "test-token", TimeSpan.FromMinutes(20));
@@ -167,7 +167,7 @@ public class EngineChannelTests : IDisposable
         using var esiClient = esi;
         using var ssoHttp = new HttpClient();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
-        var tokens = new TokenStore(options);
+        var tokens = new TokenStore(options, null);
         tokens.Upsert(new StoredCharacter(id, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow));
         var sso = new EveSsoService(options, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);
         sso.SeedAccessToken(id, "test-token", TimeSpan.FromMinutes(20));
@@ -265,7 +265,7 @@ public class EngineChannelTests : IDisposable
             using var esiClient = esi;
             http.QueueResponse(HttpStatusCode.NoContent);
             var ssoOptions = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(folder.FullName, "tokens.bin") };
-            var tokens = new TokenStore(ssoOptions);
+            var tokens = new TokenStore(ssoOptions, null);
             tokens.Upsert(new StoredCharacter(characterId, "Test Pilot", "refresh", ["esi-ui.write_waypoint.v1"], DateTimeOffset.UtcNow));
             using var ssoHttp = new HttpClient();
             var sso = new EveSsoService(ssoOptions, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);
@@ -361,7 +361,7 @@ public class EngineChannelTests : IDisposable
     }
 
     [Fact]
-    public async Task TrayRetriesTakeoverWhenTheHeadlessPipeOpensLate()
+    public async Task DesktopRetriesTakeoverWhenTheHeadlessPipeOpensLate()
     {
         var pipe = NewPipe();
         var mutex = NewMutex();
@@ -388,12 +388,12 @@ public class EngineChannelTests : IDisposable
             listening.SetResult();
             await server;
         }, headlessStop.Token);
-        Task<bool>? tray = null;
+        Task<bool>? desktop = null;
         try
         {
             await headlessReady.Task.WaitAsync(timeout);
             var becameActive = false;
-            tray = new EngineOwnership().RunAsync(mutex, Timeout.InfiniteTimeSpan, () => { }, _ =>
+            desktop = new EngineOwnership().RunAsync(mutex, Timeout.InfiniteTimeSpan, () => { }, _ =>
             {
                 becameActive = true;
                 return Task.CompletedTask;
@@ -403,9 +403,9 @@ public class EngineChannelTests : IDisposable
                 await EngineChannelServer.AskHeadlessEngineToYieldAsync(pipe, ct);
                 if (attempt == 1) openPipe.SetResult();
             });
-            if (await Task.WhenAny(tray, Task.Delay(timeout)) != tray)
-                Assert.Fail($"Tray takeover timed out after {attempts} attempt(s). First attempt finished: {openPipe.Task.IsCompleted}. Pipe listening: {listening.Task.IsCompleted}. Yields received: {yieldRequests}. Headless task: {headless.Status}. Tray activated: {becameActive}.");
-            Assert.True(await tray);
+            if (await Task.WhenAny(desktop, Task.Delay(timeout)) != desktop)
+                Assert.Fail($"Desktop takeover timed out after {attempts} attempt(s). First attempt finished: {openPipe.Task.IsCompleted}. Pipe listening: {listening.Task.IsCompleted}. Yields received: {yieldRequests}. Headless task: {headless.Status}. Desktop activated: {becameActive}.");
+            Assert.True(await desktop);
             Assert.True(becameActive);
             Assert.True(attempts >= 2);
             Assert.True(yieldRequests >= 1);
@@ -417,7 +417,7 @@ public class EngineChannelTests : IDisposable
             await trayStop.CancelAsync();
             await headlessStop.CancelAsync();
             await headless.WaitAsync(timeout);
-            if (tray is not null) await tray.WaitAsync(timeout);
+            if (desktop is not null) await desktop.WaitAsync(timeout);
         }
     }
 
@@ -503,13 +503,13 @@ public class EngineChannelTests : IDisposable
         {
             var path = Path.Combine(directory.FullName, "computer.json");
             using var headless = new SettingsStore(path, watch: false, engineOwned: true);
-            using var tray = new SettingsStore(path, watch: false, engineOwned: true);
+            using var desktop = new SettingsStore(path, watch: false, engineOwned: true);
             Assert.True(await headless.Ownership.RunAsync(NewMutex(), Timeout.InfiniteTimeSpan, headless.LoadForOwner, _ =>
             {
                 headless.Update(c => c.Radius = 10);
-                Assert.NotEqual(10, tray.Current.Radius);
+                Assert.NotEqual(10, desktop.Current.Radius);
                 bool entered = false;
-                Assert.Throws<EngineInactiveException>(() => tray.Update(c =>
+                Assert.Throws<EngineInactiveException>(() => desktop.Update(c =>
                 {
                     entered = true;
                     c.Killfeed = !c.Killfeed;
@@ -659,7 +659,7 @@ public class EngineChannelTests : IDisposable
         var engine = new FakeEngine();
         var stop = new CancellationTokenSource();
         var server = EngineChannel.ServeAsync(pipe, engine,
-            (m, _) => ValueTask.FromResult<JsonNode?>(m == "hello" ? new JsonObject { ["host"] = "tray" } : null), null, stop.Token);
+            (m, _) => ValueTask.FromResult<JsonNode?>(m == "hello" ? new JsonObject { ["host"] = "desktop" } : null), null, stop.Token);
         // Wait until the server answers: on a busy machine the client could otherwise try before the pipe exists
         await EngineChannel.CallAsync(pipe, "hello", null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), default);
         return (engine, new RemoteBoardComputer(pipe, startEngine: null), stop, server);
@@ -704,11 +704,11 @@ public class EngineChannelTests : IDisposable
     }
 
     [Fact]
-    public async Task Configure_GoesThroughTheEnginesStore_AndTheTrayKeepsItsFields()
+    public async Task Configure_GoesThroughTheEnginesStore_AndTheDesktopKeepsItsFields()
     {
         var (engine, client, stop, _) = await Start();
         using var _s = stop;
-        // The tray set these; Claude never sends them
+        // The desktop set these; Claude never sends them
         engine.Settings.Update(c => { c.PushUrl = "https://ntfy.sh/secret-topic"; c.WebUi = true; c.Volume = 0.55; });
 
         var after = await client.ConfigureAsync(new JsonObject { ["Radius"] = 35, ["Killfeed"] = false }, default);
@@ -716,7 +716,7 @@ public class EngineChannelTests : IDisposable
         Assert.Equal(30, after.Radius);                       // clamped by the one validation path
         Assert.False(after.Killfeed);
         Assert.Equal("(set)", after.PushUrl);                // secrets never leave the engine
-        Assert.True(engine.Settings.Current.WebUi);          // tray-only fields untouched
+        Assert.True(engine.Settings.Current.WebUi);          // desktop-only fields untouched
         Assert.Equal(0.55, engine.Settings.Current.Volume);
         Assert.Equal("https://ntfy.sh/secret-topic", engine.Settings.Current.PushUrl);
     }

@@ -206,7 +206,7 @@ public sealed class ModuleLoaderTests : IDisposable
         });
         builder.Configuration["DataPath"] = _folder;
         builder.Configuration["Computer:DataPath"] = _folder;
-        builder.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+        builder.AddEveCore().AddBoardComputerEngine("desktop", exitIfPassive: false);
         return builder.Services.BuildServiceProvider();
     }
 

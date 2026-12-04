@@ -9,11 +9,7 @@ public sealed class EveLogOptions
 {
     public string? Path { get; set; }
 
-    public string ResolvedPath => string.IsNullOrWhiteSpace(Path)
-        ? System.IO.Path.Combine(OperatingSystem.IsMacOS()
-            ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents")
-            : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "EVE", "logs")
-        : Path;
+    public string ResolvedPath => string.IsNullOrWhiteSpace(Path) ? LogDiscovery.Current.Resolve() : Path;
 }
 
 public enum LogKind { Game, Chat, Fleet = 3 }

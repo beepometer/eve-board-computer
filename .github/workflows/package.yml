@@ -1,0 +1,96 @@
+name: Build packages
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_TAG: ${{ inputs.release && github.ref_name || 'v1.0.0' }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Provision real-data fixtures
+        if: inputs.release
+        run: ./.github/scripts/Get-TestData.ps1
+
+      - name: Test
+        if: inputs.release
+        run: dotnet test EveBoardComputer.sln --configuration Release --results-directory TestResults --logger trx
+
+      - name: Verify real-data test coverage
+        if: inputs.release
+        run: ./.github/scripts/Assert-DataTests.ps1 -ResultsDirectory TestResults
+
+      - name: Package Windows ZIP and MCPB
+        run: ./.github/scripts/Package-Windows.ps1 -Tag $env:PACKAGE_TAG -Output packages
+
+      - name: Render the packaged Windows board and verify MCP
+        run: >-
+          ./.github/scripts/Test-Release.ps1 -Tag $env:PACKAGE_TAG
+          -WindowsZip packages/eve-board-computer-win-x64.zip
+          -Bundle packages/eve-board-computer.mcpb -RegistryManifest packages/server.json
+
+      - name: Upload verified Windows packages
+        if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: release-windows
+          path: packages/*
+          if-no-files-found: error
+
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: osx-arm64
+            runner: macos-15
+            extension: zip
+          - rid: osx-x64
+            runner: macos-15-intel
+            extension: zip
+          - rid: linux-x64
+            runner: ubuntu-24.04
+            extension: tar.gz
+    runs-on: ${{ matrix.runner }}
+    env:
+      PACKAGE_RID: ${{ matrix.rid }}
+      PACKAGE_EXTENSION: ${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install Linux smoke-test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils libfontconfig1
+
+      - name: Package ${{ matrix.rid }}
+        run: bash .github/scripts/Package-Unix.sh "$PACKAGE_RID" "${PACKAGE_TAG#v}" packages
+
+      - name: Smoke-test ${{ matrix.rid }} archive
+        run: python3 .github/scripts/Smoke-Package.py --archive "packages/eve-board-computer-$PACKAGE_RID.$PACKAGE_EXTENSION"
+
+      - name: Upload verified package
+        if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: release-${{ matrix.rid }}
+          path: packages/*
+          if-no-files-found: error

@@ -30,7 +30,7 @@ public sealed class MeOverviewTests : IDisposable
         _esi = handler;
         _characters = new CharacterService(client);
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(_sde.Folder, "tokens.bin") };
-        var store = new TokenStore(options);
+        var store = new TokenStore(options, null);
         store.Upsert(_pilot);
         var sso = new EveSsoService(options, store, new HttpClient(), NullLogger<EveSsoService>.Instance);
         sso.SeedAccessToken(PilotId, "pilot-token", TimeSpan.FromMinutes(20));

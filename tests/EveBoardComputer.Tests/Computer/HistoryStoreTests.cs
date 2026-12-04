@@ -95,7 +95,7 @@ public sealed class HistoryStoreTests : IDisposable
         store.Add(Snap(t1));
         Assert.Equal(t1, store.LastSnapshot(1));
 
-        // Another process (tray and MCP server) appends: the length changed, so the tail is read again.
+        // Another process (desktop and MCP server) appends: the length changed, so the tail is read again.
         var t2 = t1.AddHours(1);
         NewStore().Add(Snap(t2));
         Assert.Equal(t2, store.LastSnapshot(1));

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Desktop board
+
+- Windows, macOS and Linux now open the same Avalonia board. Ship shows the followed pilot, ship, location, current warning and status cards for Route, Orders, Deadlines and Fight. The status icon opens the board, mutes alerts, pairs a phone or quits.
+- Paired phones can receive selected away notifications. Manage devices in **Settings → Phone** and delivery in **Settings → Alerts**.
+- Removed the Windows Forms board, its renderer and the unfinished Abyss feature. Use `--desktop` for the board or `--render-desktop` for sample screens.
+
 ## 1.0.1 — 2026-12-03
 
 ### Assistant
@@ -13,7 +21,6 @@
 EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (public ESI tools) into a desktop companion for EVE Online.
 
 ### Settings and assistants
-- Abyss check is alpha and off by default (`Abyss:Enabled`).
 - On macOS, start the engine and connect an Assistant from the command line. Pair the phone board over LAN or Tailscale.
 - Settings → Alerts → Intel channels supports channel name matches, system aliases, report expiry, last matching lines, and a paste test.
 - On Windows, away push lists deadlines first and previews the exact test message before sending.
@@ -73,7 +80,7 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - The mission planner keeps spawn ranges like "2-3" and uses each wave's own damage mix to estimate how long your tank will hold.
 - Mission sentries: the wiki's spellings "Tower Sentry Blood Raider II", "Tower Sentry Blood I" and "Tower Sentry III" (no faction) resolve to the static data's tower sentries.
 
-### Board computer (tray app)
+### Board computer
 - Live kills nearby (zKillboard R2Z2), intel channel watching with system-name detection, tackle warnings from the combat log, jump reports with real player-kill activity.
 - Watchers: skill queue, industry jobs, important notifications, undercut market orders, planetary extractors, contract wish list.
 - Hourly history snapshots (wallet, assets, SP, location) and a persistent wallet journal.

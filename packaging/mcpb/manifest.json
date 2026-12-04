@@ -4,7 +4,7 @@
   "display_name": "EVE Board Computer",
   "version": "0.0.0",
   "description": "Live intel and combat alerts for EVE Online, with fitting and character tools for Claude.",
-  "long_description": "EVE Board Computer shows nearby threats, combat alerts and estimated tank on a paired phone or second screen. The MCP server gives Claude access to the live engine, fitting simulation, training, market analysis and pilot-requested actions through CCP's API. Run the tray app for the visual interface.",
+  "long_description": "EVE Board Computer shows nearby threats, combat alerts and estimated tank on a paired phone or second screen. The MCP server gives Claude access to the live engine, fitting simulation, training, market analysis and pilot-requested actions through CCP's API. Open eve-board-computer.exe for the desktop board.",
   "author": { "name": "beepometer", "url": "https://github.com/beepometer/eve-board-computer" },
   "homepage": "https://github.com/beepometer/eve-board-computer",
   "license": "GPL-3.0-or-later",

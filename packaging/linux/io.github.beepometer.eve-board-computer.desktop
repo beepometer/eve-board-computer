@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=EVE Board Computer
+Exec=eve-board-computer
+Icon=io.github.beepometer.eve-board-computer
+Terminal=false
+Categories=Game;

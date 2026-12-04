@@ -18,8 +18,6 @@ public sealed partial class GameLogFeature
         internal readonly Queue<FightRecording> Completed = new();
         internal string? Log;
         internal volatile bool LogAvailable;
-        internal volatile AbyssVisit? Abyss;
-        internal DateTime AbyssPositionAt;
         private DateTime _profileAt;
         private DateTime _profileRequiredAfter;
         private long _profileRequest;
@@ -94,13 +92,12 @@ public sealed partial class GameLogFeature
 
     internal LivePilot[] FightPilots() => [.. _fights.Values, _local];
 
-    private static void SealFight(LivePilot live, DateTime? dockedAt, AbyssExit? abyssExit = null)
+    private static void SealFight(LivePilot live, DateTime? dockedAt)
     {
         lock (live.Fight)
         {
             var recording = live.Fight.Recording;
             recording.DockedAt = dockedAt;
-            recording.AbyssExit = abyssExit;
             live.QueueRecording(recording);
             live.Fight.ResetCombat();
         }
@@ -202,20 +199,17 @@ public sealed partial class GameLogFeature
         string? initialSystem, string? listener)
     {
         var fight = live.Fight;
-        var visit = live.Abyss;
-        if (line.Time < (visit?.Entry ?? live.AbyssPositionAt)) return;
-        var pilot = visit is null && session?.State == PilotSession.Where.Docked ? null : fix.Who;
+        var pilot = session?.State == PilotSession.Where.Docked ? null : fix.Who;
         var place = session?.System ?? initialSystem ?? fix.SystemName;
-        var system = visit?.System ?? (place is null ? fix.SystemId : fix.Sde?.SystemByName.GetValueOrDefault(place) ?? 0);
+        var system = place is null ? fix.SystemId : fix.Sde?.SystemByName.GetValueOrDefault(place) ?? 0;
         var site = fix with { SystemId = system };
-        if (visit is not null) place = site.SystemName;
 
         List<FightState.Call> calls;
         DateTime? started;
         lock (fight)
         {
             var previous = fight.Recording;
-            calls = fight.Feed(line, Now, site, listener, visit?.Entry);
+            calls = fight.Feed(line, Now, site, listener);
             if (previous != fight.Recording) live.QueueRecording(previous);
             started = fight.Started;
         }
@@ -225,7 +219,7 @@ public sealed partial class GameLogFeature
     /// <summary>Calls that become due between lines (see <see cref="FightState.Tick"/>).</summary>
     private void TickFight(LivePilot live)
     {
-        if (!live.LogAvailable || live.Abyss is null && SessionFor(live.Id)?.State == PilotSession.Where.Docked) return;
+        if (!live.LogAvailable || SessionFor(live.Id)?.State == PilotSession.Where.Docked) return;
         List<FightState.Call> calls;
         FightRecording recording;
         lock (live.Fight)
@@ -265,12 +259,6 @@ public sealed partial class GameLogFeature
         var fight = Fight;
         var at = Now;
         lock (fight) fight.Anchor(at, shield, armor, hull, source);
-        if (_pilot.Now.Who is { } who)
-        {
-            try { _abyss?.SampleHp(who.CharacterId, at, shield, armor, hull); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { _logger.LogWarning(ex, "Abyss HP sample could not be saved"); }
-        }
     }
 
     public void FightMission(string title, List<FightState.MissionWave>? waves) => Fight.SetMission(title, waves);

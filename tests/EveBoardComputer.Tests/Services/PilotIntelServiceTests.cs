@@ -36,7 +36,7 @@ public sealed class PilotIntelServiceTests
             .QueueJsonResponse(new { }).QueueJsonResponse(new { capital_pilot = true });
         using var authHttp = new HttpClient();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
-        var tokens = new TokenStore(options);
+        var tokens = new TokenStore(options, null);
         var pilot = new StoredCharacter(99, "My Pilot", "refresh", [.. SsoOptions.DefaultScopes, "esi-characters.read_contacts.v1"],
             DateTimeOffset.UtcNow);
         tokens.Upsert(pilot);
@@ -86,7 +86,7 @@ public sealed class PilotIntelServiceTests
         var intel = new MockHttpMessageHandler().QueueJsonResponse(new { }).QueueJsonResponse(new { });
         using var authHttp = new HttpClient();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
-        var tokens = new TokenStore(options);
+        var tokens = new TokenStore(options, null);
         tokens.Upsert(new(99, "My Pilot", "refresh", [.. SsoOptions.DefaultScopes, "esi-characters.read_contacts.v1"], DateTimeOffset.UtcNow));
         var sso = new EveSsoService(options, tokens, authHttp, NullLogger<EveSsoService>.Instance);
         sso.SeedAccessToken(99, "test", TimeSpan.FromMinutes(20));
@@ -136,7 +136,7 @@ public sealed class PilotIntelServiceTests
         for (var i = 0; i < 40; i++) intel.QueueResponse(HttpStatusCode.ServiceUnavailable);
         using var authHttp = new HttpClient();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
-        var sso = new EveSsoService(options, new TokenStore(options), authHttp, NullLogger<EveSsoService>.Instance);
+        var sso = new EveSsoService(options, new TokenStore(options, null), authHttp, NullLogger<EveSsoService>.Instance);
         var service = Service(data, esi, sso, zkill, intel);
 
         var result = await service.AssessAsync(names, null, [], default);
@@ -167,7 +167,7 @@ public sealed class PilotIntelServiceTests
         intel.QueueJsonResponse(new { });
         using var authHttp = new HttpClient();
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens") };
-        var sso = new EveSsoService(options, new TokenStore(options), authHttp, NullLogger<EveSsoService>.Instance);
+        var sso = new EveSsoService(options, new TokenStore(options, null), authHttp, NullLogger<EveSsoService>.Instance);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             Service(data, esi, sso, zkill, intel).AssessAsync(names, null, [], cancellation.Token));

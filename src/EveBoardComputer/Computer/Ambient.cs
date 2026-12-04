@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Extensions.Logging;
 
@@ -9,7 +8,7 @@ internal sealed record PushPayload(string Title, string Body, string Priority, s
     internal static readonly PushPayload Test = new("EVE Board Computer", "Test notification", "default");
 }
 
-public sealed class Ambient
+public sealed partial class Ambient
 {
     private readonly ILogger _logger;
     private readonly HttpClient _http;
@@ -20,12 +19,12 @@ public sealed class Ambient
     }
 
     /// <summary>Time since the last keyboard or mouse input on this PC.</summary>
-    public static TimeSpan Idle()
-    {
-        if (!OperatingSystem.IsWindows()) return TimeSpan.Zero;
-        var info = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
-        return GetLastInputInfo(ref info) ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.Time)) : TimeSpan.Zero;
-    }
+    public static TimeSpan Idle() => ReadIdle() ?? TimeSpan.Zero;
+
+    private static readonly IInputIdle? Input = OperatingSystem.IsWindows() ? new WindowsInputIdle()
+        : OperatingSystem.IsMacOS() ? new MacInputIdle() : OperatingSystem.IsLinux() ? new LinuxInputIdle() : null;
+
+    internal static TimeSpan? ReadIdle() => Input?.Read();
 
     // ---- phone push ----
 
@@ -58,14 +57,4 @@ public sealed class Ambient
             return false;
         }
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct LastInputInfo
-    {
-        public uint Size;
-        public uint Time;
-    }
-
-    [DllImport("user32.dll")]
-    private static extern bool GetLastInputInfo(ref LastInputInfo info);
 }

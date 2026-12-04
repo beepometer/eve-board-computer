@@ -18,8 +18,6 @@ public sealed record PilotFix(StoredCharacter? Who, long SystemId, bool Online, 
     internal long? DockedLocationId { get; init; }
     internal DateTime? OnlineUntil { get; init; }
     internal DateTime? PositionAt { get; init; }
-    internal DateTime? SystemChangedAt { get; init; }
-    internal long PreviousSystemId { get; init; }
     internal long PositionRevision { get; init; }
 
     internal bool HasOnlineEvidence(DateTime now) => OnlineUntil > now;
@@ -209,8 +207,6 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
             var moved = old.SystemId != systemId || from != systemId || old.Docked != position || old.DockedLocationId != location;
             var updated = old with { ZarzakhLock = gate, Docked = position, PhaseAt = phaseAt,
                 DockedLocationId = location, PositionAt = observedAt, PositionRevision = old.PositionRevision + (moved ? 1 : 0) };
-            if (old.SystemId != systemId)
-                updated = updated with { SystemChangedAt = observedAt, PreviousSystemId = from };
             if (old.SystemId != systemId || old.Radius != radius || old.ZarzakhLock != gate)
                 updated = WithWatch(updated, systemId, radius);
             PutLocked(id, updated);

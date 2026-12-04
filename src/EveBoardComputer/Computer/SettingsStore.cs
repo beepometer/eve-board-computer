@@ -10,8 +10,8 @@ namespace EveBoardComputer.Computer;
 /// The one place board-computer settings change. Every change is made on a copy, checked and
 /// clamped by <see cref="Normalize"/>, then swapped in whole (copy-on-write): readers always see
 /// a complete snapshot, and a change that throws leaves the current settings untouched.
-/// Only the engine host (tray or --computer) has a store that writes computer.json; the MCP
-/// process sends its changes to the engine host over the engine channel, so the tray always wins.
+/// Only the engine host (desktop or --computer) has a store that writes computer.json; the MCP
+/// process sends its changes to the engine host over the engine channel, so the desktop always wins.
 /// </summary>
 public sealed class SettingsStore : IDisposable
 {
@@ -22,10 +22,10 @@ public sealed class SettingsStore : IDisposable
     public const string PrivateFileName = "computer-private.json";
 
     /// <summary>
-    /// Settings kept out of computer.json, which is shared in bug reports: the push URL, assistant
-    /// write permission, and optional-module approvals.
+    /// Settings kept out of computer.json, which is shared in bug reports: the push URL, Web Push signing key
+    /// and optional-module approvals.
     /// </summary>
-    public static readonly string[] PrivateKeys = ["PushUrl", "ApprovedModules"];
+    public static readonly string[] PrivateKeys = ["PushUrl", "VapidPrivateKey", "ApprovedModules"];
 
     private readonly string? _path;
     private readonly string? _privatePath;
@@ -272,6 +272,7 @@ public sealed class SettingsStore : IDisposable
     {
         var r = Clone(c);
         r.PushUrl = c.PushUrl is { Length: > 0 } ? "(set)" : null;
+        r.VapidPrivateKey = null;
         r.ApprovedModules = c.ApprovedModules.ToDictionary(kv => kv.Key, _ => "(approved)", StringComparer.OrdinalIgnoreCase);
         return r;
     }
@@ -288,6 +289,7 @@ public sealed class SettingsStore : IDisposable
     /// <summary>What <see cref="PrivateFileName"/> holds (the same names as in <see cref="ComputerConfig"/>).</summary>
     private sealed class PrivateSettings
     {
+        public string? VapidPrivateKey { get; set; }
         public string? PushUrl { get; set; }
         public Dictionary<string, string>? ApprovedModules { get; set; }
     }
@@ -352,6 +354,7 @@ public sealed class SettingsStore : IDisposable
         var p = secret is null ? null : (JsonSerializer.Deserialize<PrivateSettings>(secret)
             ?? throw new JsonException($"{PrivateFileName} must contain an object."));
         c.PushUrl = p?.PushUrl;
+        c.VapidPrivateKey = p?.VapidPrivateKey;
         c.ApprovedModules = p?.ApprovedModules ?? [];
         Normalize(c);
         return c;
@@ -399,7 +402,7 @@ public sealed class SettingsStore : IDisposable
             var json = main.ToJsonString(FileJson);
             var secret = JsonSerializer.Serialize(new PrivateSettings
             {
-                PushUrl = c.PushUrl, ApprovedModules = c.ApprovedModules
+                PushUrl = c.PushUrl, VapidPrivateKey = c.VapidPrivateKey, ApprovedModules = c.ApprovedModules
             }, FileJson);
             var writePublic = previous != json;
             var writePrivate = previousPrivate != secret;
@@ -481,7 +484,8 @@ public sealed class SettingsStore : IDisposable
         var tmp = $"{path}.{Environment.ProcessId}.tmp";
         try
         {
-            File.WriteAllText(tmp, text);
+            if (Path.GetFileName(path) == PrivateFileName) DataPathOptions.WritePrivateText(tmp, text);
+            else File.WriteAllText(tmp, text);
             for (var attempt = 1; ; attempt++)
             {
                 try

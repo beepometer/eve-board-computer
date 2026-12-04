@@ -1,6 +1,5 @@
-#if WINDOWS
 using System.Diagnostics;
-#endif
+using SkiaSharp;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -62,6 +61,12 @@ internal static class WebUiDemo
         new("web-event", "event"),
         new("web-event-tackle", "event-tackle"),
         new("web-offline", "offline"),
+        new("web-push-off", "push-off"),
+        new("web-push-on", "push-on"),
+        new("web-push-blocked", "push-blocked"),
+        new("web-push-retry", "push-retry"),
+        new("web-push-unavailable", "push-unavailable"),
+        new("web-push-install", "push-install"),
         new("web-pair", "pair"),
     ];
 
@@ -138,6 +143,14 @@ internal static class WebUiDemo
         {
             await using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui/index.html")!;
             var html = await new StreamReader(stream).ReadToEndAsync();
+            var bell = scenario switch
+            {
+                "push-off" => "off", "push-on" => "on", "push-blocked" => "blocked:Blocked",
+                "push-retry" => "off:Retry", "push-unavailable" => "blocked:Unavailable",
+                "push-install" => "install:Add to Home Screen", _ => null
+            };
+            if (bell is not null)
+                html = html.Replace("id=\"push-bell\"", $"id=\"push-bell\" data-preview=\"{bell}\"");
             var revealSelector = scenario switch
             {
                 "reroute-stopped" => ".stop",
@@ -220,7 +233,6 @@ internal static class WebUiDemo
         return 0;
     }
 
-#if WINDOWS
     private const int WindowWidth = 640, WindowHeight = 1000;
 
     /// <summary>Render every shot into <paramref name="dir"/>; 0 when all were written.</summary>
@@ -228,11 +240,10 @@ internal static class WebUiDemo
     {
         if (FindBrowser() is not { } browser)
         {
-            Console.Error.WriteLine("No Chrome or Edge found: set EVEBC_BROWSER to chrome.exe or msedge.exe.");
+            Console.Error.WriteLine("Set EVEBC_BROWSER to a Chrome, Edge or Chromium executable.");
             return 2;
         }
         Directory.CreateDirectory(dir);
-        var failed = 0;
         var app = Start();
         try
         {
@@ -243,8 +254,12 @@ internal static class WebUiDemo
                 File.Delete(file);
                 Capture(browser, $"{origin}/demo-frame?scenario={Uri.EscapeDataString(shot.Scenario ?? "")}", file);
                 var ok = File.Exists(file) && CropToPhone(file);
-                if (!ok) failed++;
-                Console.WriteLine(ok ? file : $"FAILED {shot.Name}");
+                if (!ok)
+                {
+                    Console.Error.WriteLine($"Could not render {shot.Name} with {browser}.");
+                    return 1;
+                }
+                Console.WriteLine(file);
             }
         }
         finally
@@ -252,18 +267,18 @@ internal static class WebUiDemo
             app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
             app.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
-        return failed == 0 ? 0 : 1;
+        return 0;
     }
 
     /// <summary>Cut the window's picture down to the phone frame in its top-left corner.</summary>
     private static bool CropToPhone(string file)
     {
-        using var image = new System.Drawing.Bitmap(file);
-        if (image.Width < Width || image.Height < Height) return false;
-        using var phone = image.Clone(new System.Drawing.Rectangle(0, 0, Width, Height), image.PixelFormat);
-        image.Dispose();
-        phone.Save(file, System.Drawing.Imaging.ImageFormat.Png);
-        return true;
+        using var image = SKBitmap.Decode(file);
+        using var phone = new SKBitmap();
+        if (image is null || image.Width < Width || image.Height < Height ||
+            !image.ExtractSubset(phone, SKRectI.Create(Width, Height))) return false;
+        using var output = File.Create(file);
+        return phone.Encode(output, SKEncodedImageFormat.Png, 100);
     }
 
     private static void Capture(string browser, string url, string file)
@@ -274,22 +289,27 @@ internal static class WebUiDemo
                  {
                      "--headless=new", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--no-default-browser-check",
                      "--disable-extensions", "--disable-sync", "--force-device-scale-factor=1", $"--user-data-dir={profile}",
-                     $"--window-size={WindowWidth},{WindowHeight}", "--virtual-time-budget=6000", $"--screenshot={file}", url
+                     $"--window-size={WindowWidth},{WindowHeight}", $"--screenshot={file}", url
                  })
             psi.ArgumentList.Add(arg);
         try
         {
             using var p = Process.Start(psi)!;
             p.OutputDataReceived += (_, _) => { };
-            p.ErrorDataReceived += (_, _) => { };
+            string? lastError = null;
+            p.ErrorDataReceived += (_, e) => { if (!string.IsNullOrEmpty(e.Data)) lastError = e.Data; };
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
             // chrome.exe hands over to a browser process of its own and returns at once: wait for the picture
             var until = DateTime.UtcNow.AddSeconds(60);
-            while (DateTime.UtcNow < until && !Complete(file))
+            while (DateTime.UtcNow < until && !Complete(file) && !(p.HasExited && (p.ExitCode != 0 || !OperatingSystem.IsWindows())))
                 Thread.Sleep(250);
             if (!p.WaitForExit(TimeSpan.FromSeconds(5)))
+            {
                 p.Kill(entireProcessTree: true);
+                p.WaitForExit();
+            }
+            if (!File.Exists(file) && lastError is not null) Console.Error.WriteLine(lastError);
         }
         finally
         {
@@ -321,6 +341,16 @@ internal static class WebUiDemo
     {
         if (Environment.GetEnvironmentVariable("EVEBC_BROWSER") is { Length: > 0 } set)
             return File.Exists(set) ? set : null;
+        if (!OperatingSystem.IsWindows())
+        {
+            string[] apps = ["/Applications", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Applications")];
+            var bundles = apps.SelectMany(root => new[] { "Google Chrome", "Microsoft Edge", "Chromium" }
+                .Select(name => Path.Combine(root, $"{name}.app", "Contents", "MacOS", name)));
+            var binaries = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+                .Where(Path.IsPathFullyQualified).SelectMany(dir => new[] { "google-chrome", "chromium", "chromium-browser", "microsoft-edge" }
+                    .Select(name => Path.Combine(dir, name)));
+            return bundles.Concat(binaries).FirstOrDefault(File.Exists);
+        }
         string[] roots =
         [
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
@@ -331,5 +361,4 @@ internal static class WebUiDemo
             .SelectMany(r => new[] { Path.Combine(r, "Google", "Chrome", "Application", "chrome.exe"), Path.Combine(r, "Microsoft", "Edge", "Application", "msedge.exe") })
             .FirstOrDefault(File.Exists);
     }
-#endif
 }

@@ -350,7 +350,7 @@ public sealed class TradingOrderServiceTests
             var (client, handler) = TestEsiClientFactory.Create();
             Esi = handler;
             var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(Sde.Folder, "tokens.bin") };
-            Store = new TokenStore(options);
+            Store = new TokenStore(options, null);
             Store.Upsert(Pilot);
             var sso = new EveSsoService(options, Store, _ssoHttp, NullLogger<EveSsoService>.Instance);
             sso.SeedAccessToken(Pilot.CharacterId, "trader", TimeSpan.FromMinutes(20));

@@ -6,7 +6,6 @@ using EveBoardComputer.Esi;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Services.Abyss;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,7 +19,7 @@ namespace EveBoardComputer;
 /// <summary>
 /// The app's container, one piece per role, so each mode composes only what it needs:
 /// <list type="bullet">
-/// <item>tray: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/> + <c>AddTray</c></item>
+/// <item>desktop: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/></item>
 /// <item>--computer: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/></item>
 /// <item>The MCP process: <see cref="AddEveCore"/> + <see cref="AddMcpSurface"/> + <see cref="AddRemoteBoardComputer"/>; it never hosts the engine</item>
 /// </list>
@@ -48,7 +47,7 @@ public static class Composition
                 PooledConnectionLifetime = TimeSpan.FromMinutes(15)
             });
 
-        // One response cache per process, with shared rate-limit state for the tray and MCP.
+        // One response cache per process, with shared rate-limit state for the desktop and MCP.
         services.AddSingleton(sp => new EsiClient(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EsiClient)),
             sp.GetRequiredService<EsiClientOptions>(),
@@ -84,9 +83,7 @@ public static class Composition
         ssoOptions.TokenFile = ResolveSharedPath(ssoOptions.TokenFile, builder.Environment.ContentRootPath);
         services.AddSingleton(ssoOptions);
         services.AddSingleton<TokenStore>();
-#if WINDOWS
-        services.AddSingleton<Tray.CharacterRoster>();
-#endif
+        services.AddSingleton<CharacterRoster>();
         services.AddThirdPartyHttpClient<EveSsoService>(esiOptions.UserAgent, TimeSpan.FromSeconds(30));
         services.AddSingleton(sp => new EveSsoService(
             sp.GetRequiredService<SsoOptions>(),
@@ -141,14 +138,6 @@ public static class Composition
         services.AddSingleton<HistoryStore>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<PatchNotesArchive>();
-        if (config.AbyssEnabled())
-        {
-            services.AddSingleton<AbyssHistory>();
-            services.AddSingleton<AbyssPredictions>();
-            services.AddSingleton(sp => new AbyssTelemetry(
-                sp.GetRequiredService<IHttpClientFactory>().CreateClient(ThirdPartyHttp.Name), computerOptions,
-                sp.GetRequiredService<ILogger<AbyssTelemetry>>()));
-        }
         services.AddSingleton<AssistantActivity>();
         services.AddSingleton<WriteReceipts>();
         services.AddSingleton<HaulQuoteIds>();
@@ -162,15 +151,13 @@ public static class Composition
         // Mission lookup and desktop tracking.
         services.AddSingleton<MissionService>();
 
-        // A background loop that fails must not stop the app (the tray would keep showing "Active" over a dead engine)
+        // A background loop that fails must not stop the app (the desktop would keep showing "Active" over a dead engine)
         services.Configure<HostOptions>(o => o.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
         return builder;
     }
 
     internal static string ResolveComputerFolder(string? path, DataPathOptions paths, string contentRoot)
         => string.IsNullOrWhiteSpace(path) ? paths.Root : Path.GetFullPath(path, contentRoot);
-
-    internal static bool AbyssEnabled(this IConfiguration config) => config.GetValue<bool>("Abyss:Enabled");
 
     // On Mac the same files must resolve from both the MCP client and the detached engine.
     private static string? ResolveSharedPath(string? path, string contentRoot)
@@ -190,10 +177,10 @@ public static class Composition
 
     /// <summary>
     /// The board computer engine provides background intel, voice, the MCP engine channel and
-    /// the host for approved modules. Only the tray or --computer hosts it (one active per
+    /// the host for approved modules. Only the desktop or --computer hosts it (one active per
     /// Windows session, named mutex). Requires <see cref="AddEveCore"/>.
     /// </summary>
-    /// <param name="host">"tray" or "computer", reported over the engine channel.</param>
+    /// <param name="host">"desktop" or "computer", reported over the engine channel.</param>
     /// <param name="exitIfPassive">Started on demand by the MCP process: exit when another engine host is active.</param>
     public static IHostApplicationBuilder AddBoardComputerEngine(this IHostApplicationBuilder builder, string host, bool exitIfPassive)
     {
@@ -216,7 +203,7 @@ public static class Composition
         services.AddSingleton<PilotTracker>();
         services.AddSingleton<IPilotContext>(sp => sp.GetRequiredService<PilotTracker>());
         services.AddSingleton(_ => new EveClientProbe());
-        // Local and d-scan pastes (the tray's clipboard intel writes; the duel reads who is in Local)
+        // Local and d-scan pastes (the desktop's clipboard intel writes; the duel reads who is in Local)
         services.AddSingleton<ScanMemory>();
         // Intel report observations (intel-reporters.json in the data folder, local only)
         services.AddSingleton(sp => new ReporterReliability(sp.GetRequiredService<ComputerOptions>().Folder));
@@ -239,17 +226,6 @@ public static class Composition
         services.AddBoardFeature<RouteFeature>();
         services.AddBoardFeature<ChatIntelFeature>();
         services.AddBoardFeature<GameLogFeature>();
-#if WINDOWS
-        if (host == "tray" && builder.Configuration.AbyssEnabled())
-        {
-            services.AddSingleton(sp => new AbyssHudSampler(sp.GetRequiredService<ComputerOptions>(),
-                sp.GetRequiredService<AbyssHistory>(), sp.GetRequiredService<GameLogFeature>().HudState,
-                sp.GetRequiredService<TimeProvider>(), () => new Tray.WindowsAbyssHudSource(sp.GetRequiredService<TimeProvider>(),
-                    sp.GetRequiredService<ILogger<Tray.WindowsAbyssHudSource>>()),
-                () => Services.Abyss.Hud.WindowsHudOcr.TryCreate()));
-            services.AddBoardFeature<AbyssHudSampler>();
-        }
-#endif
         services.AddBoardFeature<WatchersFeature>();
         services.AddBoardFeature<ContractWatchFeature>();
         services.AddBoardFeature<ContractPrefetchFeature>();
@@ -286,14 +262,6 @@ public static class Composition
         return builder;
     }
 
-#if WINDOWS
-    /// <summary>The tray: logs to app.log in the data folder as well (the window runs from <see cref="Tray.TrayApp.Run"/>).</summary>
-    public static IHostApplicationBuilder AddTray(this IHostApplicationBuilder builder)
-    {
-        builder.Logging.AddProvider(new FileLoggerProvider(Path.Combine(DataPaths.Root, "app.log")));
-        return builder;
-    }
-#endif
 
     /// <summary>The MCP server over stdio with a fixed tool profile, prompts and resources.</summary>
     public static IHostApplicationBuilder AddMcpSurface(this IHostApplicationBuilder builder)
@@ -305,14 +273,13 @@ public static class Composition
             "native" => false,
             _ => throw new InvalidOperationException("EVEBC_MCP_CATALOGUE must be compact or native.")
         };
-        var abyssEnabled = config.AbyssEnabled();
         builder.Services.AddSingleton<Setup.McpDataSetup>();
-        builder.Services.AddSingleton(sp => new ToolCatalogue(sp, config, abyssEnabled));
+        builder.Services.AddSingleton(sp => new ToolCatalogue(sp, config));
         builder.Services.AddOptions<McpServerOptions>()
             .Configure<ToolCatalogue>((options, catalogue) => options.ToolCollection = new CatalogueTools(catalogue).PublicTools(compact));
 
         builder.Services
-            .AddMcpServer(options => options.ServerInstructions = McpInstructions(abyssEnabled, compact))
+            .AddMcpServer(options => options.ServerInstructions = McpInstructions(compact))
             .WithStdioServerTransport()
             .WithMessageFilters(f => f.AddIncomingFilter(McpProtocolValidation.ValidateRequest)
                 .AddIncomingFilter(McpAssistant.TrackUse))
@@ -351,18 +318,17 @@ public static class Composition
     }
 
     // Answers from memory miss renamed items, patch changes and exceptions; the tools hold the current data.
-    internal static string McpInstructions(bool abyssEnabled, bool compact) =>
+    internal static string McpInstructions(bool compact) =>
         "Check mechanics, numbers, names and patch-dependent facts with eve_lookup before stating them. " +
         "Prefer the newest relevant source, cite it, and say when a claim is unchecked. " +
         "For fit and market numbers use eve_fit_stats, eve_fit_check or eve_get_market_summary via eve_tool_index." +
         " For paged tools, limit is at most 100. Pass next_cursor as cursor with the same filters." +
         " When detail_fields are returned, pass a listed JSON Pointer as detail." +
         " Give the pilot name or ID for login selection when several pilots are linked." +
-        (compact ? " For tools taking an arguments object, use the schema and invocation from eve_tool_index." : "") +
-        (abyssEnabled ? " For Abyss numbers use the alpha tool eve_abyss_check via eve_tool_index." : "");
+        (compact ? " For tools taking an arguments object, use the schema and invocation from eve_tool_index." : "");
 
     /// <summary>
-    /// The MCP process never takes the engine role: it asks the tray over the engine channel
+    /// The MCP process never takes the engine role: it asks the desktop over the engine channel
     /// (starting --computer when nothing answers).
     /// </summary>
     public static IHostApplicationBuilder AddRemoteBoardComputer(this IHostApplicationBuilder builder)

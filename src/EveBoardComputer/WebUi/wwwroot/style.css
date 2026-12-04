@@ -45,6 +45,15 @@ h1 { font-size: clamp(25px, 9.5vw, 38px); letter-spacing: -.045em; line-height: 
 .top, .summary, .watch, .cue-head, .cue-foot { display: flex; align-items: center; justify-content: space-between; }
 .top, .tab, .unit, .status, .watch, .delta small, .evidence small { font-size: 11px; letter-spacing: .15em; }
 .top { padding: 0 2px 14px; color: var(--dim); }
+.indicators, #push-bell { display: flex; align-items: center; gap: 6px; }
+#push-bell { padding: 6px; margin: -6px 4px -6px 0; border: 0; background: transparent; color: var(--dim); cursor: pointer; font: inherit; letter-spacing: 0; }
+#push-bell:disabled { cursor: default; }
+#push-bell[data-state="on"] { color: var(--green); }
+#push-bell[data-state="on"] .bell-slash, #push-hint:empty { display: none; }
+#connection, .top b { white-space: nowrap; }
+@media (max-width: 420px) {
+  .top:has(#push-bell[data-state="install"]) time { display: none; }
+}
 .top b { color: var(--ink); }
 .dot { display: inline-block; width: 8px; height: 8px; background: var(--line); margin-left: 9px; }
 .online .dot { background: var(--green); }

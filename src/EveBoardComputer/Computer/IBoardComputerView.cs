@@ -4,7 +4,7 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// What MCP tools and resources may see and do with the board computer. In the engine host
-/// (tray or --computer) this is the engine itself (<see cref="LocalBoardComputerView"/>); in the MCP
+/// (desktop or --computer) this is the engine itself (<see cref="LocalBoardComputerView"/>); in the MCP
 /// MCP process it is <see cref="RemoteBoardComputer"/>, which asks the engine host over the
 /// per-user engine channel. Results are plain data so they cross the channel unchanged.
 /// </summary>

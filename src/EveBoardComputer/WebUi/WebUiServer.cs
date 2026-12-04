@@ -13,7 +13,7 @@ namespace EveBoardComputer.WebUi;
 
 /// <summary>
 /// The web control center: a dashboard for phones and other screens on the pilot's own network.
-/// Runs in the active board computer (tray or --computer), never in the MCP process. Every
+/// Runs in the active board computer (desktop or --computer), never in the MCP process. Every
 /// API call needs a device session, obtained by pairing with a PIN issued by the engine.
 /// </summary>
 public sealed class WebUiServer : BackgroundService
@@ -26,6 +26,22 @@ public sealed class WebUiServer : BackgroundService
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
     internal Func<int, List<(string Url, string Kind)>> Discover { get; init; } = Addresses;
     internal Func<IPAddress?> DiscoverUserspaceTailscale { get; init; } = TailscaleIp.Find;
+
+    internal Func<int, CancellationToken, Task<TailscaleServe?>> DetectServe { get; init; } = TailscaleServe.DetectAsync;
+    private DateTimeOffset _nextServeCheck;
+    private int _refreshServe;
+    internal TailscaleServe? Serve => _binding?.Listener?.Serve;
+
+    internal async Task<bool> EnableHttpsAsync(CancellationToken stop)
+    {
+        var c = _computer.Config;
+        if (!c.WebUi || !c.WebUiTailscale || _binding is not { LoopbackBound: true, Tailscale: true } binding
+            || binding.Port != c.WebUiPort || (await DetectServe(binding.Port, stop))?.Status != TailscaleServe.State.Available)
+            return false;
+        var result = await TailscaleIp.CommandAsync(["serve", "--bg", "--https=443", $"http://127.0.0.1:{binding.Port}"], stop);
+        Interlocked.Exchange(ref _refreshServe, 1);
+        return result is not null;
+    }
 
     public WebUiServer(BoardComputer computer, ILogger<WebUiServer> logger)
     {
@@ -106,7 +122,7 @@ public sealed class WebUiServer : BackgroundService
 
     public string? Problem => _binding?.Problem;
 
-    internal sealed record Listener(int Port, IReadOnlyList<(string Url, string Kind)> PhoneAddresses);
+    internal sealed record Listener(int Port, IReadOnlyList<(string Url, string Kind)> PhoneAddresses, TailscaleServe? Serve = null);
     internal sealed record Pairing(string Pin, string[] Urls, bool HasPhoneAddress, string[] FailedAddresses);
     private sealed record Binding(int Port, bool Tailscale, Listener? Listener, bool LoopbackBound,
         string? Problem, string[] FailedAddresses);
@@ -203,7 +219,18 @@ public sealed class WebUiServer : BackgroundService
         if (tailscale && candidates.Count == 0 && loopbackBound && DiscoverUserspaceTailscale() is { } ip)
             bound = [($"http://{ip}:{port}", "Tailscale")];
         var problem = _failed.Count == 0 ? null : string.Join(Environment.NewLine, _failed.Values.Select(f => f.Error));
-        _binding = new(port, tailscale, _apps.Count == 0 ? null : new Listener(port, bound), loopbackBound,
+        TailscaleServe? serve = null;
+        if (tailscale && loopbackBound)
+        {
+            serve = Serve;
+            if (_binding?.LoopbackBound != true || Clock.GetUtcNow() >= _nextServeCheck || Interlocked.Exchange(ref _refreshServe, 0) != 0)
+            {
+                serve = await DetectServe(port, stop);
+                _nextServeCheck = Clock.GetUtcNow().AddSeconds(30);
+            }
+            if (serve?.Origin is { } origin) bound = [(origin, "Tailscale")];
+        }
+        _binding = new(port, tailscale, _apps.Count == 0 ? null : new Listener(port, bound, serve), loopbackBound,
             problem, _failed.Keys.Select(a => a.GetLeftPart(UriPartial.Authority)).ToArray());
     }
 
@@ -265,9 +292,11 @@ public sealed class WebUiServer : BackgroundService
         // Security headers and device session checks
         var loopback = address.Equals(IPAddress.Loopback);
         var hosts = loopback ? new[] { "localhost", address.ToString() } : [address.ToString()];
-        app.UseWebUiGuard(() => hosts, () => loopback && _computer.Config.WebUiTailscale);
+        app.UseWebUiGuard(() => hosts, () => loopback && _computer.Config.WebUiTailscale,
+            () => loopback && _computer.Config is { WebUi: true, WebUiTailscale: true } ? Serve?.Origin : null);
         app.MapPairingEndpoints(_logger);
         app.MapPhoneEndpoints(_computer);
+        app.MapPushEndpoints(_computer.Settings);
         MapEvents(app);
         MapPage(app);
     }

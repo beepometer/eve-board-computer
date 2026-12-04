@@ -1,56 +1,48 @@
-# EVE Board Computer on macOS
+# macOS
 
-macOS runs the engine without the desktop board. Use the phone board or an Assistant for live status.
+EVE Board Computer requires macOS 14 or later. Download `eve-board-computer-osx-arm64.zip` for Apple Silicon or `eve-board-computer-osx-x64.zip` for Intel from [GitHub Releases](https://github.com/beepometer/eve-board-computer/releases/latest). Extract the ZIP and move **EVE Board Computer.app** to **Applications**.
 
-## Build and start
+## First launch
 
-Install the .NET 10 SDK. From the checkout, build and start the headless engine. These examples use the SDK under `~/.dotnet`.
+Double-click **EVE Board Computer** in Finder. If macOS says it can’t check the app for malicious software, click **Done**. Within an hour, go to **Apple menu → System Settings → Privacy & Security** and scroll to **Security**. Click **Open Anyway** for EVE Board Computer, then click **Open** in the confirmation prompt. Authenticate if asked. macOS remembers the exception for that copy of the app. [Apple Support](https://support.apple.com/en-us/102445)
 
-```bash
-~/.dotnet/dotnet build EveBoardComputer.sln -c Release
-APP="$PWD/src/EveBoardComputer/bin/Release/net10.0/eve-board-computer.dll"
-~/.dotnet/dotnet "$APP" --computer
+Finder opens the Ship page. On first launch, its Setup card links to character sign-in, phone pairing and assistant setup. Closing the window keeps the board running in the menu bar. Open the app again or choose **Open** from the status icon to show the same window. The menu also offers **Analyze clipboard**, **Fights**, **Mute 30 min**, **Pair phone** and **Quit**. The icon changes while muted. Choose **Resume alerts** to unmute or **Quit** to stop the board and its engine.
+
+## Notifications, login and speech
+
+- Enable desktop alerts in **Settings → Alerts** and allow **EVE Board Computer** under **System Settings → Notifications**. Expand a reroute notification and choose **Stop** to turn off further reroutes for that route. Alerts leave the current app focused. Unbundled builds and denied notification permission use a banner with **Stop** inside the board window.
+- Turn on **Start at login** in **Settings → Diagnostics**. The installed app registers itself as a login item. If prompted, search System Settings for **Login Items** and allow EVE Board Computer. An unbundled build writes a LaunchAgent in `~/Library/LaunchAgents` that starts it at the next login.
+- Turn on **Speak urgent alerts** in **Settings → Alerts**. **George** and **Nicole** use Kokoro with `afplay`. **System** uses the macOS voice through `say`. Use **Play sample** to check your audio device. Away alerts use macOS keyboard and mouse idle time.
+- Copy an EVE scan, then choose **Analyze clipboard**. The board reads the clipboard when you choose that action.
+
+## Data and EVE sign-in
+
+App settings, caches, and board data are in `~/Library/Application Support/EVE Board Computer`. The app reads EVE logs from `~/Documents/EVE/logs` by default. Check **Settings → Diagnostics** if logs are missing. `EVEBC_DATA` and `EveLogs__Path` override the app data and log locations for command-line launches. [Configuration](configuration.md)
+
+Use **Settings → Characters → Connect EVE** to sign in with CCP in your browser. Refresh tokens are stored in your default Keychain under `com.eve-board-computer.eve-logins`. If the Keychain is locked, unlock it and choose **Retry Keychain** in Characters. Use the same installed executable for the board and MCP so both can access the Keychain item.
+
+## Assistant and terminal modes
+
+Use **Settings → Assistant** to set up Claude Code or Codex. For another MCP client, use **Copy command**, or configure the client to run this executable with `--mcp`.
+
+```sh
+"/Applications/EVE Board Computer.app/Contents/MacOS/eve-board-computer" --mcp
 ```
 
-**Claude Code.** Run these commands from a second terminal in the checkout. Claude starts the MCP process, which can start the engine on demand. [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp)
+Use the same path with `--computer` to run the headless engine or `--pair-phone` to get a one-time PIN from the running engine.
 
-```bash
-APP="$PWD/src/EveBoardComputer/bin/Release/net10.0/eve-board-computer.dll"
-claude mcp add --transport stdio --scope user eve-board-computer \
-  -- "$HOME/.dotnet/dotnet" "$APP" --mcp
-claude mcp get eve-board-computer
+## Build from source
+
+With the .NET 10 SDK installed, run these commands from the repository root.
+
+```sh
+dotnet build EveBoardComputer.sln
+dotnet src/EveBoardComputer/bin/Debug/net10.0/eve-board-computer.dll --desktop
 ```
 
-**Claude Desktop.** Merge the entry below into `~/Library/Application Support/Claude/claude_desktop_config.json`. Use your absolute `dotnet` and DLL paths, then quit and reopen Claude Desktop. [Desktop configuration](https://py.sdk.modelcontextprotocol.io/get-started/real-host/)
+To build the signed release ZIP, install the Xcode Command Line Tools and use the same packaging script as release CI. Use `osx-x64` for an Intel build.
 
-```json
-{
-  "mcpServers": {
-    "eve-board-computer": {
-      "command": "/Users/you/.dotnet/dotnet",
-      "args": [
-        "/Users/you/Code/eve-board-computer/src/EveBoardComputer/bin/Release/net10.0/eve-board-computer.dll",
-        "--mcp"
-      ]
-    }
-  }
-}
+```sh
+bash .github/scripts/Package-Unix.sh osx-arm64 1.0.1 /tmp/eve-board-packages
+python3 .github/scripts/Smoke-Package.py --archive /tmp/eve-board-packages/eve-board-computer-osx-arm64.zip
 ```
-
-**EVE login.** Ask Claude to run `eve_auth_login` and sign in through EVE SSO in your Mac browser. The first login requests the read scope set used by character-data tools. Approve action scopes separately as needed. The default callback is `http://localhost:8642/callback`. If the browser stays closed, open the authorization URL from the tool on the same Mac while MCP is running. In the default catalogue, call `eve_auth_login` with `{"arguments":{}}`. Verify the login with `eve_catalog_read` using `{"name":"eve_auth_status","arguments":{}}` and check the engine with `eve_computer` using `{"action":"status"}`.
-
-**Phone.** With the engine running, issue a PIN from the second terminal.
-
-```bash
-~/.dotnet/dotnet "$APP" --pair-phone
-```
-
-Open a printed LAN URL on a phone on the same trusted network and enter the PIN. LAN mode uses plain HTTP. Prefer Tailscale when connecting from outside your own network. On the Mac, the default local URL is `http://127.0.0.1:8790/`. A PIN lasts 15 minutes and pairs one device. Run the command again for another device. Set `"WebUi": false` in `computer.json` to stop sharing.
-
-For userspace Tailscale, set `"WebUiTailscale": true` in `computer.json` and forward the web UI port to loopback in Tailscale. If `tailscaled` uses a custom socket, set `TS_SOCKET` to its path in the environment that starts `--computer`. Run `--pair-phone` and open the printed Tailscale URL from a phone on the same tailnet. Set `"WebUiTailscale": false` to switch back to LAN sharing.
-
-**Speech.** Set `"Voice": true` in `computer.json`. Use `"SpeechVoice": "George"` (default), `"Nicole"`, or `"System"`. George and Nicole download the Kokoro model on first use and use system speech while it installs. Try `eve_computer_write` with `{"arguments":{"action":"say","text":"Board computer ready."}}`. Set `"Voice": false` to mute.
-
-**Data.** The default folder is `~/Library/Application Support/EVE Board Computer/`. It contains `computer.json`, `computer-private.json`, `tokens.json`, `webui-sessions.json`, `history/`, `sde/sde.zip` and its caches, and `wormholes/`. The engine downloads missing static data in the background. EVE logs default to `~/Documents/EVE/logs`. If Claude Desktop cannot read those logs, check its macOS Documents access.
-
-`DataPath` or `EVEBC_DATA` changes the data root, `Computer__DataPath` the settings folder, `Sde__Path` the archive folder, `EveSso__TokenFile` the token file, and `EveLogs__Path` the folder containing `Gamelogs` and `Chatlogs`. Use matching overrides in the terminal and in Claude's MCP environment. Use `0700` permissions for custom data and settings folders.

@@ -10,15 +10,24 @@
 <title>EVE Board Computer</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header class="top">
   <b>BOARD COMPUTER</b>
-  <div id="connection">
+  <div class="indicators">
+    <button id="push-bell" type="button" hidden>
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 10h18c0-2-3-3-3-10ZM10 21h4"/>
+        <path class="bell-slash" d="M3 3l18 18"/>
+      </svg>
+      <span id="push-hint"></span>
+    </button>
+    <div id="connection">
     <time id="utc"></time><span class="dot" aria-hidden="true"></span>
     <span id="connection-label" class="sr-only" role="status">Connecting</span>
+    </div>
   </div>
 </header>
 
@@ -32,7 +41,7 @@
   <section id="event" class="panel" aria-label="Event" aria-live="polite" hidden></section>
   <section id="pair" class="panel pair" aria-labelledby="pair-title" hidden>
     <h1 id="pair-title">Pair device</h1>
-    <p class="muted">Windows: Settings → Phone → Pair phone<br>Mac: run <code>--pair-phone</code></p>
+    <p class="muted">Settings → Phone → Pair phone</p>
     <form id="pair-form">
       <input id="pair-pin" aria-label="PIN" placeholder="4-digit PIN" inputmode="numeric"
         maxlength="4" pattern="[0-9]{4}" autocomplete="one-time-code" required>

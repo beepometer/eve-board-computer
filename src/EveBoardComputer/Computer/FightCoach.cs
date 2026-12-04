@@ -1,5 +1,3 @@
-using EveBoardComputer.Sde;
-
 namespace EveBoardComputer.Computer;
 
 /// <summary>
@@ -29,13 +27,12 @@ public static class FightCoach
         ["Amarr"] = "EM and thermal", ["Caldari"] = "kinetic and thermal", ["Gallente"] = "thermal and kinetic", ["Minmatar"] = "explosive and kinetic"
     };
 
-    public static string? FactionOf(string attacker, SdeLite? sde = null)
-        => sde?.AbyssFactionByName.GetValueOrDefault(attacker)
-            ?? Factions.FirstOrDefault(f => f.Words.Any(w => attacker.Contains(w, StringComparison.OrdinalIgnoreCase))).Faction;
+    public static string? FactionOf(string attacker)
+        => Factions.FirstOrDefault(f => f.Words.Any(w => attacker.Contains(w, StringComparison.OrdinalIgnoreCase))).Faction;
 
-    internal static string? IncomingFaction(IEnumerable<FightState.Attacker> attackers, SdeLite? sde)
+    internal static string? IncomingFaction(IEnumerable<FightState.Attacker> attackers)
     {
-        var byFaction = attackers.GroupBy(a => a.Player ? null : FactionOf(a.Name, sde))
+        var byFaction = attackers.GroupBy(a => a.Player ? null : FactionOf(a.Name))
             .Select(g => (Faction: g.Key, Damage: g.Sum(a => a.Damage))).ToList();
         var total = byFaction.Sum(f => f.Damage);
         var top = byFaction.Where(f => f.Faction is not null).OrderByDescending(f => f.Damage).FirstOrDefault();

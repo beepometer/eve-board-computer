@@ -85,7 +85,7 @@ public class SettingsStoreTests
     }
 
     [Fact]
-    public void Apply_RefusesTrayOnlyKeysAtomically()
+    public void Apply_RefusesDesktopOnlyKeysAtomically()
     {
         using var store = new SettingsStore(null);
 

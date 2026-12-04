@@ -38,8 +38,19 @@ jobs:
           "$RUNNER_TEMP/web-ui/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/web-ui/node_modules" node --test tests/web-ui-smoke.cjs
 
+  linux-desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Install the Skia font manager
+        run: sudo apt-get install -y libfontconfig1
+      - name: Test desktop projections and headless Skia
+        run: dotnet test tests/EveBoardComputer.Tests --configuration Release --filter FullyQualifiedName~DesktopBoardTests
+
   windows-tests:
-    # Windows-only app (WinForms tray, System.Speech, DPAPI)
     runs-on: windows-latest
 
     steps:
@@ -154,13 +165,16 @@ jobs:
             throw 'Required fitting reference tests were skipped or missing'
           }
 
+  packaging-dry-run:
+    uses: ./.github/workflows/package.yml
+
   # Keep the existing build-and-test check as the gate for all validation jobs.
   build-and-test:
     runs-on: ubuntu-latest
-    needs: [windows-tests, macos-tests, fitting-reference, web-ui-script]
+    needs: [windows-tests, macos-tests, fitting-reference, web-ui-script, linux-desktop, packaging-dry-run]
     if: ${{ always() }}
     steps:
       - name: Require all test jobs
         env:
-          TEST_RESULTS: ${{ needs.windows-tests.result }} ${{ needs.macos-tests.result }} ${{ needs.fitting-reference.result }} ${{ needs.web-ui-script.result }}
-        run: test "$TEST_RESULTS" = 'success success success success'
+          TEST_RESULTS: ${{ needs.windows-tests.result }} ${{ needs.macos-tests.result }} ${{ needs.fitting-reference.result }} ${{ needs.web-ui-script.result }} ${{ needs.linux-desktop.result }} ${{ needs.packaging-dry-run.result }}
+        run: test "$TEST_RESULTS" = 'success success success success success success'

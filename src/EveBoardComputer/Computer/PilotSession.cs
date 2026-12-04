@@ -78,18 +78,6 @@ public sealed partial class PilotSession
     /// <summary>The session so far, or null when none is running.</summary>
     public Report? Current(DateTime now) => _start is { } s ? Build(s, now) : null;
 
-    internal void ObservePosition(string system, DateTime at, bool docked)
-    {
-        if (at <= _positionAt) return;
-        _positionAt = at;
-        System = system;
-        State = docked ? Where.Docked : Where.InSpace;
-        Station = null;
-        Autopilot = false;
-        _undockedAt = null;
-        Publish();
-    }
-
     internal static string? JumpOrigin(string rawLine)
     {
         var line = Line().Match(rawLine);

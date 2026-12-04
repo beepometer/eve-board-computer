@@ -380,12 +380,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         var folder = Directory.CreateTempSubdirectory("evebc-stop-");
         try
         {
-            using var test = new Flight(folder: folder.FullName);
-            await test.Cover();
-            await test.Set(Station, End);
-            await test.CampAt(Camp, ArrivalGate);
-            test.Accept(2);
-            await test.Check();
+            using var test = await ReroutedFlight(folder.FullName);
             var routeId = test.RouteId();
             var file = Assert.Single(folder.GetFiles("route-watch-*.json"));
             var before = await File.ReadAllTextAsync(file.FullName);
@@ -2245,7 +2240,26 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Null(test.Route.Watch.Current);
     }
 
-    private sealed class Flight : IDisposable
+    internal static async Task<Flight> ReroutedFlight(string folder)
+    {
+        var flight = new Flight(folder: folder);
+        try
+        {
+            await flight.Cover();
+            await flight.Set(Station, End);
+            await flight.CampAt(Camp, ArrivalGate);
+            flight.Accept(2);
+            await flight.Check();
+            return flight;
+        }
+        catch
+        {
+            flight.Dispose();
+            throw;
+        }
+    }
+
+    internal sealed class Flight : IDisposable
     {
         internal ReplayEngine Engine { get; }
         internal MockHttpMessageHandler Handler { get; }

@@ -17,7 +17,7 @@ public sealed class SdeOptions
 }
 
 public sealed record SdeType(string Name, long GroupId, bool Published, double? Volume, double? PackagedVolume = null,
-    long? MarketGroupId = null, string? AbyssFaction = null);
+    long? MarketGroupId = null);
 public sealed record SdeGroup(string Name, long CategoryId);
 public sealed record SdeReq(long SkillId, int Level);
 public sealed record SdeSkill(int Rank, int Primary, int Secondary);
@@ -71,7 +71,7 @@ public sealed record SdeGatePosition(long Id, double X, double Y, double Z);
 public sealed class SdeLite
 {
     /// <summary>Bump when the cached shape changes, so old caches rebuild.</summary>
-    public const int CurrentVersion = 14;
+    public const int CurrentVersion = 15;
 
     public int Version { get; set; }
     public int Build { get; set; }
@@ -151,7 +151,6 @@ public sealed class SdeLite
     public Dictionary<long, string> RegionNames { get; set; } = [];
 
     [JsonIgnore] public Dictionary<string, long> TypeByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
-    [JsonIgnore] internal Dictionary<string, string> AbyssFactionByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
     [JsonIgnore] public Dictionary<string, long> SystemByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
     [JsonIgnore] internal ILookup<long, long> SystemsByConstellation { get; private set; } = Array.Empty<long>().ToLookup(id => id);
 
@@ -166,9 +165,6 @@ public sealed class SdeLite
         TypeByName = new(StringComparer.OrdinalIgnoreCase);
         foreach (var (id, t) in Types.Where(kv => kv.Value.Published).OrderBy(kv => kv.Key))
             TypeByName.TryAdd(t.Name, id);
-        AbyssFactionByName = new(StringComparer.OrdinalIgnoreCase);
-        foreach (var type in Types.Values)
-            if (type.AbyssFaction is { } faction) AbyssFactionByName.TryAdd(type.Name, faction);
         SystemByName = new(StringComparer.OrdinalIgnoreCase);
         foreach (var (id, s) in Systems)
             SystemByName.TryAdd(s.Name, id);
@@ -538,7 +534,7 @@ public sealed class SdeService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Best effort: another builder (the tray and the MCP process, parallel tests) may be replacing the
+            // Best effort: another builder (the desktop and the MCP process, parallel tests) may be replacing the
             // same file right now; the data in memory is complete either way, and the next start reads theirs
             _logger.LogWarning("SDE cache not written: {Message}", ex.Message);
         }
@@ -546,7 +542,7 @@ public sealed class SdeService
 
     private static void Write<T>(string path, T value)
     {
-        // Unique per writer: the tray, the MCP process (and parallel tests) may build at once
+        // Unique per writer: the desktop, the MCP process (and parallel tests) may build at once
         var tmp = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         try
         {
@@ -611,8 +607,7 @@ public sealed class SdeService
             var name = En(r, "name");
             var group = L(r, "groupID");
             d.Types[Key(r)] = new SdeType(name, group, B(r, "published"), volume, packaged,
-                L(r, "marketGroupID") is > 0 and var marketGroup ? marketGroup : null,
-                group is 1982 or 1997 ? AbyssFaction(name, group, L(r, "factionID")) : null);
+                L(r, "marketGroupID") is > 0 and var marketGroup ? marketGroup : null);
             if (L(r, "portionSize") is > 1 and var portion)
                 d.PortionSizes[Key(r)] = (int)portion;
         }
@@ -795,26 +790,6 @@ public sealed class SdeService
         }
         return d;
     }
-
-    // CCP leaves factionID unset on some Abyssal entities. Resolve their variants within the
-    // entity groups using the SDE type families (including Unknown-faction Sleeper types).
-    private static string? AbyssFaction(string name, long group, long faction) => faction switch
-    {
-        500024 => "Drifters",
-        500025 => "Rogue Drones",
-        500026 => "Triglavian Collective",
-        500027 => "EDENCOM",
-        500021 when name.StartsWith("Ephialtes ", StringComparison.Ordinal) => "Sleepers",
-        _ when group == 1997 || name.EndsWith(" Abyssal Overmind", StringComparison.Ordinal) => "Rogue Drones",
-        _ when name.StartsWith("Devoted ", StringComparison.Ordinal) => "Sansha",
-        _ when name.Contains("Lucifer ", StringComparison.Ordinal) => "Angel Cartel",
-        _ when name.EndsWith(" Disparu Troop", StringComparison.Ordinal) => "CONCORD",
-        _ when name.StartsWith("Drifter ", StringComparison.Ordinal) => "Drifters",
-        _ when name.StartsWith("Lucid ", StringComparison.Ordinal) || name.StartsWith("Awoken ", StringComparison.Ordinal) => "Sleepers",
-        _ when new[] { " Damavik", " Vedmak", " Kikimora", " Rodiva", " Drekavac", " Leshak" }
-            .Any(hull => name.EndsWith(hull, StringComparison.Ordinal)) => "Triglavian Collective",
-        _ => null
-    };
 
     private static readonly (string Keyword, long FactionId)[] FactionKeywords =
     [

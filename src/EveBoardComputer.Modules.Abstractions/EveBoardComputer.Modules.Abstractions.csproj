@@ -2,7 +2,7 @@
 
   <!--
     The only API optional modules compile against. Plain net10.0 with no package references (no
-    WinForms, no logging package): at runtime the app shares this one assembly with every module's
+    UI framework, no logging package): at runtime the app shares this one assembly with every module's
     load context, so its types are the contract.
 
     Versioning: AssemblyVersion is the module API version (major.minor, see ModuleApi). Additions

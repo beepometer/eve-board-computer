@@ -38,7 +38,6 @@ public sealed partial class TrustFeature
                 AddKill(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, npc,
                     character is not null && character == esi.Victim?.CharacterId, character is { } id && ids.Contains(id), pod,
                     ship, ids, distance, kill.KillmailId, attackers, character, esi.Victim?.CharacterId,
-                    AbyssNpcs: ids.Count == 0 ? AbyssAttackers(followed.Sde, esi.SolarSystemId, esi.Attackers.Select(a => a.ShipTypeId)) : null,
                     DistancePilotId: distance is not null ? followed.Who?.CharacterId : null));
             }
         }
@@ -65,20 +64,8 @@ public sealed partial class TrustFeature
         if (_tracks.GetValueOrDefault(id) is { } running && Matches(running)) return running;
         return _finishedFights.LastOrDefault(Matches);
 
-        bool Matches(Track t)
-        {
-            if (t.Recording.AbyssEntry is not { } entry)
-                return t.Encounter.Contains(kill, t.LastEvent, t.LeftAt);
-            var exit = t.Recording.AbyssExit?.At;
-            return (exit is null || Now <= exit + AbyssExit.LossWindow)
-                && t.Encounter.Contains(kill, t.LastEvent, exit ?? entry.AddMinutes(20));
-        }
+        bool Matches(Track t) => t.Encounter.Contains(kill, t.LastEvent, t.LeftAt);
     }
-
-    internal static string[]? AbyssAttackers(Sde.SdeLite? sde, long system, IEnumerable<long?> types)
-        => Services.Abyss.AbyssHistory.IsPocket(sde, system)
-            ? types.OfType<long>().Where(id => Services.Abyss.AbyssHistory.IsNpc(sde, id))
-                .Select(id => sde!.Types[id].Name).Distinct().ToArray() : null;
 
     private static string AttackersText(PilotFix fix, int count, IEnumerable<long?> ships)
     {
@@ -156,14 +143,7 @@ public sealed partial class TrustFeature
             foreach (var k in batch.Mails.OrderBy(k => k.KillmailTime))
             {
                 var key = (k.KillmailId, who.CharacterId);
-                if (_esiKills.Contains(key)) continue;
-                try
-                {
-                    _abyss?.ObserveKill(k, fix.Sde, who.CharacterId);
-                    _esiKills.Add(key);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                { _logger.LogWarning(ex, "Abyss kill evidence could not be saved"); }
+                if (!_esiKills.Add(key)) continue;
                 var attackers = k.Attackers ?? [];
                 var ids = attackers.Select(a => a.CharacterId).OfType<long>().ToHashSet();
                 var (ship, pod) = Hull(fix, k.Victim?.ShipTypeId);
@@ -173,10 +153,8 @@ public sealed partial class TrustFeature
                     k.Victim?.CharacterId == who.CharacterId, ids.Contains(who.CharacterId), pod, ship, ids, jumps, k.KillmailId,
                     k.Attackers is null ? null : AttackersText(fix, attackers.Count, attackers.Select(a => a.ShipTypeId)),
                     who.CharacterId, k.Victim?.CharacterId,
-                    AbyssNpcs: ids.Count == 0 ? AbyssAttackers(fix.Sde, k.SolarSystemId, attackers.Select(a => a.ShipTypeId)) : null,
                     DistancePilotId: jumps is not null ? who.CharacterId : null);
                 if (_seenKills.Add((k.KillmailId, who.CharacterId))) AddKill(kill);
-                else if (kill.AbyssNpcs is { Count: > 0 }) OnEvidence(kill);
             }
         }
         return batch;

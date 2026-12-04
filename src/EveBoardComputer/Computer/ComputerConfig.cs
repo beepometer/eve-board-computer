@@ -59,15 +59,16 @@ public sealed class ComputerConfig
 {
     /// <summary>Alert type (kill, intel, combat, system, skills, industry, notification, market, planets, status) → rule.</summary>
     public Dictionary<string, EventRule> Events { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>Automatically analyze Local and scanner copies owned by the foreground EVE client (tray only).</summary>
+    /// <summary>Automatically analyze Local and scanner copies owned by the foreground EVE client (desktop only).</summary>
     public bool ClipboardIntel { get; set; }
     /// <summary>Keep a monthly "how dangerous is this system normally" baseline from CCP's economic report.</summary>
     public bool DangerBaseline { get; set; } = true;
-    /// <summary>Voice commands on a global hotkey (opt-in; tray app only).</summary>
+    /// <summary>Voice commands on a global hotkey (opt-in; desktop board only).</summary>
     public bool VoiceCommands { get; set; }
     public string VoiceCommandHotkey { get; set; } = "Ctrl+Alt+Space";
     /// <summary>HTTPS ntfy topic URL. Saved in computer-private.json.</summary>
     public string? PushUrl { get; set; }
+    public string? VapidPrivateKey { get; set; }
     public AwayAlerts PushEvents { get; set; } = AwayAlerts.Deadlines;
     public bool Enabled { get; set; } = true;
     public bool Voice { get; set; }
@@ -115,8 +116,6 @@ public sealed class ComputerConfig
     public int AutopilotReminderSeconds { get; set; } = 20;
     public HashSet<long> ShortestRoutePilots { get; set; } = [];
     public bool ChatIntel { get; set; } = true;
-    /// <summary>Record read-only own-ship HUD samples during Abyss runs in the Windows tray.</summary>
-    public bool AbyssHudSampling { get; set; } = OperatingSystem.IsWindows();
     public bool CombatAlerts { get; set; } = true;
     public bool SystemReports { get; set; }
     public bool Watchers { get; set; } = true;
@@ -164,7 +163,7 @@ public sealed class ComputerOptions
     /// <summary>Started on demand by the MCP process (--computer --on-demand): exit when another engine host is already active.</summary>
     public bool ExitIfPassive { get; set; }
 
-    /// <summary>"tray" or "computer": which kind of process hosts the engine (reported over the engine channel).</summary>
+    /// <summary>"desktop" or "computer": which kind of process hosts the engine (reported over the engine channel).</summary>
     public string Host { get; set; } = "computer";
 
     public string Folder => string.IsNullOrWhiteSpace(DataPath)

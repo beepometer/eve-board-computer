@@ -84,8 +84,10 @@ function accept(next) {
   connected = true;
   received = performance.now();
   if (!routeControls(next).some(control => control.StopRouteId === stopError)) stopError = null;
-  if (reconnected) void openLinkedEvent(true);
-  else render();
+  if (reconnected) {
+    void openLinkedEvent(true);
+    void setupPush();
+  } else render();
 }
 
 function disconnect() {
@@ -428,6 +430,7 @@ function showPair() {
   events?.close();
   events = null;
   pairing = true;
+  $("#push-bell").hidden = true;
   connected = false;
   snapshot = null;
   openedEvent = undefined;
@@ -437,6 +440,81 @@ function showPair() {
   $("#event").hidden = true;
   $("#pair").hidden = false;
   $("#connection").hidden = true;
+}
+
+function showBell(state, hint = "") {
+  const bell = $("#push-bell");
+  bell.hidden = pairing;
+  bell.dataset.state = state;
+  bell.disabled = state === "blocked" || state === "install";
+  bell.title = { on: "Turn notifications off", off: "Turn notifications on",
+    blocked: "Notifications blocked", install: "Add to Home Screen" }[state];
+  bell.setAttribute("aria-label", bell.title);
+  bell.setAttribute("aria-pressed", String(state === "on"));
+  $("#push-hint").textContent = hint;
+}
+
+async function setupPush() {
+  const bell = $("#push-bell");
+  if (bell.dataset.preview) {
+    const [state, hint] = bell.dataset.preview.split(":");
+    showBell(state, hint || "");
+    return;
+  }
+  if (!window.isSecureContext || location.protocol !== "https:" || pairing) return;
+  const ios = /iP(ad|hone|od)/.test(navigator.userAgent) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  if (ios && !navigator.standalone && !matchMedia("(display-mode: standalone)").matches)
+    return showBell("install", "Add to Home Screen");
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window))
+    return showBell("blocked", "Unavailable");
+  let registration, key, subscription;
+  let on = false;
+  const draw = (hint = "") => {
+    if (Notification.permission === "denied") showBell("blocked", "Blocked");
+    else showBell(on ? "on" : "off", hint);
+  };
+  async function read() {
+    const server = await api("/api/push/key");
+    key = Uint8Array.from(atob(server.key.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    subscription = await registration.pushManager.getSubscription();
+    on = !!subscription && subscription.endpoint === server.endpoint;
+  }
+  try {
+    await navigator.serviceWorker.register("/sw.js");
+    registration = await navigator.serviceWorker.ready;
+    await read();
+    draw();
+  } catch {
+    showBell("off", "Retry");
+    bell.onclick = setupPush;
+    return;
+  }
+  bell.onclick = async () => {
+    bell.disabled = true;
+    try {
+      if (on) {
+        await api("/api/push/unsubscribe", {});
+        on = false;
+        await subscription.unsubscribe();
+        subscription = null;
+      } else {
+        if (await Notification.requestPermission() !== "granted") return draw();
+        subscription = await registration.pushManager.getSubscription();
+        const existingKey = subscription && new Uint8Array(subscription.options.applicationServerKey);
+        if (existingKey && (key.length !== existingKey.length || !key.every((b, i) => b === existingKey[i]))) {
+          await subscription.unsubscribe();
+          subscription = null;
+        }
+        subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+        await api("/api/push/subscribe", subscription.toJSON());
+        on = true;
+      }
+      draw();
+    } catch {
+      try { await read(); } catch { /* Keep the last confirmed state. */ }
+      draw("Retry");
+    }
+  };
 }
 
 async function start() {

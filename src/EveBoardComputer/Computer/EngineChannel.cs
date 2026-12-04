@@ -20,7 +20,7 @@ using System.Reflection;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// The engine channel: how the MCP process reaches the board computer running in the tray
+/// The engine channel: how the MCP process reaches the board computer running in the desktop
 /// (or --computer). A local pipe restricted to the current user. The client checks peer ownership and
 /// the server checks the configured data folders before dispatch. One request per connection, one line of JSON
 /// each way: <c>{"m":"status","p":{…}}</c> → <c>{"ok":true,"r":…}</c> or <c>{"ok":false,"kind":"argument","error":"…"}</c>.
@@ -60,7 +60,7 @@ public static class EngineChannel
     /// <summary>
     /// Only this Windows user may open the pipe, and the user (not the Administrators group, which an
     /// elevated process would make the default owner) owns it: the client's current-user check then
-    /// passes whether the tray or the MCP process runs elevated or not.
+    /// passes whether the desktop or the MCP process runs elevated or not.
     /// </summary>
     private static PipeSecurity UserOnlySecurity()
     {
@@ -378,7 +378,7 @@ public sealed class EngineOutcomeUncertainException(Exception cause)
 /// <summary>
 /// The board computer as the MCP process sees it: every call goes to the engine host over the
 /// engine channel. When none answers, it starts the application with <c>--computer --on-demand</c>
-/// (detached, at most once a minute) and retries, so MCP clients work with the tray closed. It never runs the engine itself.
+/// (detached, at most once a minute) and retries, so MCP clients work with the desktop closed. It never runs the engine itself.
 /// </summary>
 public sealed class RemoteBoardComputer : IBoardComputerView
 {
@@ -463,7 +463,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
             }
             catch (EngineConnectionException)
             {
-                throw new InvalidOperationException("The board computer did not start in time (an older tray version may be running; restart it).");
+                throw new InvalidOperationException("The board computer did not start in time (an older desktop version may be running; restart it).");
             }
         }
     }
@@ -573,7 +573,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
 
 /// <summary>
 /// The engine host side of the channel: opens the pipe once this process holds the engine mutex
-/// (a passive instance never answers), and lets the tray take over from an on-demand --computer.
+/// (a passive instance never answers), and lets the desktop take over from an on-demand --computer.
 /// </summary>
 public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerView view, ComputerOptions options,
     IHostApplicationLifetime lifetime, ILogger<EngineChannelServer> logger, DataPathOptions paths, WebUiServer? webUi = null) : BackgroundService
@@ -606,7 +606,7 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
             case "hello":
                 return new JsonObject { ["protocol"] = EngineChannel.Protocol, ["host"] = options.Host, ["pid"] = Environment.ProcessId, ["active"] = computer.Summary.Active };
             case "yield":
-                return new JsonObject { ["yielding"] = options.Host != "tray" };
+                return new JsonObject { ["yielding"] = options.Host != "desktop" };
             case EngineChannel.PairPhoneMethod when webUi is not null:
                 return JsonSerializer.SerializeToNode(await webUi.PairPhoneAsync(stop), EngineChannel.Wire);
             default:
@@ -616,8 +616,8 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
 
     private void AfterRequest(string method)
     {
-        if (method != "yield" || options.Host == "tray" || Interlocked.Exchange(ref _yielding, 1) != 0) return;
-        logger.LogInformation("The tray is starting: handing the engine over");
+        if (method != "yield" || options.Host == "desktop" || Interlocked.Exchange(ref _yielding, 1) != 0) return;
+        logger.LogInformation("The desktop is starting: handing the engine over");
         // Stop on another thread: host shutdown waits for this handler to finish.
         _ = Task.Run(lifetime.StopApplication);
     }
@@ -631,7 +631,7 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
         }
         catch (Exception ex) when (ex is TimeoutException or IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
         {
-            // While waiting for the mutex, the tray will try again.
+            // While waiting for the mutex, the desktop will try again.
         }
     }
 }

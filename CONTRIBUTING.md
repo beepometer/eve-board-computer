@@ -20,17 +20,27 @@ Use CCP's official ESI for in-game features such as setting and updating waypoin
 
 ## App modes
 
-- On Windows, double-click the executable or pass `--tray` to open the tray. Use the adjacent `eve-board-computer-mcp.exe` for MCP over stdio.
-- On macOS, use `dotnet /absolute/path/to/eve-board-computer.dll --mcp` for MCP and `--pair-phone` to pair with a running engine. With no mode flag, an interactive terminal starts the engine and redirected stdin selects MCP. [macOS setup](docs/mac.md)
-- Use `--computer` to start the headless engine. The active engine writes `computer.json`. MCP connects to it or starts it on demand.
+Open the executable on Windows, the app in Finder or the application menu entry on Linux to show the board. Closing the window leaves the engine and status icon running. Launch again to reveal the window, or choose **Quit** to exit.
+
+- `--desktop` opens the board explicitly, including from a source build.
+- `--mcp` and redirected standard input select MCP over stdio. Windows MCP clients can use the adjacent `eve-board-computer-mcp.exe`.
+- `--computer` runs the headless engine. MCP connects to the active engine or starts `--computer --on-demand`. That engine yields when the board starts.
+- `--pair-phone` requests a one-time PIN from the running engine.
+
+## Desktop development
+
+Build pages in `Desktop/` and register destinations in `BoardWindow.Navigate`. Use `BoardControls` for shared controls, colours and typography. The regular window is 888 × 608 logical units and the minimum is 868 × 512. Use `BoardData` for the followed pilot, engine clock and cached observations. Project evidence into records, keep missing observations nullable and bind actions to the pilot and object IDs. Cancel pending work when the page closes and discard results for an earlier pilot or selection.
+
+Tables keep keyboard selection and scroll position across refreshes. Sort by numeric engine values and reserve complete row slots. Hand trips to Route with `BoardWindow.OpenRoute`. A haul retains its quote, tax pilot, hubs, item, quantity and saved plan. Changing waypoints requires confirmation.
+
+Keep system integration behind the desktop interfaces. The Windows adapters in `Setup/` handle the Run key, clipboard ownership, global hotkeys and notifications. macOS uses the native bridge in `Setup/Mac/` for notifications and bundled login items. Linux uses D-Bus for notifications and an XDG entry for login. Missing notification actions fall back to the board banner.
 
 ## Screenshots
 
-Use sample data only. Run from a build with `EVEBC_DATA` pointing at an empty temporary folder.
+Use a fresh temporary `EVEBC_DATA` folder. Build sample states from `BoardSample`, `TradingSample` and the embedded WebUi demo. Pass the clock explicitly. Live windows and headless renders use the same pages.
 
-- `eve-board-computer.exe --tray --render-ui <folder>` renders desktop screens.
-- `eve-board-computer.exe --tray --render-web <folder>` renders the phone board, gate evidence and pairing at 400×860 with sample data from `src/EveBoardComputer/WebUi/Demo/demo.json`. It uses headless Chrome or Edge. Set `EVEBC_BROWSER` to select a browser. `--tray --serve-web [minutes]` serves the same demo and prints its address.
-- Add sample states and render cases for new screens. Check every affected PNG and save README images as optimized PNGs with a palette of up to 256 colors.
+- `--render-desktop <folder>` renders every case in `DesktopRender.Cases` with Skia and embedded Inter at scale 1. Linux needs Fontconfig. Include viewport, full-page and open-picker cases as appropriate. Add projection or interaction tests in `tests/EveBoardComputer.Tests/Desktop/` and inspect the affected PNGs.
+- `--render-web <folder>` renders the phone board and pairing at 400 × 860 using headless Chrome, Chromium or Edge. Set `EVEBC_BROWSER` to the browser executable if needed. `--serve-web [minutes]` serves the same sample data on loopback and prints the URL.
 
 ## Reroute checks
 
@@ -41,11 +51,11 @@ dotnet test EveBoardComputer.sln --filter FullyQualifiedName~RerouteTests
 dotnet test EveBoardComputer.sln -c Release --filter FullyQualifiedName~ReleaseBuildHasNoCampFileHook
 ```
 
-For a live check, set `EVEBC_ROUTE_CAMP_FILE` before starting the Debug tray.
+For a live check, set `EVEBC_ROUTE_CAMP_FILE` before starting the Debug board.
 
 ```powershell
 $env:EVEBC_ROUTE_CAMP_FILE = Join-Path $env:TEMP 'evebc-route-camp.txt'
-Start-Process .\src\EveBoardComputer\bin\Debug\net10.0-windows\eve-board-computer.exe -ArgumentList '--tray'
+Start-Process .\src\EveBoardComputer\bin\Debug\net10.0\eve-board-computer.exe -ArgumentList '--desktop'
 ```
 
 Follow an online pilot, enable **Route → Auto reroute**, and use **Set destination & watch** on a route with a bypass. Write the pilot ID and crossing number (1–3) into the file from the same PowerShell session. Use crossing 1 while docked. The simulated camp goes through the usual coverage and waypoint checks.
@@ -55,7 +65,7 @@ Follow an online pilot, enable **Route → Auto reroute**, and use **Set destina
 '90000001 1' | Set-Content -Encoding ascii $env:EVEBC_ROUTE_CAMP_FILE
 ```
 
-Compare the path and jump count in EVE with Route Watch. Tap **Stop** and restart the tray to verify that `eve_computer route` shows `stopped: true`.
+Compare the path and jump count in EVE with Route Watch. Tap **Stop** and restart the board to verify that `eve_computer route` shows `stopped: true`.
 
 ## Code
 

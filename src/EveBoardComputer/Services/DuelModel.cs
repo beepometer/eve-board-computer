@@ -37,17 +37,10 @@ public static class DuelModel
 
     /// <summary>Turret damage factor (Pyfa): chance to hit from tracking and range, wrecking hits included.</summary>
     public static double Turret(WeaponApplication w, double rangeM, double angular, double targetSig)
-        => TurretDamageForChance(TurretHitChance(w, rangeM, angular, targetSig));
-
-    internal static double TurretHitChance(WeaponApplication w, double rangeM, double angular, double targetSig)
     {
         var track = w.Tracking > 0 && targetSig > 0 ? angular * (w.OptimalSigRadiusM > 0 ? w.OptimalSigRadiusM : 40_000) / (w.Tracking * targetSig) : 0;
         var fall = w.FalloffM > 0 ? Math.Max(0, rangeM - w.OptimalM) / w.FalloffM : rangeM > w.OptimalM ? 99 : 0;
-        return Math.Pow(0.5, track * track + fall * fall);
-    }
-
-    internal static double TurretDamageForChance(double cth)
-    {
+        var cth = Math.Pow(0.5, track * track + fall * fall);
         var wrecking = Math.Min(cth, 0.01);
         var normal = cth - wrecking;
         return wrecking * 3 + (normal > 0 ? normal * ((0.01 + cth) / 2 + 0.49) : 0);
