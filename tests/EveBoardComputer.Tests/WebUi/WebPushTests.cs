@@ -74,6 +74,16 @@ public sealed class WebPushTests
     }
 
     [Theory]
+    [InlineData("""{"AllowFunnel":{"board.demo.ts.net:443":true},"Foreground":{"board":BOARD}}""")]
+    [InlineData("""{"Foreground":{"board":BOARD,"funnel":{"AllowFunnel":{"board.demo.ts.net:443":true}}}}""")]
+    public void ServeRejectsFunnelAcrossConfigurations(string config)
+    {
+        const string status = """{"BackendState":"Running","Self":{"DNSName":"board.demo.ts.net."},"CertDomains":["board.demo.ts.net"]}""";
+        const string board = """{"TCP":{"443":{"HTTPS":true}},"Web":{"board.demo.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8790"}}}}}""";
+        Assert.Equal(TailscaleServe.State.PortInUse, TailscaleServe.Parse(status, config.Replace("BOARD", board), 8790)?.Status);
+    }
+
+    [Theory]
     [InlineData(HttpStatusCode.Gone)]
     [InlineData(HttpStatusCode.NotFound)]
     public async Task BrowserOnlyDeliveryHonorsAwayAndScopeRetriesAndDropsExpiredSubscriptions(HttpStatusCode expired)
@@ -106,7 +116,7 @@ public sealed class WebPushTests
             await voice.PushAlertAsync(deadline, null, default, () => true);
             Assert.Equal(3, handler.Requests.Count);
             Assert.Equal("normal", handler.LastRequest.Headers.GetValues("Urgency").Single());
-            Assert.Equal("deadline", handler.LastRequest.Headers.GetValues("Topic").Single());
+            Assert.All(handler.Requests, request => Assert.Equal(deadline.Id!.Value.ToString("N"), request.Headers.GetValues("Topic").Single()));
             Assert.InRange(int.Parse(handler.LastRequest.Headers.GetValues("TTL").Single()), 1, 3600);
             Assert.DoesNotContain("Demo Pilot", handler.LastRequest.Headers.ToString());
             Assert.DoesNotContain("Demo Pilot", handler.RequestBodies.Last());
@@ -114,6 +124,73 @@ public sealed class WebPushTests
             Assert.True(WebUiAccess.Valid(token));
         }
         finally { DataPaths.Current = old; folder.Delete(true); }
+    }
+
+    [Fact]
+    public async Task IndependentDeadlinesHaveDistinctPushTopicsAndNotificationTags()
+    {
+        var old = DataPaths.Current;
+        var folder = Directory.CreateTempSubdirectory();
+        DataPaths.Root = folder.FullName;
+        try
+        {
+            using var receiver = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+            var point = receiver.ExportParameters(false).Q;
+            var subscription = Phone with { Keys = Phone.Keys with { P256dh = Base64Url.EncodeToString([4, .. point.X!, .. point.Y!]) } };
+            var token = WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone")!;
+            Assert.True(WebUiAccess.SetPush(token, subscription));
+            using var settings = new SettingsStore(null);
+            settings.Update(c => { c.WebUi = true; c.WebUiTailscale = true; });
+            using var handler = new MockHttpMessageHandler().Queue429(TimeSpan.Zero)
+                .QueueResponse(HttpStatusCode.Created).QueueResponse(HttpStatusCode.Created);
+            var messages = new List<(string Topic, string? Tag, string? Link)>();
+            handler.BeforeResponse = async (request, stop) =>
+            {
+                using var payload = Decrypt(await request.Content!.ReadAsByteArrayAsync(stop), subscription.Keys, receiver);
+                messages.Add((request.Headers.GetValues("Topic").Single(), payload.RootElement.GetProperty("tag").GetString(),
+                    payload.RootElement.GetProperty("link").GetString()));
+            };
+            using var http = new HttpClient(handler);
+            var ambient = new Ambient(NullLogger.Instance, http);
+            var voice = new SpeechService(settings, new ComputerOptions { DataPath = folder.FullName },
+                NullLogger<SpeechService>.Instance, ambient: ambient);
+            var now = DateTime.UtcNow;
+            var first = Deadline(123, "Pilot One");
+            var second = Deadline(456, "Pilot Two");
+            await voice.PushAlertAsync(first, null, default, () => true);
+            await voice.PushAlertAsync(second, null, default, () => true);
+            await voice.PushAlertAsync(first, null, default, () => true);
+            await voice.PushAlertAsync(second, null, default, () => true);
+
+            Assert.Equal(3, messages.Count);
+            Assert.Equal(messages[0], messages[1]);
+            Assert.Equal([first.Id!.Value.ToString("N"), first.Id.Value.ToString("N"), second.Id!.Value.ToString("N")],
+                messages.Select(m => m.Topic));
+            Assert.Equal(messages.Select(m => m.Topic), messages.Select(m => m.Tag));
+            Assert.Equal($"/#event={second.Id:N}", messages[2].Link);
+
+            Alert Deadline(long id, string pilot) => new(now, 1, "skills", "Training", Id: Guid.NewGuid(),
+                Delivery: new($"queue:{id}", 1, "Training ends", id, pilot, null, now, now.AddHours(1), now.AddHours(1),
+                    AwayAlerts.Deadlines, Deadline: now.AddHours(1)));
+        }
+        finally { DataPaths.Current = old; folder.Delete(true); }
+    }
+
+    private static JsonDocument Decrypt(byte[] record, PushKeys keys, ECDiffieHellman receiver)
+    {
+        var senderBytes = record[21..86];
+        using var sender = ECDiffieHellman.Create(WebPush.Point(senderBytes));
+        using var senderPublic = sender.PublicKey;
+        var prk = receiver.DeriveKeyFromHmac(senderPublic, HashAlgorithmName.SHA256, Base64Url.DecodeFromChars(keys.Auth), null, null);
+        byte[] info = [.. "WebPush: info\0"u8, .. Base64Url.DecodeFromChars(keys.P256dh), .. senderBytes];
+        var ikm = HKDF.Expand(HashAlgorithmName.SHA256, prk, 32, info);
+        var salt = record[..16];
+        var key = HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, 16, salt, "Content-Encoding: aes128gcm\0"u8.ToArray());
+        var nonce = HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, 12, salt, "Content-Encoding: nonce\0"u8.ToArray());
+        using var aes = new AesGcm(key, 16);
+        var plaintext = new byte[record.Length - 86 - 16];
+        aes.Decrypt(nonce, record.AsSpan(86, plaintext.Length), record.AsSpan(86 + plaintext.Length), plaintext);
+        return JsonDocument.Parse(plaintext.AsMemory(0, plaintext.Length - 1));
     }
 
     [Fact]

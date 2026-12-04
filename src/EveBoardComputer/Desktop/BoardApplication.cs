@@ -39,7 +39,8 @@ internal sealed class BoardApplication(IHost host) : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
         {
             var computer = host.Services.GetRequiredService<BoardComputer>();
-            _window = new BoardWindow(host.Services);
+            var quitting = false;
+            _window = new BoardWindow(host.Services, quit: Quit);
             lifetime.MainWindow = _window;
             var icon = BoardTray.LoadIcon(false);
             _window.Icon = icon;
@@ -47,7 +48,6 @@ internal sealed class BoardApplication(IHost host) : Application
             var mutedIcon = BoardTray.LoadIcon(true);
             var tray = new TrayIcon { Icon = icon, ToolTipText = "EVE Board Computer", Menu = menu, IsVisible = true };
             bool? muted = null;
-            var quitting = false;
             Action[] actions = [() => Reveal(), () => { Reveal(); _window.AnalyzeClipboard(); }, () => Reveal("Fights"),
                 ToggleMute, () => Reveal("Pair phone"), Quit];
             var labels = BoardTray.Labels(false);
@@ -92,9 +92,9 @@ internal sealed class BoardApplication(IHost host) : Application
 
             async void Quit()
             {
-                if (quitting) return;
+                if (quitting || _window is not { } window) return;
                 quitting = true;
-                await _window.StopAsync();
+                await window.StopAsync();
                 lifetime.Shutdown();
             }
             var log = host.Services.GetRequiredService<ILogger<DesktopNotifications>>();

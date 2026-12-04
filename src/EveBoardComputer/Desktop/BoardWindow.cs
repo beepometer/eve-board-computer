@@ -34,7 +34,7 @@ internal sealed partial class BoardWindow : Window
     private RoutePage? _route;
     private MissionPage? _mission;
 
-    internal BoardWindow(IServiceProvider services, string? sample = null, string page = "Ship")
+    internal BoardWindow(IServiceProvider services, string? sample = null, string page = "Ship", Action? quit = null)
     {
         Title = "EVE Board Computer";
         Width = 888; Height = 608; MinWidth = 868; MinHeight = 512;
@@ -54,7 +54,17 @@ internal sealed partial class BoardWindow : Window
         body.Children.Add(_banner);
         body.Children.Add(_notice);
         body.Children.Add(_host);
-        Content = Cells("132,*", new Border { Background = Surface, Padding = new Thickness(10, 18, 10, 0), Child = _rail }, body);
+        Control rail = _rail;
+        if (OperatingSystem.IsLinux())
+        {
+            var quitButton = BoardControls.Action("Quit", quit ?? Close);
+            quitButton.HorizontalAlignment = HorizontalAlignment.Stretch;
+            quitButton.Margin = new Thickness(0, 0, 0, 10);
+            DockPanel.SetDock(_rail, Dock.Top);
+            DockPanel.SetDock(quitButton, Dock.Bottom);
+            rail = new DockPanel { LastChildFill = false, Children = { _rail, quitButton } };
+        }
+        Content = Cells("132,*", new Border { Background = Surface, Padding = new Thickness(10, 18, 10, 0), Child = rail }, body);
         Navigate(page);
         if (!_data.Demo)
         {

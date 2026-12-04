@@ -8,6 +8,7 @@ internal interface ILoginSecretStore
 {
     byte[]? Read(bool allowInteraction);
     void Write(byte[] data, bool allowInteraction);
+    ILoginSecretStore Recovery(string fingerprint);
 }
 
 internal sealed class LoginSecretUnavailableException(int? status = null)
@@ -26,6 +27,8 @@ internal sealed class MacKeychain(string account, string service = MacKeychain.A
     private static readonly object InteractionLock = new();
     private readonly byte[] _service = Encoding.UTF8.GetBytes(service);
     private readonly byte[] _account = Encoding.UTF8.GetBytes(account);
+
+    public ILoginSecretStore Recovery(string fingerprint) => new MacKeychain($"{account}.{fingerprint}", service + ".recovery");
 
     public byte[]? Read(bool allowInteraction) => WithKeychain(allowInteraction, keychain =>
     {

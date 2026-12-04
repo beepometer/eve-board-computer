@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -28,6 +29,88 @@ public sealed class LoginSecretStoreTests : IDisposable
         Assert.Equal(Pilot.GrantId, Assert.Single(secure.Load()).GrantId);
         Assert.False(File.Exists(file.FilePath));
         Assert.Equal(Pilot.RefreshToken, Assert.Single(new TokenStore(Options, secrets).Load()).RefreshToken);
+    }
+
+    [Fact]
+    public void SigningInRecoversValidGrantsFromAMixedLoginFile()
+    {
+        var file = new TokenStore(Options, null);
+        var second = Pilot with { CharacterId = 44, Name = "Second pilot", GrantId = Guid.NewGuid() };
+        file.Upsert(Pilot);
+        file.Upsert(second with { GrantId = Guid.Empty });
+        var original = File.ReadAllBytes(file.FilePath);
+
+        var secrets = new FakeLoginSecrets();
+        var secure = new TokenStore(Options, secrets);
+        secure.Upsert(second);
+
+        Assert.Equal(new[] { Pilot.GrantId, second.GrantId }, secure.Load().Select(c => c.GrantId));
+        Assert.False(File.Exists(file.FilePath));
+        Assert.Equal(original, Assert.Single(secrets.Recoveries).Value.Read(allowInteraction: false));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CancelledSignInKeepsTheNewGrantOutOfKeychainRecovery(bool cancelDuringRecovery)
+    {
+        var file = new TokenStore(Options, null);
+        var signingIn = Pilot with { CharacterId = 44, GrantId = Guid.NewGuid() };
+        file.Upsert(Pilot);
+        file.Upsert(signingIn with { GrantId = Guid.Empty });
+        var original = File.ReadAllBytes(file.FilePath);
+
+        using var stop = new CancellationTokenSource();
+        var secrets = new FakeLoginSecrets();
+        var secure = new TokenStore(Options, secrets);
+        if (cancelDuringRecovery)
+        {
+            var archive = (FakeLoginSecrets)secrets.Recovery(Convert.ToHexString(SHA256.HashData(original)));
+            archive.BeforeRead = stop.Cancel;
+        }
+        else stop.Cancel();
+
+        var cached = false;
+        Assert.Throws<OperationCanceledException>(() => secure.SaveLogin(signingIn, () => cached = true, stop: stop.Token));
+        Assert.False(cached);
+
+        if (cancelDuringRecovery)
+        {
+            Assert.Equal(Pilot.GrantId, Assert.Single(secure.Load()).GrantId);
+            Assert.False(File.Exists(file.FilePath));
+            Assert.Equal(original, Assert.Single(secrets.Recoveries).Value.Read(allowInteraction: false));
+        }
+        else
+        {
+            Assert.Equal(original, File.ReadAllBytes(file.FilePath));
+            Assert.Empty(secrets.Recoveries);
+            Assert.Null(secrets.Read(allowInteraction: false));
+        }
+    }
+
+    [Fact]
+    public void ReadingValidKeychainLoginsArchivesTheMalformedFileAndReportsRecovery()
+    {
+        var secrets = new FakeLoginSecrets();
+        var secure = new TokenStore(Options, secrets);
+        secure.Upsert(Pilot);
+        var malformed = """[{"RefreshToken":"recoverable-test-token"},"""u8.ToArray();
+        File.WriteAllBytes(secure.FilePath, malformed);
+        var archive = Assert.IsType<FakeLoginSecrets>(secrets.Recovery(Convert.ToHexString(SHA256.HashData(malformed))));
+        archive.CorruptReadBack = true;
+
+        Assert.True(secure.Read().SecretUnavailable);
+        Assert.Equal(malformed, File.ReadAllBytes(secure.FilePath));
+
+        archive.CorruptReadBack = false;
+        var snapshot = secure.Read();
+        var updated = Pilot with { RefreshToken = "rotated-test-token" };
+        Assert.True(secure.TrySaveRefresh(Pilot, updated, () => { }));
+        Assert.Equal(Pilot.RefreshToken, Assert.Single(snapshot.Characters).RefreshToken);
+        Assert.Contains("saved in Keychain", snapshot.Recovery);
+        Assert.Equal(updated.RefreshToken, Assert.Single(secure.Load()).RefreshToken);
+        Assert.Empty(_root.GetFiles());
+        Assert.Equal(malformed, Assert.Single(secrets.Recoveries).Value.Read(allowInteraction: false));
     }
 
     [Fact]
@@ -83,10 +166,37 @@ public sealed class LoginSecretStoreTests : IDisposable
     }
 
     [Fact]
+    public void ProfileAccountsRespectPathCase()
+    {
+        var accounts = new Dictionary<string, FakeLoginSecrets>();
+        ILoginSecretStore Open(string account)
+        {
+            if (!accounts.TryGetValue(account, out var store)) accounts.Add(account, store = new());
+            return store;
+        }
+        SsoOptions Profile(string name) => new() { TokenFile = Path.Combine(_root.FullName, name, "tokens.json") };
+        var first = new TokenStore(Profile("Pilot"), null, Open);
+        var second = new TokenStore(Profile("pilot"), null, Open);
+        new TokenStore(Profile("Pilot"), null).Upsert(Pilot);
+        var imported = first.Read();
+        Assert.Null(imported.Recovery);
+        Assert.Single(imported.Characters);
+        Assert.False(File.Exists(first.FilePath));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(Pilot.RefreshToken, Assert.Single(second.Load()).RefreshToken);
+            return;
+        }
+        Assert.Empty(second.Load());
+        second.Upsert(Pilot with { RefreshToken = "other-throwaway-token" });
+        Assert.True(second.Remove(Pilot.CharacterId));
+        Assert.Equal(Pilot.RefreshToken, Assert.Single(first.Load()).RefreshToken);
+    }
+
+    [MacKeychainFact]
     public void RealMacKeychainRoundTripUsesAThrowawayService()
     {
-        if (!OperatingSystem.IsMacOS() || Environment.GetEnvironmentVariable("EVEBC_TEST_KEYCHAIN") != "1") return;
-
+        if (!OperatingSystem.IsMacOS()) throw new PlatformNotSupportedException();
         var keychain = new MacKeychain("test-login", $"{MacKeychain.AppService}.test.{Guid.NewGuid():N}");
         try
         {
@@ -124,15 +234,33 @@ public sealed class LoginSecretStoreTests : IDisposable
     public void Dispose() => _root.Delete(recursive: true);
 }
 
+internal sealed class MacKeychainFactAttribute : FactAttribute
+{
+    public MacKeychainFactAttribute()
+    {
+        if (!OperatingSystem.IsMacOS()) Skip = "Requires macOS Keychain.";
+        else if (Environment.GetEnvironmentVariable("EVEBC_TEST_KEYCHAIN") != "1") Skip = "Set EVEBC_TEST_KEYCHAIN=1 with an unlocked Keychain.";
+    }
+}
+
 internal sealed class FakeLoginSecrets : ILoginSecretStore
 {
     private byte[]? _data;
     internal bool Denied { get; set; }
     internal bool CorruptReadBack { get; set; }
+    internal Action? BeforeRead { get; set; }
+    internal Dictionary<string, FakeLoginSecrets> Recoveries { get; } = new();
+
+    public ILoginSecretStore Recovery(string fingerprint)
+    {
+        if (!Recoveries.TryGetValue(fingerprint, out var store)) Recoveries.Add(fingerprint, store = new());
+        return store;
+    }
 
     public byte[]? Read(bool allowInteraction)
     {
         if (Denied) throw new LoginSecretUnavailableException();
+        BeforeRead?.Invoke();
         return CorruptReadBack && _data is not null ? "[]"u8.ToArray() : _data?.ToArray();
     }
 

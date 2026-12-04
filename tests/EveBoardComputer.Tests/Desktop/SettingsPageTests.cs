@@ -78,6 +78,32 @@ public sealed class SettingsPageTests
     });
 
     [Fact]
+    public async Task AppLogOpensFromTheApplicationRootWithSeparateComputerData()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopBoardTests));
+        await session.Dispatch(() =>
+        {
+            using var temp = new TempData();
+            var paths = new DataPathOptions(temp.Folder.FullName);
+            using var replay = new ReplayEngine(Now, new(), configure: b => b.AddWebUi().Services.AddSingleton(paths));
+            var data = new BoardData(replay.Services, "settings-diagnostics-ready");
+            Assert.NotEqual(paths.Root, data.Computer.DataFolder);
+            var window = new Window();
+            var context = new SettingsContext(data, window, _ => { }, _ => { }, _ => { }, CancellationToken.None);
+            var opened = new List<string>();
+            window.Content = new DiagnosticsPage(context, opened.Add).View;
+            window.Show();
+            try
+            {
+                Click(window, "App log");
+                Click(window, "Data folder");
+                Assert.Equal(new[] { Path.Combine(paths.Root, "app.log"), data.Computer.DataFolder }, opened);
+            }
+            finally { window.Close(); }
+        }, CancellationToken.None);
+    }
+
+    [Fact]
     public Task VoiceCommandsShowTheConfiguredWindowsHotkey() => OnBoard("settings-alerts-voice-commands", window =>
     {
         var toggle = Assert.Single(window.GetVisualDescendants().OfType<CheckBox>(),

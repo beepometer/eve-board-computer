@@ -45,6 +45,16 @@ public sealed class DistributionTests
     }
 
     [Fact]
+    public void MacCiEnablesTheNativeKeychainTest()
+    {
+        var mac = Job(File.ReadAllLines(Fixture("ci.yml")), "macos-tests");
+        var testStep = Array.FindIndex(mac, line => line.Contains("Get-TestData.sh dotnet test", StringComparison.Ordinal));
+        Assert.True(testStep >= 0);
+        var start = Array.FindLastIndex(mac, testStep, line => line.StartsWith("      - ", StringComparison.Ordinal));
+        Assert.Contains("          EVEBC_TEST_KEYCHAIN: '1'", mac[start..testStep]);
+    }
+
+    [Fact]
     public void BundleDeclaresTheDistributedBinaryLicense()
     {
         using var manifest = JsonDocument.Parse(File.ReadAllText(Fixture("mcpb-manifest.json")));

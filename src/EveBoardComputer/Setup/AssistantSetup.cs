@@ -8,8 +8,17 @@ internal static class AssistantSetup
 
     internal sealed record Command(string Executable, string[] Arguments, bool Windows)
     {
-        internal string ShellText => string.Join(' ', new[] { Executable }.Concat(Arguments).Select((arg, i) =>
-            i > 0 && arg == "--mcp" ? arg : Windows ? $"\"{arg}\"" : "'" + arg.Replace("'", "'\\''") + "'"));
+        internal string ShellText
+        {
+            get
+            {
+                var parts = new[] { Executable }.Concat(Arguments);
+                return Windows
+                    ? "& " + string.Join(' ', parts.Select(arg => "'" + arg.Replace("'", "''") + "'"))
+                    : string.Join(' ', parts.Select((arg, i) =>
+                        i > 0 && arg == "--mcp" ? arg : "'" + arg.Replace("'", "'\\''") + "'"));
+            }
+        }
     }
 
     internal static Command CurrentCommand() => ForLaunch(OperatingSystem.IsWindows(), Environment.ProcessPath!,
