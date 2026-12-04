@@ -21,7 +21,7 @@ Use CCP's official ESI for in-game features such as setting and updating waypoin
 ## App modes
 
 - On Windows, double-click the executable or pass `--tray` to open the tray. Use the adjacent `eve-board-computer-mcp.exe` for MCP over stdio.
-- On macOS, use `dotnet /absolute/path/to/eve-board-computer.dll --mcp` for MCP and `--pair-phone` to pair with a running engine. With no mode flag, an interactive terminal starts the engine and redirected stdin selects MCP. [Mac quick start](README.md#mac-quick-start)
+- On macOS, use `dotnet /absolute/path/to/eve-board-computer.dll --mcp` for MCP and `--pair-phone` to pair with a running engine. With no mode flag, an interactive terminal starts the engine and redirected stdin selects MCP. [macOS setup](docs/mac.md)
 - Use `--computer` to start the headless engine. The active engine writes `computer.json`. MCP connects to it or starts it on demand.
 
 ## Screenshots
