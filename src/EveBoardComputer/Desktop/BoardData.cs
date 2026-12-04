@@ -22,16 +22,16 @@ internal sealed class BoardData(IServiceProvider services, string? sample)
     internal bool Multibox => Sample is "ship-multibox" or "ship-pilot-picker-open" or "route-multibox";
     internal IReadOnlyList<StoredCharacter> Pilots => Demo
         ? Sample!.StartsWith("first-run", StringComparison.Ordinal) || Sample is "trading-signed-out" or "route-public"
-            || BoardSample.SettingsSignedOut(Sample) ? [] : BoardSample.Pilots(Now, Multibox)
+            || BoardSample.SettingsSignedOut(Sample) ? [] : BoardSample.Pilots(Now, Multibox, BoardSample.LimitedAccess(Sample))
         : Roster.Current?.Characters ?? [];
     internal StoredCharacter? Pilot => Pilots.FirstOrDefault(p => string.Equals(p.Name, Computer.Config.Character, StringComparison.OrdinalIgnoreCase)) ?? Pilots.FirstOrDefault();
 
-    private bool FullInbox => Sample is "timers-inbox" or "timers-contract" or "timers-contract-partial" or "timers-contract-expired";
+    private bool FullInbox => Sample is "timers-inbox" or "timers-limited-access" or "timers-contract" or "timers-contract-partial" or "timers-contract-expired";
     internal bool BoardEnabled => Computer.Config.Enabled;
     internal bool ChecksEnabled => Computer.Config.Watchers;
     private bool Checking => BoardEnabled && ChecksEnabled;
 
-    internal WatchersFeature.PilotDeadlines[] Deadlines => Demo ? Checking ? BoardSample.Deadlines(Now, FullInbox) : []
+    internal WatchersFeature.PilotDeadlines[] Deadlines => Demo ? Checking ? BoardSample.Deadlines(Now, FullInbox, BoardSample.LimitedAccess(Sample)) : []
         : Computer.Feature<WatchersFeature>()?.Deadlines() ?? [];
     internal WatchersFeature.TradingInboxPilot[] Orders => Demo
         ? !Checking ? [] : Sample!.StartsWith("timers", StringComparison.Ordinal) ? BoardSample.TimerOrders(Now)
