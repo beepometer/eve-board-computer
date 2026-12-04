@@ -18,13 +18,6 @@ internal static partial class BoardSample
         return names.Select((name, i) => new StoredCharacter(i + 1, name, "", [], now)).ToArray();
     }
 
-    internal static FightReview[] Fights(DateTime now) =>
-    [
-        WebUiDemo.Detail<FightReview>("fight", now),
-        WebUiDemo.Detail<FightReview>("fight-partial", now.AddMinutes(-18)) with { System = "Vard" },
-        WebUiDemo.Detail<FightReview>("loss", now)
-    ];
-
     internal static WatchersFeature.TradingInboxPilot[] TradingChecks(DateTimeOffset now, bool singleOrder = false)
     {
         WatchersFeature.TradingInboxPilot[] checks =

@@ -8,7 +8,7 @@ using static EveBoardComputer.Desktop.BoardControls;
 
 namespace EveBoardComputer.Desktop;
 
-internal sealed class BoardWindow : Window
+internal sealed partial class BoardWindow : Window
 {
     private static readonly string[] Destinations = ["Ship", "Route", "Scans", "Fights", "Trading", "Timers", "Settings"];
     private readonly BoardData _data;
@@ -57,12 +57,12 @@ internal sealed class BoardWindow : Window
     public void OpenRoute(string? origin, string? destination, RouteOptions? options = null)
     {
         _routeDraft.Open(origin, destination, options ?? new());
-        Navigate("Route", reopenRoute: true);
+        Navigate("Route", null, null, reopenRoute: true);
     }
 
-    internal void Navigate(string page) => Navigate(page, reopenRoute: false);
+    internal void Navigate(string page) => Navigate(page, null, null);
 
-    private void Navigate(string page, bool reopenRoute)
+    private void Navigate(string page, (long Pilot, long Order)? order, string? review, bool reopenRoute = false)
     {
         var mission = page == "Mission";
         if (!reopenRoute && (page == "Route" && _route is not null || mission && _mission is not null))
@@ -80,12 +80,14 @@ internal sealed class BoardWindow : Window
         _page = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var orderExceptions = page == "Order exceptions";
         if (orderExceptions) page = "Trading";
-        var section = page == "Assistant" ? "Assistant" : "Phone";
+        var section = page is "Characters" or "Assistant" ? page : "Phone";
         var pairing = page == "Pair phone";
-        if (page == "Assistant" || pairing) page = "Settings";
+        if (page is "Characters" or "Assistant" || pairing) page = "Settings";
         _destination = page;
         _phone?.Dispose();
         _phone = null;
+        _scans = null;
+        _timers = null;
         _refresh = null;
         Feedback(null);
         var token = _page.Token;
@@ -108,17 +110,28 @@ internal sealed class BoardWindow : Window
                 _refresh = _route.Refresh;
                 break;
             case "Trading":
-                var orders = new OrdersPage(_data, Run, this, token, orderExceptions);
+                var orders = new OrdersPage(_data, Run, this, token, orderExceptions, order);
                 content = orders.View;
                 _refresh = orders.Refresh;
                 break;
             case "Fights":
-                var fights = new FightsPage(_data, this, Run);
+                var fights = new FightsPage(_data, this, Run, FlightFeedback, token, review);
                 content = fights.View;
                 _refresh = fights.Refresh;
                 break;
+            case "Scans":
+                _scans = new ScansPage(_data, this, Run, FlightFeedback, token);
+                content = _scans.View;
+                _refresh = _scans.Refresh;
+                break;
+            case "Timers":
+                _timers = new TimersPage(_data, this, Navigate, (pilot, id) => Navigate("Trading", (pilot, id), null),
+                    id => Navigate("Fights", null, id), Run, FlightFeedback, token);
+                content = _timers.View;
+                _refresh = _timers.Refresh;
+                break;
             case "Settings":
-                _phone = new PhonePage(_data, this, Run, token, section);
+                _phone = new PhonePage(_data, this, Run, token, section, FlightFeedback);
                 content = _phone.View;
                 _refresh = _phone.Refresh;
                 break;
@@ -190,6 +203,7 @@ internal sealed class BoardWindow : Window
 
     private void Feedback(string? message)
     {
+        _notice.Foreground = Warn;
         _notice.Text = message;
         _notice.IsVisible = !string.IsNullOrEmpty(message);
     }
