@@ -18,7 +18,7 @@ public sealed class SsoOptions
     /// <summary>Must match the application's callback URL: http://localhost:{port}/callback.</summary>
     public int CallbackPort { get; set; } = 8642;
 
-    /// <summary>Space-separated sign-in scopes. Default: the read scope set.</summary>
+    /// <summary>Space-separated scopes for assistant sign-in. Defaults to the read scope set.</summary>
     public string? Scopes { get; set; }
 
     /// <summary>Refresh token file. Default: <see cref="DataPaths.Tokens"/>.</summary>
@@ -109,6 +109,7 @@ public sealed class EveSsoService
     private readonly HttpClient _http;
     private readonly ILogger<EveSsoService> _logger;
     private readonly TimeProvider _time;
+    private readonly Func<string, bool> _openBrowser;
 
     private sealed record Access(EsiAuth Auth, DateTimeOffset Expires, CancellationTokenSource Retirement);
     private readonly Dictionary<long, Access> _accessTokens = new();
@@ -119,12 +120,17 @@ public sealed class EveSsoService
     private PendingLogin? _pending;
 
     public EveSsoService(SsoOptions options, TokenStore store, HttpClient http, ILogger<EveSsoService> logger, TimeProvider? time = null)
+        : this(options, store, http, logger, time, null) { }
+
+    internal EveSsoService(SsoOptions options, TokenStore store, HttpClient http, ILogger<EveSsoService> logger,
+        TimeProvider? time, Func<string, bool>? openBrowser)
     {
         _options = options;
         _store = store;
         _http = http;
         _logger = logger;
         _time = time ?? TimeProvider.System;
+        _openBrowser = openBrowser ?? TryOpenBrowser;
     }
 
     public bool Configured => !string.IsNullOrWhiteSpace(_options.ClientId);
@@ -205,7 +211,7 @@ public sealed class EveSsoService
             var completion = RunCallbackAsync(listener, state, verifier, characterId, requested, grant);
             _pending = new PendingLogin(url, characterId, grant, requested, listener, completion);
 
-            var opened = openBrowser && TryOpenBrowser(url);
+            var opened = openBrowser && _openBrowser(url);
             return (url, completion, opened);
         }
     }

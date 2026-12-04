@@ -1,7 +1,6 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Modules;
-using EveBoardComputer.Services;
 
 namespace EveBoardComputer.Desktop;
 
@@ -14,8 +13,8 @@ internal static partial class BoardSample
 
     internal static StoredCharacter[] SettingsCharacters(string? sample, DateTime now) =>
         SettingsSignedOut(sample) || sample == "trading-signed-out" || sample?.StartsWith("first-run", StringComparison.Ordinal) == true ? [] :
-        [.. Pilots(now).Select(p => p with { Scopes = [TradingOrderService.OrdersScope] }),
-            new(3, "Demo Scout", "", SsoOptions.DefaultScopes.ToList(), now)];
+        [.. Pilots(now, limitedAccess: LimitedAccess(sample)),
+            new(3, "Demo Scout", "", (LimitedAccess(sample) ? SsoOptions.DefaultScopes : BoardSignIn.Scopes).ToList(), now)];
 
     internal static ComputerConfig SettingsAlerts(string? sample)
         => sample is "settings-alerts-ntfy" or "settings-alerts-muted" or "settings-alerts-enabled"

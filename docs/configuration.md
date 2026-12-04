@@ -2,6 +2,12 @@
 
 The desktop board hosts the engine on Windows, macOS and Linux. Open **Settings** to configure characters, phone access, alerts and assistants. For headless use, start the executable with `--computer`. An MCP client uses `--mcp` or the Windows MCP launcher.
 
+## EVE sign-in
+
+Choose **Connect EVE** from Setup or Characters, or **Add character** for an alt. A board sign-in requests the full character-data scope set, waypoint access for **Set destination & watch**, and permission to open orders and contracts in EVE. Use **Data access** in Characters to add these permissions to a linked character. The board can also ask for a missing waypoint or open-window permission when you use the action.
+
+An assistant's `eve_auth_login` requests the character-data scopes by default. Set `EveSso__Scopes` to a space-separated list to override its default. For a linked character, an explicit scope request adds that scope and its dependencies to existing grants. Use `scope="read"` to add the full character-data set. Fitting writes, mail sends and organization, contact writes, fleet writes, and calendar responses are granted separately from board sign-in. [Security](../SECURITY.md)
+
 ## EVE logs
 
 In **Settings → Diagnostics**, the **Combat logs** row shows whether the board found your logs. Hover over a missing-folder status to see the path it tried. The default is `Documents/EVE/logs` on Windows and `~/Documents/EVE/logs` on macOS. Linux also searches Steam and common Wine prefixes. [Linux discovery](linux.md#eve-logs)

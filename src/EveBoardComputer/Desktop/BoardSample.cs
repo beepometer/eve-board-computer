@@ -12,10 +12,15 @@ internal static partial class BoardSample
     internal static readonly (string Url, string Kind)[] Networks =
         [("http://192.168.1.4:8790", "local network"), ("http://100.64.0.10:8790", "Tailscale")];
 
-    internal static StoredCharacter[] Pilots(DateTimeOffset now, bool multibox = false)
+    internal static bool LimitedAccess(string? sample) => sample is "settings-characters-limited-access" or "timers-limited-access";
+
+    internal static StoredCharacter[] Pilots(DateTimeOffset now, bool multibox = false, bool limitedAccess = false)
     {
         string[] names = multibox ? ["Demo Pilot", "Demo Trader", "Demo Scout", "Demo Hauler"] : ["Demo Pilot", "Demo Trader"];
-        return names.Select((name, i) => new StoredCharacter(i + 1, name, "", [], now)).ToArray();
+        return names.Select((name, i) => new StoredCharacter(i + 1, name, "",
+            limitedAccess && i == 1
+                ? SsoOptions.DefaultReadScopes.Where(scope => scope != "esi-planets.manage_planets.v1").ToList()
+                : BoardSignIn.Scopes.ToList(), now)).ToArray();
     }
 
     internal static WatchersFeature.TradingInboxPilot[] TradingChecks(DateTimeOffset now, bool singleOrder = false)
@@ -32,12 +37,15 @@ internal static partial class BoardSample
         return singleOrder ? [checks[1]] : checks;
     }
 
-    internal static WatchersFeature.PilotDeadlines[] Deadlines(DateTime now, bool fullInbox = false)
+    internal static WatchersFeature.PilotDeadlines[] Deadlines(DateTime now, bool fullInbox = false, bool limitedAccess = false)
     {
         WatchersFeature.Deadline[] idle = fullInbox
             ? [new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")] : [];
         WatchersFeature.DeadlineCheck[] industry = fullInbox
             ? [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)])] : [];
+        WatchersFeature.DeadlineCheck pi = limitedAccess
+            ? new("PI", default, null, "permission_required", [])
+            : new("PI", now, now, "ready", []);
         return
         [
             new(1, "Demo Pilot", [new("Skills", now, now, "ready", [new("training", now.AddHours(6))]),
@@ -45,8 +53,7 @@ internal static partial class BoardSample
             new(2, "Demo Trader", [.. industry,
                 new("Contracts", now, now, "ready", [new("contract_due", now.AddMinutes(48), Subject: "Jita delivery")]),
                 new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
-                new("Skills", now, now.AddMinutes(-42), "stale", []),
-                new("PI", default, null, "permission_required", [])])
+                new("Skills", now, now.AddMinutes(-42), "stale", []), pi])
         ];
     }
 
