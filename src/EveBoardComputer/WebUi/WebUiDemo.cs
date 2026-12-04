@@ -62,6 +62,12 @@ internal static class WebUiDemo
         new("web-event", "event"),
         new("web-event-tackle", "event-tackle"),
         new("web-offline", "offline"),
+        new("web-push-off", "push-off"),
+        new("web-push-on", "push-on"),
+        new("web-push-blocked", "push-blocked"),
+        new("web-push-retry", "push-retry"),
+        new("web-push-unavailable", "push-unavailable"),
+        new("web-push-install", "push-install"),
         new("web-pair", "pair"),
     ];
 
@@ -138,6 +144,14 @@ internal static class WebUiDemo
         {
             await using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui/index.html")!;
             var html = await new StreamReader(stream).ReadToEndAsync();
+            var bell = scenario switch
+            {
+                "push-off" => "off", "push-on" => "on", "push-blocked" => "blocked:Blocked",
+                "push-retry" => "off:Retry", "push-unavailable" => "blocked:Unavailable",
+                "push-install" => "install:Add to Home Screen", _ => null
+            };
+            if (bell is not null)
+                html = html.Replace("id=\"push-bell\"", $"id=\"push-bell\" data-preview=\"{bell}\"");
             var revealSelector = scenario switch
             {
                 "reroute-stopped" => ".stop",
