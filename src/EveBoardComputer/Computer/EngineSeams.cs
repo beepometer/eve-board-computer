@@ -36,12 +36,21 @@ public interface IEveKillStream
     Task<long?> HeadAsync(CancellationToken ct);
 }
 
+internal interface IEveKillRouteHistory
+{
+    Task<IReadOnlyList<LiveKill>> SearchAsync(long[] systems, DateTime from, DateTime through, CancellationToken ct);
+}
+
 public interface IKillmailStream
 {
     Task<IReadOnlyList<LiveKill>> PollAsync(string queueId, CancellationToken ct);
 }
 
-public sealed record KillFeedHead(long Sequence, DateTime? CompleteThrough = null);
+public sealed record KillFeedHead(long Sequence, DateTime? CompleteThrough = null)
+{
+    // R2Z2 advertises an existing file to consume, before the end of the feed.
+    internal long? FirstFile { get; init; }
+}
 public sealed record EveKillEntry(long Sequence, LiveKill? Kill);
 public sealed record EveKillPage(long Head, IReadOnlyList<EveKillEntry> Entries, DateTime? CompleteThrough = null)
 {
@@ -92,7 +101,12 @@ public interface ILogSources
 /// <summary>The live feed from zKillboard.</summary>
 public sealed class ZkillKillFeed(ZkillClient zkill) : IKillFeed
 {
-    public async Task<KillFeedHead> LiveSequenceAsync(CancellationToken ct) => new(await zkill.LiveSequenceAsync(ct));
+    public async Task<KillFeedHead> LiveSequenceAsync(CancellationToken ct)
+    {
+        var sequence = await zkill.LiveSequenceAsync(ct);
+        return new(sequence) { FirstFile = sequence };
+    }
+
     public Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct) => zkill.LiveKillAsync(sequence, ct);
 }
 

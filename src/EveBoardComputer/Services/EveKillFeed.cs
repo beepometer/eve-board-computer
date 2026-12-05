@@ -9,9 +9,10 @@ using EveBoardComputer.Models;
 namespace EveBoardComputer.Services;
 
 /// <summary>The public cursor-based feed at https://api.eve-kill.com/.</summary>
-internal sealed class EveKillFeed(HttpClient http, TimeProvider time) : IEveKillFeed, IEveKillStream
+internal sealed partial class EveKillFeed(HttpClient http, TimeProvider time) : IEveKillFeed, IEveKillStream, IEveKillRouteHistory
 {
-    private const string Base = "https://api.eve-kill.com/api/feed";
+    private const string Api = "https://api.eve-kill.com/api";
+    private const string Base = Api + "/feed";
 
     public async IAsyncEnumerable<EveKillEntry> ReadAsync(long after, Action connected,
         [EnumeratorCancellation] CancellationToken ct)

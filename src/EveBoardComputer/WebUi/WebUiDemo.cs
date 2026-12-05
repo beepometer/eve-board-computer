@@ -43,6 +43,7 @@ internal static class WebUiDemo
         new("web-route-off-route", "route-off-route"),
         new("web-route-unavailable", "route-unavailable"),
         new("web-route-blind", "route-blind"),
+        new("web-route-station", "route-station"),
         new("web-tackled", "tackled"),
         new("web-tackled-point", "tackled-point"),
         new("web-tackled-gate-kill", "tackled-gate-kill"),

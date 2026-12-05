@@ -56,7 +56,7 @@ public sealed class KillfeedTests
         replay.Feed.Publish(Kill(1, Start));
         replay.Feed.Publish(Kill(2, Start));
         replay.Feed.ExpiredEntries = 1;
-        replay.Time.Advance(TimeSpan.FromDays(2));
+        replay.Time.Advance(TimeSpan.FromMinutes(30));
 
         var resumed = Restart(replay);
         for (var i = 0; i < 5; i++)
@@ -76,7 +76,7 @@ public sealed class KillfeedTests
         var after = Restart(replay);
         Assert.Equal(TimeSpan.Zero, await after.StepAsync(default));
         Assert.Equal(3, Assert.Single(after.Threats.Recent(Start)).KillmailId);
-        Assert.Null(after.CoveredThrough(ReplayEngine.Tama, Start));
+        Assert.Equal(Start, after.CoveredThrough(ReplayEngine.Tama, Start));
         Assert.Equal(TimeSpan.FromSeconds(30), await after.StepAsync(default));
         Assert.Equal(now, after.CoveredThrough(ReplayEngine.Tama, now.AddSeconds(-30)));
     }

@@ -224,7 +224,7 @@ public sealed class ZkillLiveTests
                     _ => Json("""{"sequence":107}""")
                 };
             }
-            if (file == "101" && firstEntry)
+            if (file == "100" && firstEntry)
             {
                 firstEntry = false;
                 return Throttle(new RetryConditionHeaderValue(time.GetUtcNow().AddSeconds(30)));
@@ -259,8 +259,8 @@ public sealed class ZkillLiveTests
             Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
             time.Advance(TimeSpan.FromMilliseconds(100));
         }
-        Assert.Equal([101L, 102, 103], seen);
-        Assert.Equal(["sequence", "sequence", "101", "101", "102", "103"], handler.Requests.Select(r => r.Path));
+        Assert.Equal([100L, 101, 102], seen);
+        Assert.Equal(["sequence", "sequence", "100", "100", "101", "102"], handler.Requests.Select(r => r.Path));
     }
 
     [Theory]
@@ -296,9 +296,12 @@ public sealed class ZkillLiveTests
             replay.Get<AlertBus>(), replay.Pilot, NullLogger<KillfeedFeature>.Instance, time);
         var seen = new List<long>();
         feature.KillSeen += kill => seen.Add(kill.KillmailId);
+        Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
+        time.Advance(TimeSpan.FromMilliseconds(100));
         Assert.Equal(TimeSpan.FromSeconds(6), await feature.StepAsync(default));
         var before = feature.Diagnostics().R2z2;
         Assert.Equal("Live", before.State);
+        Assert.Equal(["sequence", "100", "101"], handler.Requests.Select(r => r.Path));
 
         pause = true;
         time.Advance(TimeSpan.FromSeconds(6));
@@ -310,10 +313,10 @@ public sealed class ZkillLiveTests
 
         Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
         Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
-        Assert.Equal(before with { State = "Catching up", Arrivals = new(2, null) }, feature.Diagnostics().R2z2);
+        Assert.Equal(before with { State = "Catching up", Arrivals = new(3, null) }, feature.Diagnostics().R2z2);
         Assert.Equal(TimeSpan.FromSeconds(6), await feature.StepAsync(default));
-        Assert.Equal([101L, 102L], seen);
-        Assert.Equal(["sequence", "101", "101", "101", "102", "103", "sequence"], handler.Requests.Select(r => r.Path));
+        Assert.Equal([100L, 101L, 102L], seen);
+        Assert.Equal(["sequence", "100", "101", "101", "101", "102", "103", "sequence"], handler.Requests.Select(r => r.Path));
         Assert.Equal("Live", feature.Diagnostics().R2z2.State);
         Assert.Null(feature.Diagnostics().R2z2.Through);
         Assert.Null(feature.CoveredThrough(ReplayEngine.Tama, Now));

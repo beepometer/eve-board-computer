@@ -81,7 +81,7 @@ public sealed class ZkillClient : IKillHistory
                 cache.Remove(extra);
     }
 
-    /// <summary>R2Z2 live feed: the newest sequence number.</summary>
+    /// <summary>R2Z2 live feed: the advertised starting file, updated in batches.</summary>
     public async Task<long> LiveSequenceAsync(CancellationToken ct)
     {
         using var response = await GetLiveAsync("sequence", ct);
@@ -110,7 +110,7 @@ public sealed class ZkillClient : IKillHistory
         try
         {
             var now = _time.GetUtcNow();
-            if (_liveRetryAt > now) throw new ZkillBusyException(_liveBusyStatus, _liveRetryAt - now);
+            if (_liveRetryAt > now) throw new ZkillBusyException(_liveBusyStatus, _liveRetryAt - now, file);
 
             // Both R2Z2 files share the 15 requests/sec/IP limit.
             var wait = _liveLast.AddMilliseconds(100) - now;
@@ -119,7 +119,7 @@ public sealed class ZkillClient : IKillHistory
             var response = await _http.GetAsync($"https://r2z2.zkillboard.com/ephemeral/{file}.json", ct);
             try
             {
-                ThrowIfBusy(response);
+                ThrowIfBusy(response, file);
                 return response;
             }
             catch (ZkillBusyException busy)
@@ -140,11 +140,11 @@ public sealed class ZkillClient : IKillHistory
     }
 
     /// <summary>Throttled or the service is struggling: the caller must back off, not move on.</summary>
-    private void ThrowIfBusy(HttpResponseMessage response)
+    private void ThrowIfBusy(HttpResponseMessage response, string? file = null)
     {
         if ((int)response.StatusCode is 403 or 420 or 429 || (int)response.StatusCode >= 500)
             throw new ZkillBusyException((int)response.StatusCode, response.Headers.RetryAfter?.Delta
-                ?? (response.Headers.RetryAfter?.Date is { } d ? d - _time.GetUtcNow() : null));
+                ?? (response.Headers.RetryAfter?.Date is { } d ? d - _time.GetUtcNow() : null), file);
     }
 
     /// <summary>
@@ -508,8 +508,9 @@ public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPar
 }
 
 /// <summary>zKillboard said "slow down" (429/403/420) or is failing (5xx); RetryAfter when it said how long.</summary>
-public sealed class ZkillBusyException(int status, TimeSpan? retryAfter)
-    : UpstreamUnavailableException("zKillboard", $"zKillboard is busy right now ({status}); try again in a minute.", status, retryAfter)
+public sealed class ZkillBusyException(int status, TimeSpan? retryAfter, string? file = null)
+    : UpstreamUnavailableException("zKillboard", file is null ? $"zKillboard is busy right now ({status}); try again in a minute."
+        : $"GET /ephemeral/{file}.json returned {status}.", status, retryAfter)
 {
     public new int Status => status;
 }

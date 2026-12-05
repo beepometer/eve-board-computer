@@ -50,6 +50,23 @@
         "Gates": []
       }
     },
+    "route-station": {
+      "System": "Sujarento",
+      "Route": {
+        "Destination": "Dodixie",
+        "State": "watching",
+        "JumpsLeft": 7,
+        "Gates": [
+          {"System": "Onatoh", "State": "no_kills", "Checked": true},
+          {"System": "Tannolen", "State": "no_kills", "Checked": true},
+          {"System": "Tierijev", "State": "no_kills", "Checked": true},
+          {"System": "Chantrousse", "State": "no_kills", "Checked": true},
+          {"System": "Ourapheh", "State": "no_kills", "Checked": true},
+          {"System": "Botane", "State": "no_kills", "Checked": true},
+          {"System": "Dodixie", "State": "no_kills", "Checked": true}
+        ]
+      }
+    },
     "route-blind": {
       "System": "Dodixie",
       "Cue": {"Title": "Not watching", "Text": "No coverage"},
