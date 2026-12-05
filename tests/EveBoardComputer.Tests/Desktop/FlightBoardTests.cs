@@ -264,7 +264,7 @@ public sealed class FlightBoardTests
             toggle.IsChecked = true;
             Assert.DoesNotContain("Deadlines", Labels(window));
             window.OpenEvent(computer.Recent(1)[0]);
-            Assert.Contains("Scrambled", Labels(window));
+            Assert.Contains("Tackled", Labels(window));
             Assert.Contains("Hostile Pilot · Demo Ship", Labels(window));
             Assert.Equal("Timers, selected, 3 to review", Rail(window, "Timers"));
             Click(Button(window, "‹ Timers"));
@@ -365,7 +365,7 @@ public sealed class FlightBoardTests
         Click(Button(window, "Details"));
         window.UpdateLayout();
         Assert.Contains("Timers, selected", Rail(window, "Timers"));
-        Assert.Contains("Likely gate camp", Labels(window));
+        Assert.Contains("Camp ahead", Labels(window));
         Assert.Contains("Event", Labels(window));
     });
 
@@ -452,7 +452,7 @@ public sealed class FlightBoardTests
         var cue = BoardSample.Reroute(sample);
         var notice = BoardNotice.From(cue);
         var body = (StackPanel)notice.Card(() => { }, () => { }).Child!;
-        Assert.Equal(cue.Title, ((TextBlock)((Grid)body.Children[0]).Children[0]).Text);
+        Assert.Equal("Camp ahead", ((TextBlock)((Grid)body.Children[0]).Children[0]).Text);
         Assert.Equal(cue.Reason, ((TextBlock)body.Children[1]).Text);
         Assert.StartsWith(cue.Place, ((TextBlock)body.Children[2]).Text);
         Assert.StartsWith(cue.Reason + "\n", notice.NativeBody);

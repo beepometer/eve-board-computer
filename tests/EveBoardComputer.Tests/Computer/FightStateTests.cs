@@ -82,9 +82,9 @@ public sealed class FightStateTests
         Assert.Equal(FightState.Verdict.Tackled, f.Current);
 
         var pointed = Assert.Single(Feed(f, 1, "Warp disruption attempt from Hostile Pilot[ABC](Comet) to you!"));
-        Assert.Equal("Pointed.", pointed.Speech);
+        Assert.Equal("Tackled.", pointed.Speech);
         var scrambled = Assert.Single(Feed(f, 2, "Warp scramble attempt from Hostile Pilot[ABC](Comet) to you!"));
-        Assert.Equal("Scrambled.", scrambled.Speech);
+        Assert.Equal("Tackled.", scrambled.Speech);
         Assert.NotNull(scrambled.Cue);
         Assert.Equal(("Hostile Pilot · Comet", T0.AddSeconds(2), T0.AddSeconds(22)),
             (scrambled.Cue.Source, scrambled.Cue.At, scrambled.Cue.Expires));
@@ -183,8 +183,8 @@ public sealed class FightStateTests
         for (var s = 0; s <= 4; s++)
             calls.AddRange(Feed(f, s, "300 from Centum Loyalist - Wrecks"));
         var urgent = Assert.Single(calls, c => c.Rule == "fight.hull_soon");
-        Assert.Matches(@"^Hull \d+ seconds\.$", urgent.Speech);
-        Assert.Matches(@"^Hull \d+ s$", urgent.Text);
+        Assert.Matches(@"^Hull gone in \d+ seconds\.$", urgent.Speech);
+        Assert.Matches(@"^Hull gone in \d+ s$", urgent.Text);
         Assert.Equal(FightState.Verdict.Leave, f.Current);
         Assert.NotNull(f.LastWhy);
     }
@@ -206,17 +206,19 @@ public sealed class FightStateTests
         f.Ship = f.Ship! with { AlignSeconds = 30, ArmorRepPerSecond = 0 };
         Assert.Empty(Feed(f, 0, "100 from Corpii Herald - Hits"));
         Assert.Empty(Feed(f, 1, "Warp scramble attempt from Corpii Herald to you!"));
-        var hull = Assert.Single(Feed(f, 2, "44 from Corpii Herald - Hits"));
-        Assert.Equal("Hull 29 s", hull.Text);
+        Assert.Empty(Feed(f, 2, "44 from Corpii Herald - Hits"));
+        Assert.InRange(f.TimeToHull(T0.AddSeconds(2))!.Value, 28, 29);
+        var hull = Assert.Single(Feed(f, 3, "300 from Corpii Herald - Hits"));
+        Assert.Equal("Hull gone in 14 s", hull.Text);
         Assert.Equal(FightState.Verdict.Tackled, f.Current);
-        Assert.Empty(Feed(f, 3, "300 from Corpii Herald - Hits"));
+        Assert.Empty(Feed(f, 4, "300 from Corpii Herald - Hits"));
     }
 
     [Fact]
     public void AProfileArrivingBetweenLogLinesCanTriggerTheHullCall()
     {
         var f = new FightState();
-        Assert.Empty(Feed(f, 0, "300 from Corpii Herald - Hits"));
+        Assert.Empty(Feed(f, 0, "500 from Corpii Herald - Hits"));
         f.Ship = New().Ship;
         Assert.Equal("fight.hull_soon", Assert.Single(f.Tick(T0.AddSeconds(1))).Rule);
         Assert.Empty(f.Tick(T0.AddSeconds(2)));

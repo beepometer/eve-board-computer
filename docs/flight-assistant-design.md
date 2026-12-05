@@ -2,7 +2,7 @@
 
 See the evidence before the next gate, catch tackle on your phone, and review what happened after the fight.
 
-One engine follows the selected flight pilot and collects deadlines and order exceptions for linked characters. The Windows app has **Home**, **Trading** and **Settings**. A paired phone has **Now**, **Intel** and **Inbox**. Pair under **Settings → Devices**. The phone needs a reachable, running PC. LAN mode uses plain HTTP, so prefer Tailscale when connecting from outside your own network. Pairing needs no Board Computer account.
+One engine follows the selected flight pilot and collects deadlines and order exceptions for linked characters. The desktop board has **Ship**, **Route**, **Trading** and **Settings**. Pair under **Settings → Phone**. The phone needs a connection to the running Board Computer. LAN mode uses plain HTTP, so prefer Tailscale when connecting from outside your own network. Pairing needs no Board Computer account.
 
 ## Before the gate
 
@@ -12,17 +12,23 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 - Compare the shortest route and detour by extra jumps and the worst observed gate. A haul quote carries the origin, destination, load, ISK at risk and executable depth into **Check route**, where the pilot can compare route evidence with estimated trip profit and arm the watch.
 - **Intel** shows nearby threats and scans. Use the Local roster, d-scan or probe results the pilot copies. Match intel channels and aliases under **Settings → Intel channels**, which shows the last matching line, expiry and what a pasted test line would trigger.
 
+## Phone board
+
+- The route shows the destination, jumps left and a progress strip. Green marks checked crossings without reported kills. Grey outlines mark unchecked crossings. Amber marks camp or kill evidence. Tap a striped segment for kill details.
+- **Camp ahead** gives the crossing, distance and what to do. **Detour set** shows what the board avoided, the extra jumps and when to re-engage autopilot. **Stop reroutes** keeps the current waypoints and turns off further reroutes for that route. Route decisions and recovery details appear on the desktop **Route** page and in the event.
+- **No charges** names the empty module. **Not watching** gives the reason the board cannot watch. Fresh combat alerts can still appear when the pilot’s position is uncertain. Alerts from alts carry the character’s name. An ordinary autopilot stop appears under the route header.
+
 ## During the fight
 
-- **Now** shows urgent cues such as **Scrambled** and **Pointed**, with the source and age. A scram or point log line confirms that the effect landed. An inferred attempt cannot confirm that tackle landed or remains active. Show a tracked mission's next trigger when the plan has one.
+- **Tackled** shows the scram or point attempt from the combat log. **Under fire** names the attacker when known. The event detail carries the evidence for the alert. A scram or point log line confirms that the effect landed. An inferred attempt cannot confirm that tackle landed or remains active.
 - Use short labels and visible states. Add text only when layout, color, icons and controls cannot convey the information. Put the newest urgent evidence first and surface stale or missing evidence where it affects the decision.
 - **Speak urgent alerts** is optional Windows speech, with volume and **Play sample** in **Settings → Notifications**. On Windows and macOS, away alerts use the configured ntfy topic and paired phones that enabled notifications on the HTTPS board. **Deadlines** is selected by default. **Send test** checks delivery.
 
 ## After the fight
 
-- Live combat calls use player pressure (**Scrambled**, **Pointed**, **Under fire**) and two estimates (**Hull N s**, **Cap N s**). Hull uses recent incoming damage and calls below 30 seconds. Cap calls within 45 seconds to empty. Each countdown is announced once per fight.
-- The capacitor estimate starts full. Own shots indicate cycling weapons, incoming hits indicate fitted repairers are running, and propulsion is assumed active in combat. Logged neuts and nosferatu change the balance. Compatible booster charges in the fitted modules and cargo extend it. An insufficient-charge log entry triggers **Cap 0 s** if the countdown has yet to fire.
-- Open **Review** from desktop **Home** or the encounter in phone **Inbox**. The evidence graph plots logged damage in and out over time with markers for contact, tackle attempts, exit and feed or log gaps. The pilot's combat log can record an escape even when there is no killmail.
+- Hull and capacitor countdowns appear inside **Tackled** or **Under fire**. The hull estimate uses recent incoming damage and appears below 30 seconds. The capacitor warning appears within 45 seconds of empty. Each countdown is announced once per fight.
+- The capacitor estimate starts full. Own shots indicate cycling weapons, incoming hits indicate fitted repairers are running, and propulsion is assumed active in combat. Logged neuts and nosferatu change the balance. Compatible booster charges in the fitted modules and cargo extend it. An insufficient-charge log entry triggers **Capacitor empty** if the countdown has yet to fire.
+- Open **Fights** on the desktop to review the encounter. A phone notification opens its event detail. The evidence graph plots logged damage in and out over time with markers for contact, tackle attempts, exit and feed or log gaps. The pilot's combat log can record an escape even when there is no killmail.
 - Put fit-based estimates in a labeled area of Review, with the inputs and coverage that support them. Leave exact live HP unknown. Loose timing, incomplete logs and unknown fits can prevent an estimate.
 - **Copy summary** prepares plain text with UTC times for a fight or a Local, d-scan or probe scan. The pilot can redact their name, ship or location before sharing. Summaries omit raw chat. **Copy prompt** hands the evidence to the pilot's chosen assistant.
 

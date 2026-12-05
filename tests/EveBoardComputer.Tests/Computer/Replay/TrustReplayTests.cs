@@ -111,12 +111,12 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         output.WriteLine(string.Join(" ", a.Verdict) + " " + a.Counterfactual);
         Assert.Equal(("131009999", "Rifter", "Nourvukaiken", "1 attacker (Sabre)"), (a.Id, a.Ship, a.System, a.Attackers));
         Assert.Equal("Lost 10 s into the fight to 1 attacker (Sabre).", a.Verdict[0]);
-        Assert.Equal("“Hull 11 s” came 9 s before the loss.", a.Verdict[1]);
+        Assert.Equal("“Under fire · Hull gone in 19 s” came 9 s before the loss.", a.Verdict[1]);
         // The tackle attempt was still recent when the warning went out.
-        Assert.StartsWith("Estimate: At “Hull 11 s” a tackle attempt from Hostile Pilot was still recent.", a.Counterfactual);
+        Assert.StartsWith("Estimate: At “Under fire · Hull gone in 19 s” a tackle attempt from Hostile Pilot was still recent.", a.Counterfactual);
         Assert.Null(a.PointOfNoReturn);
         Assert.Contains(a.Timeline, e => e.Text == "Tackle attempt · Hostile Pilot");
-        Assert.Contains(a.Timeline, e => e.Text == "Call: Hull 11 s");
+        Assert.Contains(a.Timeline, e => e.Text == "Call: Under fire · Hull gone in 19 s");
         Assert.Contains(a.Timeline, e => e.Text.StartsWith("Intel: "));  // the journal before the fight
         Assert.Equal("Rifter destroyed", a.Timeline[^1].Text);
         Assert.True(File.Exists(replay.Trust.Autopsies.FilePath));

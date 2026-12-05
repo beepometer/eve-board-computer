@@ -153,7 +153,7 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
             var updated = rule with { NotifiedUntil = notified };
             Save(Rules.Select(row => row.Id == rule.Id ? updated : row), now);
             foreach (var (hit, confidence) in matches)
-                alerts.Raise(2, "intel", $"{hit.Title} · {hit.Place} · {JumpLabel(hit.Jumps)} · {hit.Source} · {pilot.Name} · {rule.Actor} watch",
+                alerts.Raise(2, "intel", $"{RouteFeature.CampAhead} · {hit.Title} · {hit.Place} · {JumpLabel(hit.Jumps)} · {hit.Source} · {pilot.Name} · {rule.Actor} watch",
                     facts: new AlertFacts(AlertRule, confidence, hit.System, hit.Place,
                         new { WatchId = rule.Id, rule.Draft.TripId, hit.Jumps, hit.Source, hit.EvidenceAt }, pilot.CharacterId));
         }

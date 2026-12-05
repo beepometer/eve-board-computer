@@ -89,10 +89,10 @@ flowchart TD
     B --> C{"Usable detour with comparable coverage<br/>and no extra low-sec or null-sec jumps?<br/>Reroute still allowed for this incident?"}
     C -->|Yes| D["Set detour waypoints when the routes are about to split"]
     C -->|No| E["Warn and keep the current route. Brake at the next gate if eligible."]
-    D --> F["Show the avoided gate, jump change and Stop on PC and phone"]
+    D --> F["Show the avoided gate, the extra jumps and Stop reroutes on computer and phone"]
 ```
 
-- **Stop** turns off further reroutes for that route and keeps the current waypoints.
+- **Stop reroutes** turns off further detours for that route and keeps the current waypoints.
 - If EVE keeps stopping at waypoints, turn off **Disable Autopilot at each Waypoint** in the game.
 - Camp brake needs engaged autopilot and your permission for the board to set waypoints.
 
@@ -102,19 +102,18 @@ flowchart TD
 
 <table>
   <tr>
-    <td valign="top" width="20%"><img src="docs/images/phone/flight.png" width="170" alt="On route"><br><sub>On route</sub></td>
-    <td valign="top" width="20%"><img src="docs/images/phone/camp.png" width="170" alt="Camp on the next gate"><br><sub>Camp on the next gate</sub></td>
-    <td valign="top" width="20%"><img src="docs/images/phone/reroute.png" width="170" alt="Rerouted"><br><sub>Rerouted</sub></td>
-    <td valign="top" width="20%"><img src="docs/images/phone/tackle.png" width="170" alt="Scrambled"><br><sub>Scrambled</sub></td>
-    <td valign="top" width="20%"><img src="docs/images/phone/docked.png" width="170" alt="Docked"><br><sub>Docked</sub></td>
+    <td valign="top" width="25%"><img src="docs/images/phone/route.png" width="200" alt="On route"><br><sub>On route</sub></td>
+    <td valign="top" width="25%"><img src="docs/images/phone/camp-ahead.png" width="200" alt="Camp ahead"><br><sub>Camp ahead</sub></td>
+    <td valign="top" width="25%"><img src="docs/images/phone/detour-set.png" width="200" alt="Detour set"><br><sub>Detour set</sub></td>
+    <td valign="top" width="25%"><img src="docs/images/phone/tackled.png" width="200" alt="Tackled"><br><sub>Tackled</sub></td>
   </tr>
 </table>
 
 Keep your phone next to the keyboard as a second screen.
 
-- **Scrambled**, **Pointed** and **Under fire** as your combat log records them. **Hull** appears when you have under 30 seconds left, **Cap** when your capacitor is about to run dry.
-- The route, jumps left and the next gates. Green **NO KILLS** means the gate was checked and nothing was reported, not that nobody looked.
-- Camp evidence and reroute decisions, with **Stop**.
+- When nothing needs you, it shows only your route: destination, jumps left, and a strip of the gates ahead. Gates with kills or a camp are marked, with one line saying what was reported.
+- **Tackled** and **Under fire** say who has you, with a countdown when your hull or capacitor is about to run out.
+- **Camp ahead** says where the camp is and what to do. **Detour set** says how many jumps the way around adds; **Stop reroutes** keeps that route and turns off further detours for the trip.
 
 Pair under **Settings → Phone**: scan the QR code and enter the PIN. The phone needs to be on the same network as the computer, or on your [Tailscale](https://tailscale.com) network if you want it to work from anywhere.
 

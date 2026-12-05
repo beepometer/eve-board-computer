@@ -158,7 +158,7 @@ public sealed class FightEstimatorTests
         // The estimate assumes a full 5,000 shield; the pilot came in with it nearly gone
         for (var i = 0; i < 6; i++) calls.AddRange(Feed(f, i * 2.5, "45 from Corpii Herald - Hits"));
         for (var i = 6; i < 10; i++) calls.AddRange(Feed(f, i * 2.5, "80 from Corpii Herald - Hits"));
-        Assert.Equal("fight.hull_soon", Assert.Single(calls).Rule);
+        Assert.Empty(calls);
         Assert.Contains(f.Recording.At(T0, T0.AddSeconds(23)).Markers, m => m.Kind == FightMarker.ShieldDepleted);
         var e = f.Estimate(T0.AddSeconds(22.5));
         Assert.Equal(0, e.ShieldMid);

@@ -100,10 +100,10 @@ public sealed class DesktopRouteTests
     }
 
     [Theory]
-    [InlineData("auto", "Rerouted", null, "Avoided Auga / Amamake gate", true)]
-    [InlineData("stopped", "Likely camp", RouteFeature.Stopped, "Auga / Amamake gate", false)]
-    [InlineData("evidence", RouteFeature.NotRerouted, RouteFeature.NoSaferRoute, "Osoggur / Amamake gate", false)]
-    [InlineData("security", RouteFeature.NotRerouted, RouteFeature.AddsLowSec, "Osoggur / Amamake gate", false)]
+    [InlineData("auto", "Detour set", null, "Avoided Auga / Amamake gate", true)]
+    [InlineData("stopped", "Camp ahead", RouteFeature.Stopped, "Auga / Amamake gate", false)]
+    [InlineData("evidence", "Camp ahead", RouteFeature.NoSaferRoute, "Osoggur / Amamake gate", false)]
+    [InlineData("security", "Camp ahead", RouteFeature.AddsLowSec, "Osoggur / Amamake gate", false)]
     public void RerouteCardPreservesDecisionAndEvidence(string sample, string title, string? reason, string place, bool canStop)
     {
         var notice = BoardSample.Reroute(sample);

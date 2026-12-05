@@ -49,7 +49,7 @@ internal sealed class DesktopNotifications : IDisposable
                 if (alert.Payload is { } payload && payload.TryGetProperty("watch_id", out var value) && value.TryGetGuid(out var ruleId)
                     && payload.TryGetProperty("evidence_at", out var evidence) && evidence.TryGetDateTime(out var at)
                     && _computer.Feature<AssistantWatches>()?.DesktopAlert(id, ruleId, alert.Subject, at) is { LastMatch: { } hit } rule)
-                    Present(new(hit.Title, $"{rule.Pilot} · {hit.Place} · {hit.Source} · {rule.Actor} watch"));
+                    Present(new(RouteFeature.CampAhead, $"{rule.Pilot} · {hit.Place} · {hit.Source} · {rule.Actor} watch"));
                 return;
             }
             var state = _computer.Feature<RouteFeature>()?.RerouteView(_computer.PilotFixFor(id));
@@ -61,7 +61,7 @@ internal sealed class DesktopNotifications : IDisposable
             };
             if (cue?.PilotId != id) return;
             if (alert.RuleId == RouteFeature.RerouteWarning && _current is not null && _current == state?.AvoidedCamp)
-                Present(new(cue.Title, string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Detail }.OfType<string>())));
+                Present(new(RouteFeature.NoticeTitle(cue), string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Detail }.OfType<string>())));
             else Present(BoardNotice.From(cue));
         });
     }
@@ -119,7 +119,6 @@ internal sealed class DesktopNotifications : IDisposable
     internal static (string Title, string Detail) Text(Alert alert, DateTime now)
     {
         var cue = alert.Delivery!;
-        if (alert.RuleId == GameLogFeature.UndockChargeWarning) return ("EVE Board Computer", cue.Title);
         var detail = string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Source,
             cue.Deadline is { } due ? $"{EveTime.Stamp(due)} UTC" : EveTime.Age(cue.Observed, now) }.OfType<string>());
         return (cue.Title, detail);

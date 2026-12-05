@@ -15,10 +15,14 @@ const stamp = value => Date.parse(/^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(value) ? va
 const join = (...parts) => parts.filter(Boolean).join(" · ");
 const age = (at, now) => {
   const mins = Math.max(0, Math.floor((now - stamp(at)) / 60000));
-  if (mins < 1) return "<1m";
-  if (mins < 60) return mins + "m";
-  if (mins < 1440) return Math.floor(mins / 60) + "h";
-  return Math.floor(mins / 1440) + "d";
+  if (mins < 1) return "just now";
+  if (mins < 60) return mins + " min ago";
+  if (mins < 1440) {
+    const hours = Math.floor(mins / 60);
+    return hours + (hours === 1 ? " hour ago" : " hours ago");
+  }
+  const days = Math.floor(mins / 1440);
+  return days + (days === 1 ? " day ago" : " days ago");
 };
 const time = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", hour: "2-digit", minute: "2-digit" });
 
@@ -120,29 +124,23 @@ function connectEvents() {
   };
 }
 
-const position = {
-  docked: { Title: "Docked", Tone: "dock" },
-  space: { Title: "In space" },
-  offline: { Title: "Pilot offline", Tone: "offline" },
-  no_pilot: { Title: "No pilot" }
+const bannerStyles = new Map([
+  ["Tackled", "tackle"], ["Under fire", "fire"], ["Camp ahead", "camp"],
+  ["Detour set", "detour"], ["No charges", "charges"], ["Not watching", "unavailable"]
+]);
+const routeState = {
+  off_route: "Off route", paused: "Route watch paused", pending: "Awaiting position", unavailable: "Route unavailable"
 };
-const routeState = { off_route: "Off route", paused: "Paused", pending: "Awaiting position", unavailable: "Unavailable" };
-const gateState = { camp: "CAMP", kill: "KILL", no_kills: "NO KILLS" };
-
 const marks = {
-  dock: [["path", { d: "M6 5v16c0 8 6 12 12 14 6-2 12-6 12-14V5M13 5v15c0 4 2 6 5 7 3-1 5-3 5-7V5" }]],
-  offline: [["path", { d: "M18 3v13M9 9a14 14 0 1 0 18 0" }]],
-  no_kills: [["circle", { cx: 18, cy: 18, r: 15 }], ["path", { d: "m10 18 6 6 11-13" }]],
-  reroute: [["path", { d: "M2 28h10L25 10h8m-7-7 7 7-7 7" }]],
-  warning: [["path", { d: "m18 2 16 16-16 16L2 18zM18 10v10m0 5v1" }]],
-  scram: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9m18-17-9 13h11l-8 10" }]],
-  point: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9M18 9v18M9 18h18" }]],
-  fire: [["path", { d: "m2 5 8 8M2 18h9M2 31l8-8m11-9 4-9 2 9 8-3-5 7 5 7-8-3-2 9-4-9-7 3 4-7-4-7z" }]],
-  hull: [["path", { d: "M18 3 6 14v14l12 5 12-5V14zM18 10v10m0 5v1" }]],
-  cap: [["path", { d: "M3 9h27v18H3zm27 6h3v6h-3m-22-3h7" }]]
+  docked: [["path", { d: "M6 5v16c0 8 6 12 12 14 6-2 12-6 12-14V5M13 5v15c0 4 2 6 5 7 3-1 5-3 5-7V5" }]],
+  space: [["path", { d: "M18 4 30 29 18 24 6 29z" }]],
+  detour: [["path", { d: "M2 28h10L25 10h8m-7-7 7 7-7 7" }]],
+  camp: [["path", { d: "m18 2 16 16-16 16L2 18zM18 10v10m0 5v1" }]],
+  tackle: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9m18-17-9 13h11l-8 10" }]],
+  fire: [["path", { d: "m2 5 8 8M2 18h9M2 31l8-8m11-9 4-9 2 9 8-3-5 7 5 7-8-3-2 9-4-9-7 3 4-7-4-7z" }]]
 };
 
-const combatCue = tone => ["scram", "point", "fire", "hull", "cap"].includes(tone);
+const combatCue = cue => cue.Title === "Tackled" || cue.Title === "Under fire";
 
 function mark(kind) {
   if (!marks[kind]) return null;
@@ -168,50 +166,35 @@ function fill(id, value, draw) {
 
 function render() {
   if (pairing) return;
-  const current = connected && snapshot?.Active ? snapshot : null;
+  const current = connected ? snapshot : null;
+  const watching = current?.Active && current.Enabled;
   const now = snapshot ? stamp(snapshot.At) + performance.now() - received : Date.now();
-  const label = !connected ? (snapshot ? "Disconnected" : "PC offline") : current ? "" : "PC inactive";
-  $("#connection").classList.toggle("online", Boolean(current));
+  $("#connection").classList.toggle("online", Boolean(current?.Active));
   const connectionLabel = $("#connection-label");
-  const connectionText = current ? "Connected" : label;
+  const connectionText = current?.Active ? "Connected" : "Computer unreachable";
   if (connectionLabel.textContent !== connectionText) connectionLabel.textContent = connectionText;
   $("#utc").textContent = time.format(now) + " UTC";
 
   const mute = $("#alert-mute");
-  const muteText = current?.MutedUntil && stamp(current.MutedUntil) > now
+  const muteText = watching && current.MutedUntil && stamp(current.MutedUntil) > now
     ? "Muted until " + time.format(stamp(current.MutedUntil)) + " UTC" : "";
   mute.hidden = !muteText;
   if (mute.textContent !== muteText) mute.textContent = muteText;
 
   const route = current?.Route;
-  const noKills = current?.Enabled && current.Position === "space"
-    && route?.Gates.length > 0 && route.Gates.every(gate => gate.State === "no_kills");
-  const idle = current?.Enabled ? position[current.Position] ?? { Title: "Position unknown" }
-    : { Title: current ? "Paused" : label };
-  const cue = current?.Cue ?? (noKills ? { Tone: "no_kills", Title: gateState.no_kills } : idle);
-  const others = current?.OtherCues ?? [];
-  const eventCombat = openedEvent ? [cue, ...others].filter(item => combatCue(item.Tone)) : [];
-  const flightCue = openedEvent ? eventCombat[0] ?? idle : cue;
-  const flightCues = openedEvent ? eventCombat.slice(1) : others;
-  const actions = new Map(routeControls(current).map(action => [action.PilotId, action]));
-  const stopFor = item => {
-    if (item.Tone !== "reroute") return null;
-    const pilotId = item.PilotId ?? current?.CharacterId;
-    const action = actions.get(pilotId);
-    if (!action?.StopRouteId) return null;
-    actions.delete(pilotId);
-    return action;
-  };
-  const primaryStop = stopFor(flightCue);
-  const otherCues = flightCues.map(item => [item, stopFor(item)]);
-  const receipts = [...actions.values()];
-  const flightReceipts = openedEvent
-    ? receipts.filter(action => eventCombat.length && action.StopRouteId)
-    : route ? [] : receipts;
-  $("#flight").hidden = Boolean(openedEvent && current && !eventCombat.length);
-  fill("#flight", [flightCue, primaryStop, otherCues, current?.System, current?.CharacterId, flightReceipts, stopping ?? null, stopError], () =>
-    [cueSlab(flightCue, current, primaryStop), ...otherCues.map(([item, stop]) => smallCue(item, stop)),
-      ...flightReceipts.map(action => routeReceipt(action, current.CharacterId))]);
+  const cues = !watching
+    ? [{ Title: "Not watching", Text: current?.Active ? "Board paused" : "Computer unreachable" }]
+    : [current.Cue, ...(current.OtherCues ?? [])].filter(cue => cue && bannerStyles.has(cue.Title));
+  const shown = openedEvent ? cues.filter(cue => combatCue(cue) || cue.Title === "Not watching"
+    || cue.Title === "Detour set" && cues.some(combatCue)) : cues;
+  const hasAlt = cues.some(cue => cue.PilotId != null);
+  const banners = shown.map(cue => [cue, cue.Title === "Detour set"
+    ? routeControls(current).find(control => control.PilotId === (cue.PilotId ?? current.CharacterId) && control.StopRouteId)
+    : null]);
+  $("#flight").hidden = banners.length === 0;
+  const followed = hasAlt ? current?.Character : null;
+  fill("#flight", [banners, followed, stopping ?? null, stopError], () =>
+    banners.map(([cue, stop], index) => banner(cue, stop, index !== 0, followed)));
 
   $("#board").hidden = Boolean(openedEvent);
   $("#event").hidden = !openedEvent;
@@ -228,32 +211,26 @@ function render() {
         h("div", { class: "summary" }, h("strong", {}, title), close),
         detail?.Text && detail.Text !== title ? h("p", {}, detail.Text) : null,
         detail ? h("p", { class: "muted" }, join(detail.Pilot, detail.Place, detail.Source),
-          detail.At ? [" · ", h("time", { datetime: detail.At, "data-age": detail.At, "data-ago": true })] : null) : null,
+          detail.At ? [" · ", timeAgo(detail.At)] : null) : null,
         retry ? h("p", {}, retry) : null
       ];
     });
   } else {
     $("#route").hidden = !route;
-    const crossing = cue.PilotId == null ? cue.Crossing : null;
-    const routePilot = (cue.PilotId != null || others.some(other => other.PilotId != null)
-      || receipts.some(action => action.PilotId !== current.CharacterId)) ? current.Character : null;
-    fill("#route", [route, crossing, cue.Tone, routePilot, cue.Title, current?.CharacterId, receipts, stopping ?? null, stopError], () => {
+    const system = watching && !route && ["docked", "space", "located"].includes(current.Position) ? current.System : null;
+    $("#position").hidden = !system;
+    const phase = { docked: "Docked", space: "Undocked" }[current?.Position];
+    fill("#position", [system, current?.Position], () => system
+      ? [mark(current.Position), phase ? h("span", { class: "sr-only" }, phase) : null, system] : []);
+    fill("#route", [route ?? null, followed], () => {
       dismissGatePopover?.();
-      return route ? routePanel(route, cue, crossing, routePilot, receipts, current.CharacterId) : [];
+      return route ? routePanel(route, followed) : [];
     });
-    const watch = current?.Watch;
-    $("#watch").hidden = !watch;
-    fill("#watch", watch ?? null, () => watch ? [
-      h("span", {}, `${watch.Actor} · CAMP WATCH ≤${watch.MaxJumps} JUMPS`), h("b", {}, "ARMED")
-    ] : []);
   }
 
   for (const item of document.querySelectorAll("[data-age]"))
-    item.textContent = age(item.dataset.age, now) + (item.dataset.ago != null ? " ago" : "");
+    item.textContent = age(item.dataset.age, now);
 }
-
-const signedJumps = jumps => jumps == null ? null : (jumps >= 0 ? "+" : "") + jumps;
-const crossingName = place => place?.replace(/ gate$/i, "");
 
 function cynoCredit(attribution) {
   if (!attribution) return null;
@@ -262,65 +239,31 @@ function cynoCredit(attribution) {
     h("p", {}, attribution.Notice));
 }
 
-function cueSlab(cue, current, stop) {
-  const { Tone, Title, Pilot, Detail, Place, Source, ExtraJumps } = cue;
-  const delta = signedJumps(ExtraJumps);
-  const combat = combatCue(Tone);
-  const fitWarning = Tone === "fit-warning";
-  const critical = combat && Tone !== "fire";
-  const foot = combat ? [Source ? h("span", { class: "source" }, Source) : null] : {
-    "fit-warning": [],
-    dock: [current?.System],
-    no_kills: [join(current?.System, "In space")],
-    reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(stop) : null],
-    "watch-warning": watchEvidence(cue),
-    "waypoint-warning": [Detail ? h("strong", {}, Detail) : null,
-      Place ? h("span", { class: "location", title: Place }, crossingName(Place)) : null],
-    warning: [h("strong", {}, Detail), Place ? h("span", { class: "location" }, Place) : null]
-  }[Tone] ?? [current?.System];
-  const watch = Tone === "watch-warning";
-  const compactWarning = watch || Tone === "waypoint-warning";
-  return h("section", { class: ["cue", Tone, compactWarning ? "warning" : "", combat ? "combat" : "", critical ? "critical" : ""].join(" ") },
-    h("div", { class: "cue-head" }, mark(fitWarning || compactWarning ? "warning" : Tone),
-      h("div", { class: "cue-title" }, h("h1", {}, Title), Pilot && !watch ? h("p", { class: "cue-pilot" }, Pilot) : null),
-      Pilot && watch ? h("span", { class: "watch-pilot", title: Pilot }, Pilot) : null,
-      delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS"))),
-    foot.some(Boolean) ? h("div", { class: "cue-foot" }, foot) : null, cynoCredit(cue.Attribution));
-}
-
-function smallCue(cue, stop) {
-  const delta = signedJumps(cue.ExtraJumps);
-  if (cue.Tone === "watch-warning") return h("div", { class: "small-cue warning watch-warning" },
-    h("b", { class: "receipt" }, join(cue.Title, cue.Pilot)), h("div", { class: "cue-foot" }, watchEvidence(cue)));
-  return h("div", { class: "small-cue " + (combatCue(cue.Tone) ? "combat" : cue.Tone) },
-    h("span", {}, h("b", {}, join(cue.Title, cue.Pilot)), delta == null ? null : " · " + delta + " jumps"),
+function banner(cue, stop, compact, followed) {
+  const pilot = cue.Pilot ?? followed;
+  const line = join(pilot, cue.Text);
+  const style = bannerStyles.get(cue.Title);
+  return h("section", { class: "cue " + style + (compact ? " compact-cue" : "") },
+    h("div", { class: "cue-head" }, compact ? null : mark(style), h(compact ? "h2" : "h1", {}, cue.Title)),
+    line ? h("p", { class: "cue-text" }, line) : null,
+    cue.Instruction ? h("p", {}, cue.Instruction) : null,
+    cue.HullSeconds != null ? h("p", { class: "countdown" }, `Hull gone in ${cue.HullSeconds} s`) : null,
+    cue.CapSeconds != null ? h("p", { class: "countdown" },
+      cue.CapSeconds === 0 ? "Capacitor empty" : `Cap empty in ${cue.CapSeconds} s`) : null,
     stop ? stopButton(stop) : null, cynoCredit(cue.Attribution));
 }
 
-function watchEvidence(cue) {
-  const distance = cue.Crossing === 1 ? "1 jump" : cue.Crossing + " jumps";
-  return [h("span", { class: "receipt", title: join(cue.Place, cue.Source) }, crossingName(cue.Place)),
-    h("span", { class: "watch-distance" }, distance, cue.At ? [" · ", timeAgo(cue.At, false)] : null)];
-}
-
-function routePanel(route, cue, cueCrossing, pilot, receipts, followedId) {
-  const passed = route.Passed ?? 0;
-  const rows = route.Gates.slice(0, combatCue(cue.Tone) ? 2 : 3).map((gate, i) => ({ gate, jump: i + 1 }));
-  const crossing = cueCrossing ?? route.WatchCrossing;
-  if (crossing > rows.length && route.Gates[crossing - 1]?.State === "camp")
-    rows.splice(-1, 1, { gate: route.Gates[crossing - 1], jump: crossing });
+function routePanel(route, pilot) {
   return [
-    h("span", { class: pilot ? "tab route-pilot" : "tab" }, join("ROUTE", pilot)),
-    route.WatchOnly ? h("span", { class: "tab setter" }, join("WATCH ONLY", route.SetBy === "You" ? null : route.SetBy))
-      : route.SetBy ? h("span", { class: "tab setter", "aria-label": "Route set by " + route.SetBy }, route.SetBy) : null,
     h("header", {},
+      pilot ? h("p", { class: "route-pilot" }, pilot) : null,
       h("div", { class: "summary" }, h("h2", {}, route.Destination),
-        route.JumpsLeft == null ? h("span", { class: "unit" }, route.Issue && route.Issue !== cue.Title ? route.Issue : routeState[route.State])
-          : h("div", { class: "count" }, route.JumpsLeft, h("span", { class: "unit" }, "JUMPS"))),
-      receipts.map(action => routeReceipt(action, followedId))),
-    route.Stops?.length ? h("div", { class: "unit" }, "Autopilot stops · " + route.Stops.join(", ")) : null,
-    route.Gates.length ? routeStrip(route.Gates, passed) : null,
-    ...rows.map(({ gate, jump }) => gateRow(gate, jump))
+        route.JumpsLeft == null ? null : h("div", { class: "count" }, route.JumpsLeft,
+          h("span", { class: "unit" }, route.JumpsLeft === 1 ? "jump left" : "jumps left"))),
+      h("p", { class: "route-note" }, routeState[route.State]),
+      route.AutopilotOff ? h("p", { class: "route-note" }, "Autopilot off. Re-engage.") : null),
+    route.Gates.length ? routeStrip(route.Gates, route.Passed ?? 0) : null,
+    ...route.Gates.filter(gate => gate.State === "camp" || gate.State === "kill").map(gateRow)
   ];
 }
 
@@ -346,8 +289,7 @@ function routeStrip(gates, passed) {
       button.setAttribute("aria-expanded", "true");
       note.hidden = false;
       note.replaceChildren(h("b", {}, detail ? join(detail.System, detail.Gate) : gate.System),
-        detail ? h("span", {}, detail.Side === "arrival" ? "After jump" : "Before jump", " · ",
-          detail.At ? timeAgo(detail.At) : "Undated") : "");
+        h("span", {}, gateSentence(gate)));
       dismissGatePopover = () => {
         button.setAttribute("aria-expanded", "false");
         note.hidden = true;
@@ -361,47 +303,40 @@ function routeStrip(gates, passed) {
   return h("div", { class: "strip-wrap" }, strip, note);
 }
 
-function timeAgo(at, suffix = true) {
-  return h("time", { datetime: at, "data-age": at, "data-ago": suffix });
+function timeAgo(at) {
+  return h("time", { datetime: at, "data-age": at });
 }
 
-function gateRow(gate, jump) {
+function gateSentence(gate) {
   const evidence = gate.Evidence;
-  const reported = evidence?.Kind === "intel_report";
-  const status = reported ? "REPORTED" : gateState[gate.State];
-  const row = h("div", { class: "gate" },
-    h("span", { class: "num" }, String(jump).padStart(2, "0")),
-    h("span", { class: "name" }, gate.System),
-    status ? h("span", { class: "status " + gate.State }, status) : null);
-  if (gate.State !== "camp" || !evidence) return row;
-  const { Kills, SpanMinutes, At, Side, Source } = evidence;
-  const metric = (value, unit) => h("b", {}, value ?? "–", h("small", {}, unit));
-  const observed = At ? timeAgo(At, false) : null;
-  return h("div", {}, row,
-    h("div", { class: reported ? "evidence reported" : "evidence" },
-      reported ? h("b", { class: "report-channel" }, Source)
-        : [metric(Kills, "KILLS"), metric(SpanMinutes == null ? null : SpanMinutes ? SpanMinutes + "m" : "<1m", "SPAN")],
-      metric(observed, "AGO"),
-      metric(Side === "arrival" ? "AFTER" : "BEFORE", "JUMP")),
-    cynoCredit(evidence.Attribution));
+  if (!evidence) return gate.State === "kill" ? "Kill reported at this gate." : "Camp reported at this gate.";
+  const { Kind, Kills, SpanMinutes, At, Side, Source } = evidence;
+  const side = Side === "arrival" ? "far side of the gate" : "this side of the gate";
+  const when = At ? timeAgo(At) : null;
+  if (Kind === "intel_report")
+    return [Source ? "Reported in " + Source : "Reported", when ? [" ", when] : null, ", ", side, "."].flat();
+  if (Kills > 0) {
+    const count = Kills + (Kills === 1 ? " kill" : " kills");
+    const span = SpanMinutes == null ? "" : SpanMinutes === 0 ? " in under 1 min" : ` in ${SpanMinutes} min`;
+    return [count + span, when ? [Kills === 1 ? ", " : ", last ", when] : null, ", ", side, "."].flat();
+  }
+  const event = Kind === "gate_kill" ? "Kill reported" : "Camp reported";
+  return [event, when ? [" ", when] : null, ", ", side, "."].flat();
+}
+
+function gateRow(gate) {
+  return h("div", { class: "gate" },
+    h("b", { class: "name" }, gate.System),
+    h("p", {}, gateSentence(gate)), cynoCredit(gate.Evidence?.Attribution));
 }
 
 const routeControls = status => [status?.RouteControl, ...(status?.OtherRouteControls ?? [])].filter(Boolean);
 
-function routeReceipt(control, followedId) {
-  const { PilotId, Pilot, Destination, Stopped, ExtraJumps } = control;
-  const delta = signedJumps(ExtraJumps);
-  const receipt = Stopped ? "Auto reroute off" : delta == null ? null : delta + " jumps";
-  return h("div", { class: "route-receipt" },
-    PilotId !== followedId ? h("b", { class: "receipt" }, join(Pilot, Destination)) : null,
-    receipt ? h("span", {}, receipt) : null,
-    control.StopRouteId ? stopButton(control) : null);
-}
-
 function stopButton({ PilotId, Pilot, Destination, StopRouteId }) {
   const retry = stopError === StopRouteId;
   const button = h("button", { class: retry ? "stop retry" : "stop", type: "button", disabled: Boolean(stopping),
-    title: retry ? "Retry stop" : null, "aria-label": join(retry ? "Retry stop" : "Stop auto rerouting", Pilot, Destination) }, "STOP");
+    "aria-label": join(retry ? "Retry stopping reroutes" : "Stop reroutes", Pilot, Destination) },
+    retry ? "Retry stop" : "Stop reroutes");
   button.addEventListener("click", () => stopRoute(PilotId, StopRouteId));
   return button;
 }
@@ -550,7 +485,7 @@ $("#pair-form").addEventListener("submit", async event => {
     form.reset();
     await start();
   } catch (error) {
-    $("#pair-msg").textContent = error instanceof Unauthorized ? "Invalid or expired PIN" : "PC offline";
+    $("#pair-msg").textContent = error instanceof Unauthorized ? "Invalid or expired PIN" : "Computer unreachable";
   } finally {
     button.disabled = false;
   }

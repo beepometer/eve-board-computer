@@ -16,7 +16,8 @@ const contentTypes = {
 
 test('phone pairing, live stream recovery after 429, and reroute stop', { timeout: 120_000 }, async () => {
   const demo = JSON.parse(await readFile(join(web, 'Demo/demo.json'), 'utf8'));
-  const reroute = { ...demo.phone, ...demo['phone-states'].reroute };
+  const reroute = { ...demo.phone, ...demo['phone-states']['detour-set'] };
+  reroute.Route = demo['phone-routes'][reroute.Route];
   const expectedStop = { pilotId: reroute.RouteControl.PilotId, routeId: reroute.RouteControl.StopRouteId };
   assert.equal(expectedStop.pilotId, reroute.CharacterId);
   assert.match(expectedStop.routeId, /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
@@ -52,7 +53,7 @@ test('phone pairing, live stream recovery after 429, and reroute stop', { timeou
           streams.add(res);
           res.on('close', () => streams.delete(res));
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-          writeStatus(res, eventAttempts === 2 ? { ...status(), Cue: { Tone: 'scram', Title: 'Scrambled' } } : status());
+          writeStatus(res, eventAttempts === 2 ? { ...status(), Cue: { Title: 'Tackled', Text: 'Scram · Hostile Pilot' } } : status());
           return;
         }
         if (req.method === 'POST' && pathname === '/api/route/stop') {
@@ -94,25 +95,47 @@ test('phone pairing, live stream recovery after 429, and reroute stop', { timeou
       subscribed(),
       page.getByRole('button', { name: 'Pair', exact: true }).click(),
     ]);
-    await page.getByRole('heading', { name: 'Scrambled', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Tackled', exact: true }).waitFor();
     assert.equal(eventAttempts, 2);
+    const gateCase = demo['phone-states']['tackled-gate-kill'];
+    const gateRoute = demo['phone-routes'][gateCase.Route];
+    const gates = gateRoute.Gates.map(gate => gate.Evidence?.At ? { ...gate, Evidence: {
+      ...gate.Evidence, At: new Date(Date.parse(reroute.At) + Number(gate.Evidence.At.slice(1)) * 1000).toISOString()
+    } } : gate);
+    streams.forEach(res => writeStatus(res, { ...status(), ...gateCase, Route: { ...gateRoute, Gates: gates } }));
+    const kill = page.getByRole('button', { name: 'Jump 4, gate kill' });
+    await kill.waitFor();
+    for (const width of [400, 320]) {
+      await page.setViewportSize({ width, height: 860 });
+      await kill.click();
+      const note = page.locator('#gate-popover');
+      const firstGate = page.locator('#route .gate').first();
+      const noteBox = await note.boundingBox();
+      const gateBox = await firstGate.boundingBox();
+      assert.ok(noteBox.y + noteBox.height <= gateBox.y);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await page.keyboard.press('Escape');
+      await note.waitFor({ state: 'hidden' });
+    }
+    await page.setViewportSize({ width: 400, height: 860 });
     streams.forEach(res => writeStatus(res));
-    const cue = page.locator('#flight .cue.reroute');
-    await cue.getByRole('heading', { name: 'Rerouted', exact: true }).waitFor();
+    const cue = page.locator('#flight .cue.detour');
+    await cue.getByRole('heading', { name: 'Detour set', exact: true }).waitFor();
     const [response] = await Promise.all([
       page.waitForResponse(res => res.url().endsWith('/api/route/stop') && res.request().method() === 'POST'),
-      cue.getByRole('button', { name: /^Stop auto rerouting/ }).click(),
+      cue.getByRole('button', { name: /^Stop reroutes/ }).click(),
     ]);
     assert.deepEqual(response.request().postDataJSON(), expectedStop);
     assert.equal(response.status(), 200);
-    await page.getByText('Auto reroute off', { exact: true }).waitFor();
-    await page.getByRole('button', { name: /^Stop auto rerouting/ }).waitFor({ state: 'hidden' });
+    await cue.waitFor({ state: 'hidden' });
+    await page.getByRole('heading', { name: 'Hek', exact: true }).waitFor();
+    await page.getByRole('button', { name: /^Stop reroutes/ }).waitFor({ state: 'hidden' });
 
     await page.context().clearCookies();
     await page.goto('about:blank');
     routeStopped = false;
     await Promise.all([subscribed(), page.goto(`${url}#pair=${qrSecret}`, { waitUntil: 'domcontentloaded' })]);
-    await page.getByRole('heading', { name: 'Rerouted' }).waitFor();
+    await page.getByRole('heading', { name: 'Detour set' }).waitFor();
     assert.equal(new URL(page.url()).hash, '');
     assert.deepEqual(pairedWith, ['0427', qrSecret]);
     assert.deepEqual(errors, []);

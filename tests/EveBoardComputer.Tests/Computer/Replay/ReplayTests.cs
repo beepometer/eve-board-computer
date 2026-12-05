@@ -122,9 +122,9 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Equal(ReplayEngine.Nourvukaiken, replay.Pilot.FixFor(scout.CharacterId).SystemId);
         var cues = WebUiEndpoints.PilotCues(board, board.FollowedPilot, null, null, null, [board.PilotFixFor(scout.CharacterId)]);
         Assert.Collection(cues,
-            cue => Assert.Equal(("Scrambled", "Demo Scout", "Scout Hostile · Demo Ship 2"), (cue.Title, cue.Pilot, cue.Source)),
-            cue => Assert.Equal(("Pointed", "Primary Hostile · Demo Ship"), (cue.Title, cue.Source)));
-        Assert.Contains(replay.Alerts.All, a => a.Delivery is { PilotId: 2, Title: "Scrambled", Place: "Nourvukaiken" });
+            cue => Assert.Equal(("Tackled", null, "Point · Primary Hostile · Demo Ship"), (cue.Title, cue.Pilot, cue.Text)),
+            cue => Assert.Equal(("Tackled", "Demo Scout", "Scram · Scout Hostile · Demo Ship 2"), (cue.Title, cue.Pilot, cue.Text)));
+        Assert.Contains(replay.Alerts.All, a => a.Delivery is { PilotId: 2, Title: "Tackled", Place: "Nourvukaiken" });
 
         var contact = Assert.Single(replay.Alerts.All, a => a.RuleId == "fight.under_fire" && a.CharacterId == scout.CharacterId);
         Assert.Equal("Under fire", contact.Delivery?.Title);
@@ -239,8 +239,8 @@ public sealed class ReplayTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(true, "fight.capacitor", "Cap")]
-    [InlineData(false, "fight.hull_soon", "Hull")]
+    [InlineData(true, "fight.capacitor", "Capacitor empty in")]
+    [InlineData(false, "fight.hull_soon", "Hull gone in")]
     public async Task CombatCountdownIsTheOnlyAlertAndSpokenLine(bool repair, string rule, string prefix)
     {
         using var replay = new ReplayEngine(Start, new ComputerConfig { Voice = true });
@@ -283,8 +283,8 @@ public sealed class ReplayTests(ITestOutputHelper output)
             {
                 var board = replay.Get<BoardComputer>();
                 var cue = Assert.Single(WebUiEndpoints.PilotCues(board, board.FollowedPilot, null, null, null, []));
-                Assert.StartsWith(prefix + " ", cue.Title);
-                Assert.EndsWith(" s", cue.Title);
+                Assert.Equal("Under fire", cue.Title);
+                Assert.NotNull(repair ? cue.CapSeconds : cue.HullSeconds);
                 Assert.Equal(cue.Title, board.LiveAlert?.Delivery?.Title);
             }
         }
@@ -297,7 +297,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         var arbiter = new SpeechArbiter();
         arbiter.Add(queued, -1);
         Assert.Matches($@"^{prefix} \d+ seconds\.$", Assert.Single(arbiter.Take(queued.At.AddMilliseconds(100))).Text);
-        Assert.Matches($@"^{prefix} \d+ s$", alert.Delivery!.Title);
+        Assert.Equal("Under fire", alert.Delivery!.Title);
 
         replay.Time.Advance(TimeSpan.FromSeconds(56));
         await replay.Trust.StepAsync(default);
@@ -333,7 +333,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 6, 21), 1, "nav.arrived", "Autopilot: destination reached, Nourvukaiken."),
             (At(21, 6, 32), 2, "fight.under_fire", "Under fire"),
             (At(21, 6, 32), 2, "fight.hull_soon", "Hull "),
-            (At(21, 6, 32), 2, "fight.tackle", "Scrambled"),
+            (At(21, 6, 32), 2, "fight.tackle", "Tackled"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
             (At(21, 7, 31), 1, "intel.raw", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
             // The next replay tick after the fight's log delivery grace.

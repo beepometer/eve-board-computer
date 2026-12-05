@@ -445,13 +445,15 @@ public sealed class WebUiServerTests : IDisposable
         var phone = JsonSerializer.Deserialize<WebUiEndpoints.PhoneStatus>(await ReadEvent(stream, "status", stop.Token))!;
         Assert.Equal(scout.CharacterId, phone.CharacterId);
         Assert.Null(phone.Route);
-        Assert.Equal(new("watch-warning", "Hostiles reported", "Kedama / Okkamon gate", "Demo Intel",
-            Crossing: 2, Pilot: hauler.Name, PilotId: hauler.CharacterId, At: now), phone.Cue);
+        Assert.Equal(new("Camp ahead", "Okkamon, 2 jumps", "Hold before jumping.",
+            Pilot: hauler.Name, PilotId: hauler.CharacterId), phone.Cue);
 
         replay.Pilot.MoveTo(ReplayEngine.Kedama, () => 5, characterId: hauler.CharacterId);
         route.Step();
-        Assert.Equal(1, WebUiEndpoints.StatusForPage(board).Cue?.Crossing);
+        Assert.Equal("Okkamon, next gate", WebUiEndpoints.StatusForPage(board).Cue?.Text);
         replay.Time.Advance(TimeSpan.FromMinutes(5));
+        replay.Pilot.SetOnline(true, scout.CharacterId);
+        replay.Pilot.MoveTo(ReplayEngine.Nourvukaiken, 5);
         Assert.Null(WebUiEndpoints.StatusForPage(board).Cue);
     }
 

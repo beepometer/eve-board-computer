@@ -72,8 +72,8 @@ internal static partial class BoardSample
     internal static Alert Tackle(DateTime now)
     {
         var at = now.AddSeconds(-4);
-        return new(at, 2, "combat", "Scrambled", RuleId: "fight.tackle",
-            Delivery: new("demo-alt-tackle", 4, "Scrambled", 3, "Demo Hauler", "Dal",
+        return new(at, 2, "combat", "Tackled", RuleId: "fight.tackle",
+            Delivery: new("demo-alt-tackle", 4, "Tackled", 3, "Demo Hauler", "Dal",
                 at, at.AddSeconds(20), at.AddMinutes(5), Source: "Hostile Pilot · Demo Ship"));
     }
 
@@ -89,7 +89,7 @@ internal static partial class BoardSample
         var at = now.AddMinutes(-2);
         return new(at, 2, "intel", "Three ship losses at the Amamake gate in Auga.", RuleId: "route.camp_ahead",
             SystemId: 30002537, Subject: "Amamake gate",
-            Delivery: new("demo-camp", 1, "Likely gate camp", 1, "Demo Pilot", "Amamake gate · Auga",
+            Delivery: new("demo-camp", 1, RouteFeature.CampAhead, 1, "Demo Pilot", "Amamake gate · Auga",
                 at, at.AddMinutes(3), at.AddMinutes(5), Source: "zKill · 3 observed losses"));
     }
     internal static RouteFeature.RouteNotice Reroute(string state) => state switch

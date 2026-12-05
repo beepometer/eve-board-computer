@@ -618,7 +618,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.CampAt(Start, CommittedGate);
         await test.Check();
         var warning = WebUiEndpoints.StatusForPage(board);
-        Assert.Equal("Hold before jumping", warning.Cue?.Title);
+        Assert.Equal("Camp ahead", warning.Cue?.Title);
         Assert.Equal(test.View()?.Change?.StopRouteId, warning.RouteControl?.StopRouteId);
 
         var now = board.UtcNow;
@@ -630,13 +630,13 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Engine.GameLog.StepAsync(true, default);
 
         var live = WebUiEndpoints.StatusForPage(board);
-        Assert.Equal("Scrambled", live.Cue?.Title);
+        Assert.Equal("Tackled", live.Cue?.Title);
         var stop = Assert.IsType<RouteFeature.RouteControl>(live.RouteControl);
         Assert.Equal(PilotId, stop.PilotId);
         Assert.Equal(1, stop.ExtraJumps);
         await test.Stop(stop.StopRouteId!.Value);
         var stopped = WebUiEndpoints.StatusForPage(board);
-        Assert.Equal("Scrambled", stopped.Cue?.Title);
+        Assert.Equal("Tackled", stopped.Cue?.Title);
         Assert.True(stopped.RouteControl?.Stopped);
         Assert.Null(stopped.RouteControl?.StopRouteId);
         Assert.Equal(live.Route?.Destination, stopped.Route?.Destination);
@@ -986,11 +986,11 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal([Station], test.Writes());
         Assert.Null(test.View()?.Change);
         var alert = Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.HoldBeforeJump);
-        Assert.Equal($"Camp ahead in {Next}. Hold before jumping.", alert.Text);
+        Assert.Equal($"Camp ahead in {Next}. Hold before jumping.", alert.Speech);
         Assert.Equal(AwayAlerts.Gate, alert.Delivery?.Away);
         await test.Log("Autopilot disabled");
         var stop = Assert.Single(test.Stops());
-        Assert.Contains(alert.Text, stop.Text);
+        Assert.Contains($"Camp ahead in {Next}. Autopilot stopped. Hold.", stop.Text);
         Assert.DoesNotContain("Re-engage", stop.Text);
     }
 
@@ -1035,10 +1035,13 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal([Camp, Camp, Station, Camp, Station], test.Writes());
         Assert.Equal([true, true, false, true, false], test.Clears());
         var brake = Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeStopped);
-        Assert.Equal($"Autopilot stopped: camp in {Next}. Hold.", brake.Text);
+        Assert.Equal($"Camp ahead in {Next}. Autopilot stopped. Hold.", brake.Text);
         Assert.True(brake.Spoken);
         Assert.True(board.CanInterrupt(brake));
-        Assert.Equal(brake.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
+        var stoppedPhone = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal("Camp ahead", stoppedPhone.Cue?.Title);
+        Assert.Equal("Autopilot stopped. Hold.", stoppedPhone.Cue?.Instruction);
+        Assert.False(stoppedPhone.Route?.AutopilotOff);
         Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.HoldBeforeJump);
 
         await test.Log("Autopilot engaged");
@@ -1049,7 +1052,10 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         test.Route.Step();
         await test.Check();
         Assert.Empty(test.Stops());
-        Assert.Equal(brake.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
+        var stillBrakedPhone = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal("Camp ahead", stillBrakedPhone.Cue?.Title);
+        Assert.Equal("Autopilot stopped. Hold.", stillBrakedPhone.Cue?.Instruction);
+        Assert.False(stillBrakedPhone.Route?.AutopilotOff);
 
         if (outage)
         {
@@ -1090,7 +1096,9 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.True(clear.Spoken);
         Assert.True(board.CanInterrupt(clear));
         Assert.False(board.CanInterrupt(brake));
-        Assert.Equal(clear.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
+        var clearPhone = WebUiEndpoints.StatusForPage(board);
+        Assert.Null(clearPhone.Cue);
+        Assert.True(clearPhone.Route?.AutopilotOff);
         Assert.Empty(test.Stops());
         engine.Time.Advance(TimeSpan.FromSeconds(16));
         Assert.False(feed.FeedsDown());
@@ -1244,7 +1252,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal(condition == "watch only" ? [] : [Station], test.Writes());
         Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeStopped);
         var hold = Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.HoldBeforeJump);
-        Assert.Equal($"Camp ahead in {Start}. Hold before jumping.", hold.Text);
+        Assert.Equal($"Camp ahead in {Start}. Hold before jumping.", hold.Speech);
     }
 
     [Theory]
@@ -1589,8 +1597,8 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         var board = test.Engine.Get<BoardComputer>();
         board.UseDemoData();
         var phone = WebUiEndpoints.StatusForPage(board);
-        Assert.Equal("Waypoints restored", phone.Cue?.Title);
-        Assert.Equal(test.View()?.Change?.Place, phone.Cue?.Place);
+        Assert.Equal("Camp ahead", phone.Cue?.Title);
+        Assert.Equal("Route change failed. Previous route kept.", phone.Cue?.Instruction);
         Assert.Equal("watching", phone.Route?.State);
         await test.Check();
         Assert.Equal(4, test.Writes().Length);
@@ -1650,9 +1658,9 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         var board = test.Engine.Get<BoardComputer>();
         board.UseDemoData();
         var phone = WebUiEndpoints.StatusForPage(board);
-        Assert.Equal("Waypoints unconfirmed", phone.Cue?.Title);
-        Assert.Equal(test.View()?.Change?.Place, phone.Cue?.Place);
-        Assert.Equal("Waypoints unconfirmed", phone.Route?.Issue);
+        Assert.Equal("Camp ahead", phone.Cue?.Title);
+        Assert.Equal("Route change failed. Check your route in EVE.", phone.Cue?.Instruction);
+        Assert.Equal("unavailable", phone.Route?.State);
 
         test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
         await test.Check();
@@ -1946,10 +1954,12 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Log("Autopilot disabled", "Autopilot disabled");
         test.Route.Step();
         var first = Assert.Single(test.Stops());
-        Assert.Equal("Autopilot stopped at 11, 3 jumps left. Re-engage.", first.Text);
+        Assert.Equal("Autopilot off at 11, 3 jumps left. Re-engage.", first.Text);
         Assert.True(first.Spoken);
         Assert.Equal(AwayAlerts.Autopilot, first.Delivery?.Away);
-        Assert.Equal(first.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
+        var phone = WebUiEndpoints.StatusForPage(board);
+        Assert.Null(phone.Cue);
+        Assert.True(phone.Route?.AutopilotOff);
         test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
         test.Route.Step();
         Assert.Single(test.Stops());
@@ -2113,7 +2123,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 var pins = new[] { Bypass.ToString() };
                 var status = JsonSerializer.SerializeToElement(test.Route.Status()).GetProperty("route");
                 Assert.Equal(pins, status.GetProperty("autopilot_stops").EnumerateArray().Select(v => v.GetString()));
-                Assert.Equal(pins, WebUiEndpoints.StatusForPage(board).Route?.Stops);
+                Assert.False(WebUiEndpoints.StatusForPage(board).Route?.AutopilotOff);
                 Assert.Equal(pins, test.Route.View(test.Engine.Pilot.Now)?.Stops);
                 test.Engine.Time.Advance(TimeSpan.FromSeconds(5));
                 await test.Log("Autopilot engaged", "Jumping from 11 to 12", "Jumping from 12 to 15",
@@ -2221,7 +2231,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await check;
         if (readAfterBurst) await test.LogAt(disabledAt, "Autopilot disabled");
         test.Route.Step();
-        Assert.Equal("Rerouted around 13. Re-engage autopilot. Next gate 12.", Assert.Single(test.Stops()).Text);
+        Assert.Equal("Detour set around 13. Re-engage autopilot. Next gate 12.", Assert.Single(test.Stops()).Text);
     }
 
     [Fact]

@@ -11,16 +11,15 @@ public sealed partial class FightState
     {
         internal string Title => Kind switch
         {
-            "scram" => "Scrambled",
-            "point" => "Pointed",
+            "scram" or "point" => "Tackled",
             "fire" => "Under fire",
-            "hull" => $"Hull {Seconds} s",
-            _ => $"Cap {Seconds} s"
+            "hull" => $"Hull gone in {Seconds} s",
+            _ => Seconds == 0 ? "Capacitor empty" : $"Cap empty in {Seconds} s"
         };
         internal string Speech => Kind switch
         {
-            "hull" => $"Hull {Seconds} seconds.",
-            "cap" => $"Cap {Seconds} seconds.",
+            "hull" => $"Hull gone in {Seconds} seconds.",
+            "cap" => Seconds == 0 ? "Capacitor empty." : $"Capacitor empty in {Seconds} seconds.",
             _ => Title + "."
         };
         internal int Stage => Kind switch { "hull" => 5, "cap" => 4, "scram" => 3, "point" => 2, _ => 1 };
@@ -41,10 +40,10 @@ public sealed partial class FightState
                     pressure.Kind == "fire" ? "Player damage logged." : "Warp tackle attempt logged.");
             _announcedPressure = pressure;
         }
-        if (!_hullCalled && HullCountdown(hull, now) is { } hullCue)
+        if (!_hullCalled && HullCountdown(TimeToDeplete(now, includeHull: true), now) is { } hullCue)
         {
             _hullCalled = true;
-            Add(hullCue, "fight.hull_soon", "Estimated time to hull at current incoming damage.");
+            Add(hullCue, "fight.hull_soon", "Estimated time until the hull is gone at current incoming damage.");
         }
         if (!_capCalled && CapCountdown(now) is { } capCue)
         {
@@ -94,7 +93,20 @@ public sealed partial class FightState
             || fix.Who.CharacterId != site.Who?.CharacterId || fix.SystemId != site.SystemId)
             return [];
 
-        return new[] { PlayerPressure(now), HullCountdown(TimeToHull(now), now), CapCountdown(now) }
-            .OfType<CombatCue>().ToArray();
+        var pressure = PlayerPressure(now);
+        var hull = HullCountdown(TimeToDeplete(now, includeHull: true), now);
+        var cap = CapCountdown(now);
+        if (pressure is null && (hull is not null || cap is not null))
+        {
+            var hit = _in.LastOrDefault(hit => hit.Amount > 0 && hit.Time <= now
+                && hit.Time > now.AddSeconds(-DamageWindowSeconds));
+            if (hit.Who is not null)
+            {
+                var source = _attackers[hit.Who].Ship is { } ship ? $"{hit.Who} · {ship}" : hit.Who;
+                if (hull is not null) hull = hull with { Source = source };
+                else if (cap is not null) cap = cap with { Source = source };
+            }
+        }
+        return new[] { pressure, hull, cap }.OfType<CombatCue>().ToArray();
     }
 }

@@ -24,6 +24,34 @@ public sealed class PhoneSnapshotTests
     }
 
     [Fact]
+    public async Task PhoneShowsEmptyModuleAndDiscardsItWhenThePilotGoesOffline()
+    {
+        using var replay = new ReplayEngine(Now, new ComputerConfig());
+        var pilot = Site.Who!;
+        replay.Pilot.SetWho(pilot);
+        replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var board = replay.Get<BoardComputer>();
+        board.UseDemoData();
+        var log = Path.Combine(replay.GameLogs, $"20261130_120000_{pilot.CharacterId}.txt");
+        await File.WriteAllTextAsync(log, $"Listener: {pilot.Name}\n");
+        await replay.GameLog.StepAsync(true, default);
+        await File.AppendAllLinesAsync(log,
+            ["[ 2026.11.30 12:00:00 ] (notify) Undocking from Tama Station to Tama solar system."]);
+        await replay.GameLog.StepAsync(true, default);
+
+        var charge = GameLogFeature.UndockChargeDelivery(pilot.CharacterId, pilot.Name, Now, ["Small Capacitor Booster II"]);
+        replay.Get<AlertBus>().Raise(2, "briefing", charge.Title,
+            facts: new(GameLogFeature.UndockChargeWarning, CharacterId: pilot.CharacterId), delivery: charge);
+        Assert.Equal(new("No charges", "Small Capacitor Booster II"), WebUiEndpoints.StatusForPage(board).Cue);
+
+        replay.Pilot.SetOnline(false);
+        Assert.Equal(new("Not watching", "Pilot offline"), WebUiEndpoints.StatusForPage(board).Cue);
+        replay.Get<SettingsStore>().Update(config => config.Enabled = false);
+        Assert.Equal(new("Not watching", "Board paused"), WebUiEndpoints.StatusForPage(board).Cue);
+    }
+
+    [Fact]
     public void CrossingsCarryProgressAndCampEvidenceFromEitherSide()
     {
         var departure = Report(0, "departure", "likely_camp") with { Kills = 7, SpanMinutes = 22 };
@@ -86,11 +114,9 @@ public sealed class PhoneSnapshotTests
             Reason: RouteFeature.NextGate, Crossing: 1, CampSide: "departure");
         var reroute = new RouteFeature.RerouteState(warning, new(1, "Pilot", "Rerouted", ExtraJumps: 5));
         var gates = WebUiEndpoints.NextGates(Route(Report(0, "departure", "likely_camp")), warning);
-        var route = new WebUiEndpoints.Route("Hek", "watching", 3, gates, Passed: 2, SetBy: "Codex");
+        var route = new WebUiEndpoints.Route("Hek", "watching", 3, gates, Passed: 2);
         var cue = WebUiEndpoints.RouteCue(reroute, route);
-        Assert.Equal("Not rerouted", cue?.Title);
-        Assert.Equal("NEXT GATE", cue?.Detail);
-        Assert.Equal(gates[0].System, cue?.Place);
+        Assert.Equal(new("Camp ahead", "Kari, next gate", "Hold before jumping."), cue);
     }
 
     [Fact]
@@ -101,39 +127,39 @@ public sealed class PhoneSnapshotTests
         Feed(fight, 1, "Warp disruption attempt from Hostile Pilot 2[STAR](Demo Ship 2) to you!");
         Feed(fight, 19, "60 from Hostile Pilot 3[ABCD](Demo Ship 3) - Light Ion Blaster II - Hits");
 
-        Assert.Equal(new("scram", "Scrambled", Source: "Hostile Pilot · Demo Ship"), Combat(fight, 19));
-        Assert.Equal(new("point", "Pointed", Source: "Hostile Pilot 2 · Demo Ship 2"), Combat(fight, 20));
-        Assert.Equal(new("fire", "Under fire", Source: "Hostile Pilot 3 · Demo Ship 3"), Combat(fight, 21));
+        Assert.Equal(new("Tackled", "Scram · Hostile Pilot · Demo Ship"), Combat(fight, 19));
+        Assert.Equal(new("Tackled", "Point · Hostile Pilot 2 · Demo Ship 2"), Combat(fight, 20));
+        Assert.Equal(new("Under fire", "Hostile Pilot 3 · Demo Ship 3"), Combat(fight, 21));
         Assert.Null(Combat(fight, 29));
         Assert.Empty(fight.ReadCombatCues(Site with { SystemId = 11 }, Now.AddSeconds(19)));
     }
 
     [Fact]
-    public void RepeatedTackleAndHullCountdownAreSeparateCues()
+    public void RepeatedTackleAndHullCountdownShareOneBanner()
     {
         var fight = new FightState { Ship = new("Confessor", 1020, 0, 450, 0, 0, 2) };
         Feed(fight, 0, "Warp scramble attempt from Hostile Pilot[VOID](Demo Ship) to you!");
         Feed(fight, 15, "Warp scramble attempt from Hostile Pilot[VOID](Demo Ship) to you!");
-        Assert.Equal("Scrambled", Combat(fight, 20)?.Title);
+        Assert.Equal("Tackled", Combat(fight, 20)?.Title);
 
-        Feed(fight, 21, "280 from Hostile Pilot[VOID](Demo Ship) - Autocannon - Hits");
+        Feed(fight, 21, "400 from Hostile Pilot[VOID](Demo Ship) - Autocannon - Hits");
         Feed(fight, 21, "Stasis webifier from Hostile Pilot[VOID](Demo Ship) to you!");
-        Assert.Equal(["Scrambled", "Hull 27 s"], fight.ReadCombatCues(Site, Now.AddSeconds(21)).Select(c => c.Title));
+        Assert.Equal(new("Tackled", "Scram · Hostile Pilot · Demo Ship", HullSeconds: 27), Combat(fight, 21));
     }
 
     [Fact]
-    public void UnderFireAndHullExposeOnlyTheirCallTitles()
+    public void UnderFireIncludesHullCountdown()
     {
         var fight = new FightState { Ship = new("Confessor", 1020, 0, 450, 0, 0, 2) };
         Feed(fight, 0, "90 from Hostile Pilot[VOID](Demo Ship) - Autocannon - Hits");
-        Assert.Equal(new("fire", "Under fire", Source: "Hostile Pilot · Demo Ship"), Combat(fight, 0));
+        Assert.Equal(new("Under fire", "Hostile Pilot · Demo Ship"), Combat(fight, 0));
         Assert.Single(fight.ReadCombatCues(Site, Now));
         Feed(fight, 1, "230 from Hostile Pilot[VOID](Demo Ship) - Autocannon - Hits");
         Feed(fight, 1, "Stasis webifier from Hostile Pilot[VOID](Demo Ship) to you!");
         Feed(fight, 1, "42 GJ energy neutralized Hostile Pilot[VOID](Demo Ship) - Small Energy Neutralizer");
 
         Assert.Equal(FightState.Verdict.Leave, fight.Current);
-        Assert.Equal(["Under fire", "Hull 7 s"], fight.ReadCombatCues(Site, Now.AddSeconds(1)).Select(c => c.Title));
+        Assert.Equal(new("Under fire", "Hostile Pilot · Demo Ship", HullSeconds: 11), Combat(fight, 1));
     }
 
     [Fact]
@@ -154,31 +180,78 @@ public sealed class PhoneSnapshotTests
         Assert.Null(Combat(fight, 1));
     }
 
-    [Fact]
-    public void SuccessfulAndFailedWritesProjectDistinctCues()
+    [Theory]
+    [InlineData(null, "Route change failed. Check your route in EVE.")]
+    [InlineData("Waypoints unconfirmed", "Route change failed. Check your route in EVE.")]
+    [InlineData("Waypoints restored", "Route change failed. Previous route kept.")]
+    public void WaypointFailureIsACampBannerEvenWhenTheRouteIsUnavailable(string? recovery, string instruction)
     {
-        var route = new WebUiEndpoints.Route("Hek", "watching", 3, [new("Kari", "camp")]);
-        var result = new RouteFeature.RouteNotice(1, "Pilot", "Rerouted", ExtraJumps: 5, Crossing: 3, CampSystem: "Austraka");
-        var rerouted = WebUiEndpoints.RouteCue(new(null, result), route);
-        Assert.Equal(5, rerouted?.ExtraJumps);
-        Assert.Equal("Austraka", rerouted?.Place);
-        Assert.Equal("3 ahead", rerouted?.Detail);
-
-        var failure = result with { Title = "Reroute failed", ExtraJumps = null, Reason = RouteFeature.WaypointAccess, Crossing = 1 };
-        var failed = WebUiEndpoints.RouteCue(new(null, failure), route);
-        Assert.Equal(RouteFeature.NotRerouted, failed?.Title);
-        Assert.Equal("waypoint-warning", failed?.Tone);
-        Assert.Equal("WAYPOINT ACCESS", failed?.Detail);
-
-        var snapshot = new WebUiEndpoints.PhoneStatus(true, true, Now, 1, "Demo Pilot", "Sist", "space",
-            failed, route, new(2, "Codex"));
-        var json = JsonSerializer.Serialize(snapshot, WebUiEndpoints.Json);
-        Assert.DoesNotContain("Soon", json);
-        Assert.DoesNotContain("WatchRules", json);
-        Assert.DoesNotContain("Coverage", json, StringComparison.OrdinalIgnoreCase);
-        using var body = JsonDocument.Parse(json);
-        Assert.Equal(2, body.RootElement.GetProperty("Watch").GetProperty("MaxJumps").GetInt32());
+        var failure = new RouteFeature.RouteNotice(1, "Pilot", "Reroute failed", Detail: recovery,
+            Reason: RouteFeature.WaypointAccess, Crossing: 3, CampSystem: "Kronsur");
+        Assert.Equal(new("Camp ahead", "Kronsur, 3 jumps", instruction), WebUiEndpoints.RouteCue(new(null, failure), null));
     }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "Re-engage autopilot.")]
+    public void DetourIncludesJumpCostAndKnownAutopilotStop(bool off, string? instruction)
+    {
+        var detour = new RouteFeature.RouteNotice(1, "Pilot", "Rerouted", ExtraJumps: 5, Crossing: 3, CampSystem: "Kronsur");
+        Assert.Equal(new("Detour set", "Around Kronsur, +5 jumps.", instruction), WebUiEndpoints.DetourCue(new(null, detour), off));
+    }
+
+    [Theory]
+    [InlineData(RouteFeature.NextGate, 1, false, "Kronsur, next gate", "Hold before jumping.")]
+    [InlineData(RouteFeature.NextGate, 1, true, "Kronsur, next gate", "Autopilot stopped. Hold.")]
+    [InlineData(RouteFeature.NoSaferRoute, 3, false, "Kronsur, 3 jumps", "No way around.")]
+    [InlineData(RouteFeature.AddsLowSec, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
+    [InlineData(RouteFeature.AutoOff, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
+    [InlineData(RouteFeature.Stopped, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
+    [InlineData(RouteFeature.WatchOnly, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
+    [InlineData(RouteFeature.PilotOffline, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
+    [InlineData(RouteFeature.PositionUnknown, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
+    [InlineData(RouteFeature.WaypointAccess, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
+    public void CampHidesDecisionCodes(string reason, int crossing, bool braked, string place, string instruction)
+    {
+        var warning = new RouteFeature.RouteNotice(1, "Pilot", RouteFeature.NotRerouted, Reason: reason,
+            Crossing: crossing, CampSystem: "Kronsur", Braked: braked);
+        var gates = Enumerable.Repeat(new WebUiEndpoints.Gate("Quiet", "no_kills", true), crossing - 1)
+            .Append(new("Kronsur", "camp")).ToArray();
+        Assert.Equal(new("Camp ahead", place, instruction),
+            WebUiEndpoints.RouteCue(new(warning, null), new("Hek", "watching", crossing, gates)));
+    }
+
+    [Theory]
+    [InlineData(false, true, "space", "Computer unreachable")]
+    [InlineData(true, false, "space", "Board paused")]
+    [InlineData(true, true, "no_pilot", "No pilot")]
+    [InlineData(true, true, "offline", "Pilot offline")]
+    [InlineData(true, true, "unknown", "Position unknown")]
+    [InlineData(true, true, "docked", null)]
+    [InlineData(true, true, "space", null)]
+    public void UnavailableReasonDependsOnEngineAndPilot(bool active, bool enabled, string position, string? text)
+        => Assert.Equal(text, WebUiEndpoints.Unavailable(active, enabled, position));
+
+    [Fact]
+    public void TackleAndFireLeadTravelAndFittingCuesAndKeepTheFollowedPilotFirstOnATie()
+    {
+        WebUiEndpoints.Cue[] cues =
+        [
+            new("No charges", "Small Capacitor Booster II"),
+            new("Under fire", "Hostile Pilot"),
+            new("Detour set", "Around Kronsur, +5 jumps.", Pilot: "Demo Scout", PilotId: 2),
+            new("Camp ahead", "Kronsur, next gate", "Hold before jumping."),
+            new("Tackled", "Point · Hostile Pilot"),
+            new("Tackled", "Scram · Hostile Pilot", Pilot: "Demo Hauler", PilotId: 3)
+        ];
+        Assert.Equal(new[] { cues[4], cues[5], cues[1], cues[3], cues[2], cues[0] }, WebUiEndpoints.OrderCues(cues));
+    }
+
+    [Fact]
+    public void ACapacitorCountdownStaysInsideTheTackleBanner()
+        => Assert.Equal(new("Tackled", "Scram · Hostile", HullSeconds: 8, CapSeconds: 36),
+            WebUiEndpoints.CombatBanner([new("scram", Now, Now, "Hostile"), new("hull", Now, Now, Seconds: 8),
+                new("cap", Now, Now, Seconds: 36)]));
 
     private static List<FightState.Call> Feed(FightState fight, int seconds, string line)
     {
@@ -187,8 +260,7 @@ public sealed class PhoneSnapshotTests
     }
 
     private static WebUiEndpoints.Cue? Combat(FightState fight, int seconds)
-        => fight.ReadCombatCues(Site, Now.AddSeconds(seconds)).FirstOrDefault() is { } cue
-            ? new(cue.Kind, cue.Title, Source: cue.Source) : null;
+        => WebUiEndpoints.CombatBanner(fight.ReadCombatCues(Site, Now.AddSeconds(seconds)));
 
     private static RouteFeature.WatchedRoute Route(params GateReport[] reports)
         => new("Hek", "watching", 3, ["Kari", "Kamela", "Hek"], [.. reports], null, true);

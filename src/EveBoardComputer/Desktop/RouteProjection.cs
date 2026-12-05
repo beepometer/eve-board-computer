@@ -138,13 +138,16 @@ internal sealed record RerouteCard(string Title, string Pilot, string? Place, st
 {
     internal static IEnumerable<RerouteCard> Build(RouteFeature.RerouteState? state)
     {
-        if (state?.Warning is { } warning) yield return Card(warning, true);
-        if (state?.AvoidedCamp is { } camp) yield return Card(camp, true);
-        if (state?.Change is { } change) yield return Card(change, false);
+        if (state?.Warning is { } warning) yield return Card(warning);
+        if (state?.AvoidedCamp is { } camp) yield return Card(camp);
+        if (state?.Change is { } change) yield return Card(change);
 
-        static RerouteCard Card(RouteFeature.RouteNotice cue, bool warning)
-            => new(cue.Title, cue.Pilot, cue.Place, cue.Reason, cue.Detail, cue.Attribution?.Credit,
-                cue.PilotId, cue.StopRouteId, warning);
+        static RerouteCard Card(RouteFeature.RouteNotice cue)
+        {
+            var title = RouteFeature.NoticeTitle(cue);
+            return new(title, cue.Pilot, cue.Place, cue.Reason, cue.Detail, cue.Attribution?.Credit,
+                cue.PilotId, cue.StopRouteId, title == RouteFeature.CampAhead);
+        }
     }
 }
 

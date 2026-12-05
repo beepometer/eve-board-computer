@@ -16,7 +16,7 @@ Set the `EveLogs__Path` environment variable to the absolute path of the `logs` 
 
 ## Alerts
 
-Use **Settings → Alerts** to enable desktop notifications and spoken urgent alerts. A reroute’s **Stop** action turns off further reroutes for that route and keeps the current waypoints. If saving fails, use **Stop** again to retry. [macOS alerts](mac.md#notifications-login-and-speech) · [Linux alerts](linux.md#desktop-features)
+Use **Settings → Alerts** to enable desktop notifications and spoken urgent alerts. On the phone, **Stop reroutes** on a **Detour set** banner turns off further reroutes for that route and keeps the current waypoints. If saving fails, tap **Retry stop**. The desktop action is **Stop**. [macOS alerts](mac.md#notifications-login-and-speech) · [Linux alerts](linux.md#desktop-features)
 
 In `computer.json`, `Voice` enables spoken alerts and `SpeechVoice` selects `George`, `Nicole` or `System` where available. The first use of George or Nicole downloads the Kokoro model. The board uses the system voice during installation if one is available. Spoken alerts and voice commands have independent settings.
 

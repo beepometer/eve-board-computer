@@ -85,7 +85,7 @@ public sealed class RecordedFightTests
         if (signedIn) Assert.Equal(kind, Assert.Single(replay.GameLog.Fight.ReadCombatCues(replay.Pilot.Now, at)).Kind);
         var alert = Assert.Single(replay.Alerts.All, a => a.Kind == "combat");
         Assert.Equal(("fight.tackle", at), (alert.RuleId, alert.Time));
-        Assert.Equal(kind == "scram" ? "Scrambled" : "Pointed", alert.Text);
+        Assert.Equal("Tackled", alert.Text);
         if (signedIn) Assert.Equal("Hostile Pilot · " + hull, alert.Delivery?.Source);
 
         if (signedIn)
