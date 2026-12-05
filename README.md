@@ -13,6 +13,7 @@ and keeps your orders and timers in one place.</p>
   <img src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-2b3440" alt="Windows, macOS and Linux">
   <img src="https://img.shields.io/badge/price-free-2b3440" alt="Free">
   <img src="https://img.shields.io/badge/telemetry-none-2b3440" alt="No telemetry">
+  <a href="https://mcprush.com/to/eve-board-computer-mcp?ref=badge"><img src="https://mcprush.com/badge/eve-board-computer-mcp/score.svg" alt="EVE Board Computer MCP on mcprush: security grade A"></a>
 </p>
 
 ![The board: a camp warning on the route ahead, the watched route, the next deadlines, orders that need a look and the last fight](docs/images/board.png)
