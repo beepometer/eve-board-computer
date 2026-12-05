@@ -146,7 +146,7 @@ public sealed class BoardComputer : BackgroundService
         if (delivery.PilotId != fix.Who?.CharacterId) return false;
         if (alert.RuleId == RouteFeature.AutopilotStopped)
             return Feature<RouteFeature>()?.IsStopCurrent(delivery) == true;
-        if (alert.RuleId is RouteFeature.CampBrakeStopped or RouteFeature.CampBrakeClear)
+        if (alert.RuleId is RouteFeature.CampBrakeStopped or RouteFeature.CampBrakeResumed or RouteFeature.CampBrakeClear)
             return Feature<RouteFeature>()?.IsCampBrakeCurrent(delivery) == true;
         if (alert.RuleId == RouteFeature.CoverageLost)
             return Feature<RouteFeature>()?.IsCoverageWarningCurrent(fix, delivery) == true;

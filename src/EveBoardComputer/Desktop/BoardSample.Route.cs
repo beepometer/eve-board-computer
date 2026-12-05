@@ -99,7 +99,8 @@ internal static partial class BoardSample
                         "Ink Intel", "Rens gate in Auga +3 hostiles"),
                     new("Amamake", "Vard gate", 0, "arrival", "crossing", now.AddMinutes(-1), now.AddSeconds(-58),
                         "Own log", "")] : [],
-                state == "unavailable" ? "No stargate route" : null, state is not ("unavailable" or "assistant"))
+                state switch { "unavailable" => "No stargate route", "off-route" => "Docked in Amarr, off route.", _ => null },
+                state is not ("unavailable" or "assistant"))
             { SetBy = state == "assistant" ? "Codex" : null };
             var rule = watchState is null ? null : WebUiDemo.Detail<WatchRuleView>("assistant-watch", AssistantWatchAt);
             return new("Amamake", "Rens", preference, Watch: watch,

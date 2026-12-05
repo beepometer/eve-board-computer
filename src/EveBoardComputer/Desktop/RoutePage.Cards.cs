@@ -122,7 +122,7 @@ internal sealed partial class RoutePage
         var buttons = Row();
         if (watch.WatchId is { } watchId)
         {
-            var stop = Async("Stop watch", () => Stop(pilotId, watchId: watchId));
+            var stop = Async(watch.Ended ? "Clear" : "Stop watch", () => Stop(pilotId, watchId: watchId));
             stop.IsEnabled = !_busy;
             buttons.Children.Add(stop);
         }

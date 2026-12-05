@@ -62,8 +62,14 @@
       }
     },
     "route-off-route": {
+      "System": "Amarr",
+      "Position": "docked",
+      "Cue": {
+        "Title": "Not watching",
+        "Text": "Docked in Amarr, off route."
+      },
       "Route": {
-        "Destination": "Hek",
+        "Destination": "Nourvukaiken",
         "State": "off_route",
         "Gates": []
       }
@@ -214,12 +220,46 @@
         "Instruction": "Autopilot stopped. Hold."
       }
     },
-    "camp-ahead-no-way-around": {
+    "camp-ahead-autopilot-on": {
+      "System": "Tama",
+      "Route": {
+        "Destination": "Nourvukaiken",
+        "State": "watching",
+        "JumpsLeft": 1,
+        "Gates": [{"System": "Nourvukaiken", "State": "camp"}]
+      },
+      "Cue": {
+        "Title": "Camp ahead",
+        "Text": "Nourvukaiken, next gate",
+        "Instruction": "Autopilot on. Hold."
+      }
+    },
+    "camp-ahead-detour-coverage": {
+      "System": "Tierijev",
+      "Route": {
+        "Destination": "Nourvukaiken",
+        "State": "watching",
+        "JumpsLeft": 5,
+        "Gates": [
+          {"System": "Tannolen", "State": "no_kills", "Checked": true},
+          {"System": "Onatoh", "State": "no_kills", "Checked": true},
+          {"System": "Sujarento", "State": "no_kills", "Checked": true},
+          {"System": "Tama", "State": "no_kills", "Checked": true},
+          {"System": "Nourvukaiken", "State": "camp"}
+        ]
+      },
+      "Cue": {
+        "Title": "Camp ahead",
+        "Text": "Nourvukaiken, 5 jumps",
+        "Instruction": "Detour coverage missing."
+      }
+    },
+    "camp-ahead-no-safer-detour": {
       "Route": "camp-in-three",
       "Cue": {
         "Title": "Camp ahead",
         "Text": "Hulm, 3 jumps",
-        "Instruction": "No way around."
+        "Instruction": "No safer detour."
       }
     },
     "camp-ahead-route-unconfirmed": {
@@ -246,7 +286,6 @@
       "Cue": {
         "Title": "Camp ahead",
         "Text": "Amamake, 2 jumps",
-        "Instruction": "Hold before jumping.",
         "Pilot": "Demo Hauler",
         "PilotId": 3
       }

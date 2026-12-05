@@ -41,15 +41,15 @@ public sealed partial class RouteFeature
     }
 
     private sealed record Signal(long System, long Other, int Rank, DateTime At, DateTime? Observed,
-        CynoAttribution? Attribution = null, bool CynoOnly = false);
+        CynoAttribution? Attribution = null, bool CynoOnly = false, bool Established = false);
     private sealed record Evaluation(RouteWatch.State Route, SdeLite Map, List<Signal> Evidence,
         int Crossing, long? LockedExit, bool AllowNextGate, RouteService.Diversion? Detour, HashSet<long> CandidateSystems);
     private sealed record DiversionWrite(Guid RouteId, PilotFix Position, RouteWatch.State Route, Signal Signal, RouteNotice Warning, Incident Incident,
-        RouteService.Diversion Detour, int ForkDistance, bool AtPendingFork, bool NeedsHourlyKills);
+        RouteService.Diversion Detour, int ForkDistance, bool AtPendingFork, bool NeedsHourlyKills, long HistoryRevision);
     internal sealed record RouteNotice(long PilotId, string Pilot, string Title, string? Place = null,
         string? Detail = null, Guid? StopRouteId = null, DateTime? Expires = null, int? ExtraJumps = null,
         string? Reason = null, int? Crossing = null, string? CampSystem = null, string? CampSide = null, bool Braked = false,
-        CynoAttribution? Attribution = null, bool CynoOnly = false);
+        CynoAttribution? Attribution = null, bool CynoOnly = false, DateTime? EvidenceAt = null, bool AutopilotOn = false);
     internal sealed record RerouteState(RouteNotice? Warning, RouteNotice? Change, RouteNotice? AvoidedCamp = null);
 
     private static bool WriteUnconfirmed(Exception ex)
@@ -88,7 +88,7 @@ public sealed partial class RouteFeature
     internal bool HasFeedCoverage(IEnumerable<long> systems, long system, DateTime killedAt, DateTime observed, DateTime now)
         => observed >= killedAt
             && _killfeed.RouteCoveredThrough(system, killedAt) >= observed
-            && _killfeed.CoversRoute(systems, now.AddMinutes(-45), now - KillfeedFeature.Freshness);
+            && _killfeed.CoversWatchedRoute(systems, now.AddMinutes(-ThreatField.CampWindowMinutes), now - KillfeedFeature.Freshness);
 
     internal RerouteState? RerouteView(PilotFix fix) => RouteFor(fix).RerouteView(fix);
 
@@ -103,6 +103,9 @@ public sealed partial class RouteFeature
     internal const string NotRerouted = "Not rerouted";
     internal const string NextGate = "NEXT GATE";
     internal const string NoSaferRoute = "NO SAFER ROUTE";
+    internal const string DetourCoverage = "DETOUR COVERAGE";
+    internal const string AwaitingFork = "AWAITING FORK";
+    internal const string AlreadyRerouted = "ALREADY REROUTED";
     internal const string AddsLowSec = "ADDS LOW-SEC";
     internal const string AutoOff = "AUTO OFF";
     internal const string Stopped = "STOPPED";
@@ -484,6 +487,8 @@ public sealed partial class RouteFeature
                 && watching ? cue : null;
             var avoided = watching && _autoStopped && _avoidedCamp is { } camp && camp.PilotId == pilot.CharacterId
                 && camp.Expires > now && camp.Place != warning?.Place ? camp : null;
+            if (warning is { Braked: true } && _campBrake is { Reengaged: true } brake && AutopilotIs(fix, engaged: true))
+                warning = warning with { Title = brake.ResumeText, Braked = false, AutopilotOn = true };
             if (warning is null)
             {
                 warning = avoided;
@@ -582,6 +587,8 @@ public sealed partial class RouteFeature
             if (!fix.HasOnlineEvidence(now)) return PositionUnknown;
             if (!fix.Online) return PilotOffline;
             if (!fix.HasPositionEvidence(now)) return PositionUnknown;
+            if (crossing == 1 && _campBrake is { Succeeded: true, Reengaged: true } brake
+                && brake.OnApproach(fix, route) && AutopilotIs(fix, engaged: true)) return NextGate;
             if (crossing == 1 && !FreeToReroute(fix, now) && !atPendingFork && !CanBrake(fix, now)) return NextGate;
             return HasWaypointAccess(fix, route) ? null : WaypointAccess;
         }
@@ -607,10 +614,11 @@ public sealed partial class RouteFeature
                 || State(fix, route) != "watching" || fix.Sde is not { } sde || !MapMatchesArchive(sde)) return default;
 
             var legs = RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft);
+            var historyRevision = _owner._killfeed.RouteHistoryRevision;
             var signals = _owner._killfeed.RouteCamps(legs, sde, now, forActions: true)
                 .Where(camp => sde.GateDestinations.ContainsKey(camp.GateId))
                 .Select(camp => new Signal(camp.SystemId, sde.GateDestinations[camp.GateId], RouteService.CampRank(camp),
-                    camp.LastKill, camp.Received, camp.Cyno, camp.CynoOnly)).ToList();
+                    camp.LastKill, camp.Received, camp.Cyno, camp.CynoOnly, camp.Established)).ToList();
 #if DEBUG
             ReadDebugCamp(pilot.CharacterId, route, now);
             var simulated = _debugCamp is { } injected && injected.TripId == route.TripId && now - injected.Evidence.At < CampFreshness
@@ -621,18 +629,21 @@ public sealed partial class RouteFeature
             foreach (var expired in _campIncidents.Where(pair => pair.Value.Until <= now).Select(pair => pair.Key).ToList())
                 _campIncidents.Remove(expired);
             var incidents = new Dictionary<Signal, Incident>();
-            foreach (var signal in signals.Where(signal => signal.Rank == 3 && now - signal.At < CampFreshness))
+            foreach (var signal in signals.Where(signal => signal.Rank == 3 && Expiry(signal) > now))
             {
                 var key = (Math.Min(signal.System, signal.Other), Math.Max(signal.System, signal.Other));
                 if (!_campIncidents.TryGetValue(key, out var incident)) _campIncidents[key] = incident = new();
-                var until = signal.At + IncidentQuiet;
+                var until = signal.Established ? Expiry(signal) : signal.At + IncidentQuiet;
                 if (until > incident.Until) incident.Until = until;
                 incidents[signal] = incident;
             }
 
             var path = route.Systems.Skip(route.Index).ToList();
             var lockedExit = fix.ZarzakhLock?.ExitSystem;
-            var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : Math.Min(4, route.JumpsLeft);
+            // Look past the usual approach horizon while an upcoming low-sec entry is still avoidable.
+            var beforeLowSec = Galaxy.IsHighSec(sde, path[0]) && !Galaxy.IsHighSec(sde, path[1]);
+            var approachingLowSec = Galaxy.IsHighSec(sde, path[0]) && path.Skip(1).Any(id => !Galaxy.IsHighSec(sde, id));
+            var horizon = fix.ConfirmedDocked(now) || approachingLowSec ? route.JumpsLeft : Math.Min(4, route.JumpsLeft);
             var bySide = incidents.Keys.ToLookup(signal => (signal.System, signal.Other));
             var chat = HostileGateIntel(pilot.CharacterId, now);
             CheckCampBrakeClear(fix, route, sde, now, alerts, bySide[(path[0], path[1])].Any() || bySide[(path[1], path[0])].Any()
@@ -653,10 +664,10 @@ public sealed partial class RouteFeature
 #endif
                 var ahead = crossing == 1 ? "1 jump ahead" : $"{crossing} jumps ahead";
                 var warning = new RouteNotice(pilot.CharacterId, pilot.Name, "Likely camp", place,
-                    ahead, Expires: signal.At + CampFreshness,
+                    ahead, Expires: Expiry(signal),
                     Crossing: crossing, CampSystem: SystemName(fix, to),
                     CampSide: signal.System == from ? "departure" : "arrival",
-                    Attribution: signal.Attribution, CynoOnly: signal.CynoOnly);
+                    Attribution: signal.Attribution, CynoOnly: signal.CynoOnly, EvidenceAt: signal.At);
                 _warningRoute = route;
 
                 var atFork = pending == (route.TripId, signal.System, signal.Other, route.Here);
@@ -665,11 +676,11 @@ public sealed partial class RouteFeature
                 if (reason is null)
                 {
                     if (incident.Attempted)
-                        reason = NoSaferRoute;
+                        reason = AlreadyRerouted;
                     else if (incident.Failures >= MaxWriteFailures || now < incident.RetryAt)
                         reason = WaypointAccess;
                     else if (PlanDiversion(route, sde, path, [.. signals],
-                        chat, crossing, lockedExit, atFork || FreeToReroute(fix, now) || crossing == 1) is not { } detour)
+                        chat, crossing, lockedExit, atFork || FreeToReroute(fix, now) || crossing == 1 || beforeLowSec) is not { } detour)
                         reason = NoSaferRoute;
                     else if (SameQueue(fix, detour.Waypoints.Select(point => point.Id)))
                         reason = NoSaferRoute;
@@ -684,31 +695,33 @@ public sealed partial class RouteFeature
                         var covered = HasCoverage(signal, route, detour, now);
                         var canUseFallback = !covered && (allowHourlyLookup || HasHourlyActivity(hourly, signal.System, now))
                             && CanCorroborate(signal, route, detour, chat, now);
-                        if (covered || canUseFallback)
-                        {
-                            // Keep evaluating the camp and queue on each tick. Expired evidence cancels a pending fork.
-                            var fork = path.Zip(detour.Path).TakeWhile(pair => pair.First == pair.Second).Count() - 1;
-                            if (fork > 1 && !FreeToReroute(fix, now))
-                            {
-                                _pendingFork = (route.TripId, signal.System, signal.Other, path[fork]);
-                                return default;
-                            }
+                        var fork = path.Zip(detour.Path).TakeWhile(pair => pair.First == pair.Second).Count() - 1;
+                        var waitingForFork = fork > 1 && !FreeToReroute(fix, now);
+                        // Keep tracking the fork while the history query is in flight.
+                        if (waitingForFork)
+                            _pendingFork = (route.TripId, signal.System, signal.Other, path[fork]);
+                        if ((covered || canUseFallback) && !waitingForFork)
                             return (new(_managedRouteId!.Value, fix, route, signal, warning, incident,
-                                detour, fork, atFork, NeedsHourlyKills: !covered && allowHourlyLookup), null);
-                        }
-                        reason = NoSaferRoute;
+                                detour, fork, atFork, NeedsHourlyKills: !covered && allowHourlyLookup, historyRevision), null);
+                        reason = covered ? AwaitingFork : DetourCoverage;
                     }
                 }
 
                 // A hold at the next crossing takes precedence over any later diversion.
                 if (crossing == 1 && reason != WaypointAccess && CanBrake(fix, now)
-                    && HasWaypointAccess(fix, route) && !BrakeAttempted(fix, incident))
+                    && HasWaypointAccess(fix, route) && !BrakeAttempted(fix, route))
                     return (null, new(_managedRouteId!.Value, fix, route, incident, warning, reason));
-                MarkNotRerouted(warning, incident, reason, alerts);
+                if (reason == AwaitingFork)
+                    _routeWarning ??= warning with { Title = "Detour planned", Reason = reason };
+                else
+                    MarkNotRerouted(warning, incident, reason, alerts);
                 if (crossing == 1 || !incident.Attempted) break;
             }
             return default;
         }
+
+        private static DateTime Expiry(Signal signal)
+            => signal.At + (signal.Established ? ThreatField.EstablishedCampFreshness : CampFreshness);
 
         private static string CampName(RouteNotice warning, PilotFix fix)
             => warning.CampSide == "departure" ? SystemName(fix, fix.SystemId) : warning.CampSystem!;
@@ -806,6 +819,18 @@ public sealed partial class RouteFeature
             }
         }
 
+        internal long[] DetourCoverageSystems()
+        {
+            lock (_routeGate)
+            {
+                if (_routeWarning is not { Reason: DetourCoverage } warning || warning.Expires <= Now
+                    || _warningRoute != Watch.Current || State(Fix, Watch.Current) != "watching"
+                    || _evaluation is not { Detour: { } detour } plan || plan.Route != Watch.Current
+                    || plan.Crossing != warning.Crossing || _autoStopped || !_owner._settings.Current.AutoReroute) return [];
+                return detour.Path.ToArray();
+            }
+        }
+
         internal IEnumerable<RouteWatch.Leg> WatchedLegs()
         {
             lock (_routeGate)
@@ -894,7 +919,7 @@ public sealed partial class RouteFeature
                 if (HasCoverage(write.Signal, write.Route, write.Detour, now)
                     || HasHourlyActivity(hourly, write.Signal.System, now)
                     && CanCorroborate(write.Signal, write.Route, write.Detour, HostileGateIntel(pilotId, now), now)) return true;
-                MarkNotRerouted(write.Warning, write.Incident, NoSaferRoute, alerts);
+                MarkNotRerouted(write.Warning, write.Incident, DetourCoverage, alerts);
                 return false;
             }
 
@@ -908,6 +933,9 @@ public sealed partial class RouteFeature
             {
                 lock (_routeGate)
                 {
+                    // Search results may have added camp evidence after this path was evaluated.
+                    if (write.HistoryRevision != _owner._killfeed.RouteHistoryRevision)
+                        throw new WaypointContextChangedException();
                     // Auth or rate limiting may have delayed the first POST past re-engagement.
                     if (write.ForkDistance > 1 && !FreeToReroute(Fix, Now)) throw new WaypointContextChangedException();
                     Validate();
@@ -947,7 +975,8 @@ public sealed partial class RouteFeature
             _destination = waypoints[^1].Name;
             _unwatchedDestination = null;
             _watchOnly = false;
-            _ended = null;
+            _ended = _endedReason = null;
+            _announceWatchEnd = false;
             _failure = null;
             LeadTime?.Reset();
 

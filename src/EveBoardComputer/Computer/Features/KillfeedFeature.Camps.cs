@@ -34,7 +34,7 @@ public sealed partial class KillfeedFeature
     internal List<ThreatField.Camp> RouteCamps(IEnumerable<RouteWatch.Leg> legs, SdeLite sde, DateTime now,
         bool forActions = false)
     {
-        var camps = Threats.Camps(now);
+        var camps = Threats.CampsForRoute(now);
         if (!Listening || !_settings.Current.EveCynoCamps || _eveCyno is null) return camps;
 
         var route = legs.ToLookup(leg => leg.System);
@@ -59,7 +59,7 @@ public sealed partial class KillfeedFeature
                     Cyno = report.Attribution
                 };
                 if (!allowFallback || local.Probability >= 0.7
-                    && (now - local.LastKill < RouteFeature.CampFreshness || local.LastKill >= report.LastKill)) continue;
+                    && (now - local.LastKill < (local.Established ? ThreatField.EstablishedCampFreshness : RouteFeature.CampFreshness) || local.LastKill >= report.LastKill)) continue;
             }
             if (allowFallback)
             {

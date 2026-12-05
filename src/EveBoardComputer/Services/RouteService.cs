@@ -470,7 +470,12 @@ internal static class RouteService
 
         var previousSecurity = Galaxy.CountSecurity(sde, path.Skip(1));
         // The prefix and suffix are unchanged. Apply the limit to arrivals in the replaced leg.
-        return FindDiversion(Galaxy.CountSecurity(sde, segment.Skip(1))) ?? FindDiversion(securityLimit: null);
+        var segmentSecurity = Galaxy.CountSecurity(sde, segment.Skip(1));
+        var campInHighSec = Galaxy.IsHighSec(sde, dangerous.Item1) && Galaxy.IsHighSec(sde, dangerous.Item2);
+        if (!campInHighSec && segmentSecurity != default && Galaxy.IsHighSec(sde, segment[0])
+            && Galaxy.IsHighSec(sde, segment[^1]) && FindDiversion(new Galaxy.SecurityCounts()) is { } highSec)
+            return highSec;
+        return FindDiversion(segmentSecurity) ?? FindDiversion(securityLimit: null);
 
         Diversion? FindDiversion(Galaxy.SecurityCounts? securityLimit)
         {

@@ -65,19 +65,32 @@ public sealed partial class ThreatField
     }
 
     internal const int CampWindowMinutes = 45;
+    internal static readonly TimeSpan EstablishedCampFreshness = TimeSpan.FromMinutes(35);
 
     public List<Camp> Camps(DateTime now, int minutes = CampWindowMinutes)
         => Camps(Recent(now.AddMinutes(-minutes)).Where(k => k.Time <= now), now);
 
-    internal List<Camp> Camps(IEnumerable<Kill> recentKills, DateTime now)
+    internal List<Camp> CampsForRoute(DateTime now)
+        => Camps(Recent(now - Memory).Where(k => k.Time <= now), now, retainEstablished: true);
+
+    internal List<Camp> Camps(IEnumerable<Kill> recentKills, DateTime now, bool retainEstablished = false)
     {
         var kills = recentKills.OrderBy(k => k.Time).ToList();
         return kills.Where(k => k.GateId.HasValue).GroupBy(k => (k.SystemId, Gate: k.GateId!.Value))
-            .Select(g => ScoreGate(g.Key.SystemId, g.Key.Gate, g.Select(k => new Loss(k)).ToList(), kills, now))
-            .OrderByDescending(c => c.Probability).ToList();
+            .Select(g =>
+            {
+                var losses = g.Select(k => new Loss(k)).ToList();
+                if (!retainEstablished || now - losses[0].Kill.Time <= TimeSpan.FromMinutes(CampWindowMinutes))
+                    return ScoreGate(g.Key.SystemId, g.Key.Gate, losses, kills, now, retainEstablished);
+                var extended = ScoreGate(g.Key.SystemId, g.Key.Gate, losses, kills, now, retainEstablished: true);
+                if (extended.Established && extended.Probability >= 0.7
+                    && now - extended.LastKill < EstablishedCampFreshness) return extended;
+                var recent = losses.Where(loss => now - loss.Kill.Time <= TimeSpan.FromMinutes(CampWindowMinutes)).ToList();
+                return recent.Count == 0 ? null : ScoreGate(g.Key.SystemId, g.Key.Gate, recent, kills, now, retainEstablished);
+            }).OfType<Camp>().OrderByDescending(c => c.Probability).ToList();
     }
 
-    private Camp ScoreGate(long system, long gate, List<Loss> losses, List<Kill> all, DateTime now)
+    private Camp ScoreGate(long system, long gate, List<Loss> losses, List<Kill> all, DateTime now, bool retainEstablished)
     {
         var last = losses[^1].Kill;
         var span = (int)Math.Ceiling((last.Time - losses[0].Kill.Time).TotalMinutes);
@@ -106,14 +119,23 @@ public sealed partial class ThreatField
         var interceptions = ambushes.Where(l => !l.Kill.Pod || l.Kill.VictimId is null || !shipPilots.Contains(l.Kill.VictimId)).ToList();
         var travellers = interceptions.Where(l => Traveller(l.Kill)).ToList();
         if (victims == 1 && losses.Count > 1) reasons.Add("one intercepted pilot");
-        var recent = interceptions.Where(l => now - l.Kill.Time < TimeSpan.FromMinutes(30)).ToList();
+        var lastAmbush = ambushes[^1];
+        var elsewhere = victims < 2 ? null : all.LastOrDefault(k => k.SystemId != system && k.Time > lastAmbush.Kill.Time
+            && k.Attackers.Any(a => a.CharacterId is { } id && lastAmbush.Pilots.Contains(id)));
+        var established = retainEstablished && victims >= 4 && !breaking && elsewhere is null
+            && interceptions.Any(earlier => lastAmbush.Kill.Time - earlier.Kill.Time >= TimeSpan.FromMinutes(10)
+                && SameHunters(lastAmbush, earlier));
+        // For a sustained camp, measure the repeated interceptions at the time of its latest activity.
+        var recentSince = established && now - lastAmbush.Kill.Time < EstablishedCampFreshness
+            ? lastAmbush.Kill.Time : now;
+        var recent = interceptions.Where(l => recentSince - l.Kill.Time < TimeSpan.FromMinutes(30)).ToList();
         if (recent.Any(a => recent.Any(b => Independent(a.Kill, b.Kill))))
             Adjust(2, "distinct intercepted pilots");
         if (victims >= 4) Adjust(0.8, "four or more victims");
         if (recent.Any(a => recent.Any(b => SameHunters(a, b))))
         {
             Adjust(1.5, "same attackers");
-            var recentTravellers = travellers.Where(l => now - l.Kill.Time < TimeSpan.FromMinutes(30)).ToList();
+            var recentTravellers = travellers.Where(l => recentSince - l.Kill.Time < TimeSpan.FromMinutes(30)).ToList();
             if (recentTravellers.Any(a => recentTravellers.Any(b => SameHunters(a, b))))
                 Adjust(0.8, "repeat traveller interceptions");
         }
@@ -122,10 +144,7 @@ public sealed partial class ThreatField
         if (victims >= 2 && ambushes.Where(l => !l.Kill.Pod).Select(l => l.Kill.VictimGroupId).Distinct().Count() >= 2)
             Adjust(0.7, "mixed victims");
 
-        var lastAmbush = ambushes[^1];
         if (now - lastAmbush.Kill.Time > TimeSpan.FromMinutes(40)) Adjust(-2.5, "gate quiet over 40 min");
-        var elsewhere = victims < 2 ? null : all.LastOrDefault(k => k.SystemId != system && k.Time > lastAmbush.Kill.Time
-            && k.Attackers.Any(a => a.CharacterId is { } id && lastAmbush.Pilots.Contains(id)));
         if (elsewhere is not null) Adjust(-1.5, "attackers seen elsewhere");
         if (breaking) Adjust(-2.5, "camp breaking: attacker losses");
         if (fleet) Adjust(-5, "two-sided fleet fight");
@@ -151,7 +170,7 @@ public sealed partial class ThreatField
         return new(system, gate, Math.Round(1 / (1 + Math.Exp(-score)), 2), losses.Count - pods, pods,
             attackers.Select(a => a.CharacterId).OfType<long>().Distinct().Count(), smart, hulls, lastAmbush.Kill.Time,
             string.Join(" · ", reasons), losses.Max(l => l.Kill.EnrichedAt ?? l.Kill.Received), losses.Count, elsewhere?.SystemId, elsewhere?.Time)
-            { Interceptions = victims, SpanMinutes = span };
+            { Interceptions = victims, SpanMinutes = span, Established = established };
     }
 
     private static (bool Smartbombs, bool Signature) ScoreHulls(List<Loss> ambushes, List<Loss> travellers,

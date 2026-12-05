@@ -6,8 +6,11 @@ namespace EveBoardComputer.Computer;
 public sealed partial class KillfeedFeature
 {
     private TimeSpan _routeHistoryBackoff;
+    private long _routeHistoryRevision;
+    internal long RouteHistoryRevision => Interlocked.Read(ref _routeHistoryRevision);
+    internal Func<IEnumerable<long>>? DetourCoverageSystems { get; set; }
 
-    private async Task<TimeSpan> StepRouteHistoryAsync(CancellationToken stop)
+    internal async Task<TimeSpan> StepRouteHistoryAsync(CancellationToken stop)
     {
         var interval = TimeSpan.FromSeconds(5);
         if (!Listening || !(_settings.Current.EveKillSse || _settings.Current.EveKillPoll)
@@ -15,7 +18,8 @@ public sealed partial class KillfeedFeature
 
         var now = Now;
         var from = now.AddMinutes(-ThreatField.CampWindowMinutes);
-        var watched = (WatchedRouteLegs?.Invoke() ?? []).OrderBy(leg => leg.Jumps).Select(leg => leg.System).Distinct();
+        var watched = (WatchedRouteLegs?.Invoke() ?? []).OrderBy(leg => leg.Jumps).Select(leg => leg.System);
+        var candidates = watched.Concat(DetourCoverageSystems?.Invoke() ?? []).Distinct().ToArray();
         long[] systems;
         lock (_coverageGate)
         {
@@ -26,7 +30,7 @@ public sealed partial class KillfeedFeature
                 if (windows.Count == 0) _routeHistoryWindows.Remove(id);
             }
             // Refresh shortly before the coverage check would expire.
-            systems = watched.Where(system => !Spans(system, from, now - TimeSpan.FromSeconds(30), includeSequences: true))
+            systems = candidates.Where(system => !Spans(system, from, now - TimeSpan.FromSeconds(30), includeSequences: true))
                 .Take(EveKillFeed.SearchSystemsLimit).ToArray();
         }
         if (systems.Length == 0) return interval;

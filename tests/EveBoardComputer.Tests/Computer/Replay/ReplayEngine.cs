@@ -286,7 +286,7 @@ internal sealed class ScriptedKillFeed(TimeProvider time) : IKillFeed
     }
 }
 
-internal sealed class ScriptedEveKillFeed(TimeProvider time) : IEveKillFeed
+internal sealed class ScriptedEveKillFeed(TimeProvider time) : IEveKillFeed, IEveKillRouteHistory
 {
     private readonly List<EveKillEntry> _kills = [];
     public bool BackingOff { get; set; }
@@ -295,6 +295,14 @@ internal sealed class ScriptedEveKillFeed(TimeProvider time) : IEveKillFeed
     public long LastCursor { get; private set; }
     public int PageLimit { get; set; } = int.MaxValue;
     public TimeSpan ObservationLag { get; set; }
+
+    public List<(long[] Systems, DateTime From, DateTime Through)> RouteSearches { get; } = [];
+
+    public Task<IReadOnlyList<LiveKill>> SearchAsync(long[] systems, DateTime from, DateTime through, CancellationToken ct)
+    {
+        RouteSearches.Add((systems, from, through));
+        return Task.FromResult<IReadOnlyList<LiveKill>>([]);
+    }
 
     public void Publish(LiveKill kill) => _kills.Add(new(_kills.Count + 2, kill));
 

@@ -255,7 +255,8 @@ public sealed partial class KillfeedFeature
                     coverage[system] = windows = [];
                 AddWindow(windows, gap);
             }
-            if (!routeOnly) _checkpointRevision++;
+            if (routeOnly) Interlocked.Increment(ref _routeHistoryRevision);
+            else _checkpointRevision++;
         }
     }
 
