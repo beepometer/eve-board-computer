@@ -102,16 +102,11 @@ flowchart TD
 
 <table>
   <tr>
-    <td valign="top" width="25%"><img src="docs/images/phone/flight.png" width="200" alt="On route"><br><sub>On route</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/camp.png" width="200" alt="Camp on the next gate"><br><sub>Camp on the next gate</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/reroute.png" width="200" alt="Rerouted"><br><sub>Rerouted</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/tackle.png" width="200" alt="Scrambled"><br><sub>Scrambled</sub></td>
-  </tr>
-  <tr>
-    <td valign="top" width="25%"><img src="docs/images/phone/under-fire.png" width="200" alt="Under fire"><br><sub>Under fire</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/scrambled-hull.png" width="200" alt="Hull and cap running out"><br><sub>Hull and cap running out</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/alt-watch.png" width="200" alt="Camp near an alt"><br><sub>Camp near an alt</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/docked.png" width="200" alt="Docked"><br><sub>Docked</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/flight.png" width="170" alt="On route"><br><sub>On route</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/camp.png" width="170" alt="Camp on the next gate"><br><sub>Camp on the next gate</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/reroute.png" width="170" alt="Rerouted"><br><sub>Rerouted</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/tackle.png" width="170" alt="Scrambled"><br><sub>Scrambled</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/docked.png" width="170" alt="Docked"><br><sub>Docked</sub></td>
   </tr>
 </table>
 
