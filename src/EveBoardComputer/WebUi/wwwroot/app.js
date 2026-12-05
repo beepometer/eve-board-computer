@@ -223,9 +223,11 @@ function render() {
     const phase = { docked: "Docked", space: "Undocked" }[current?.Position];
     fill("#position", [system, current?.Position], () => system
       ? [mark(current.Position), phase ? h("span", { class: "sr-only" }, phase) : null, system] : []);
-    fill("#route", [route ?? null, followed], () => {
+    const endShown = watching && route?.State === "off_route"
+      && cues.some(cue => cue.PilotId == null && cue.Title === "Not watching");
+    fill("#route", [route ?? null, followed, endShown], () => {
       dismissGatePopover?.();
-      return route ? routePanel(route, followed) : [];
+      return route ? routePanel(route, followed, endShown) : [];
     });
   }
 
@@ -254,14 +256,14 @@ function banner(cue, stop, compact, followed) {
     stop ? stopButton(stop) : null, cynoCredit(cue.Attribution));
 }
 
-function routePanel(route, pilot) {
+function routePanel(route, pilot, endShown) {
   return [
     h("header", {},
       pilot ? h("p", { class: "route-pilot" }, pilot) : null,
       h("div", { class: "summary" }, h("h2", {}, route.Destination),
         route.JumpsLeft == null ? null : h("div", { class: "count" }, route.JumpsLeft,
           h("span", { class: "unit" }, route.JumpsLeft === 1 ? "jump left" : "jumps left"))),
-      h("p", { class: "route-note" }, routeState[route.State]),
+      endShown ? null : h("p", { class: "route-note" }, routeState[route.State]),
       route.AutopilotOff ? h("p", { class: "route-note" }, route.WaypointStop ?? "Autopilot off. Re-engage.") : null),
     route.Gates.length ? routeStrip(route.Gates, route.Passed ?? 0) : null,
     ...route.Gates.filter(gate => gate.State === "camp" || gate.State === "kill").map(gateRow)

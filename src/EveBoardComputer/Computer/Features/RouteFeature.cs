@@ -71,6 +71,7 @@ public sealed partial class RouteFeature : IBoardFeature
             return fix.Who?.CharacterId == id && RouteFor(fix).WarnCampOnRoute(camp, fix);
         };
         killfeed.BackfillRouteSystems = () => ActiveRoutes().SelectMany(route => route.BackfillRouteSystems()).ToArray();
+        killfeed.DetourCoverageSystems = () => ActiveRoutes().SelectMany(route => route.DetourCoverageSystems()).ToArray();
         killfeed.WatchedRouteLegs = () => ActiveRoutes().SelectMany(route => route.WatchedLegs()).ToArray();
     }
 
@@ -151,6 +152,7 @@ public sealed partial class RouteFeature : IBoardFeature
 
     internal const string NotWatching = "Not watching";
     internal const string NoCoverage = "No coverage";
+    internal const string WatchEnded = "route.watch_ended";
     internal const string CoverageLost = "route.coverage_lost";
     private static readonly TimeSpan CoverageVoiceDelay = TimeSpan.FromSeconds(10);
 
@@ -211,6 +213,8 @@ public sealed partial class RouteFeature : IBoardFeature
         private Guid WatchId => Watch.Current?.TripId ?? _unwatchedId;
         private string? _failure;
         private string? _ended;
+        private string? _endedReason;
+        private bool _announceWatchEnd;
         private (Guid Trip, DateTime MissingSince, string? Incident)? _coverageWarning;
 
         internal RouteWatch Watch { get; } = new();
@@ -233,7 +237,8 @@ public sealed partial class RouteFeature : IBoardFeature
                 LeadTime?.Reset();
                 _lastCrossing = null;
                 _watchOnly = false;
-                _destination = _failure = _ended = null;
+                _destination = _failure = _ended = _endedReason = null;
+                _announceWatchEnd = false;
                 _unwatchedDestination = null;
                 ForgetWaypoints();
             }
@@ -303,7 +308,8 @@ public sealed partial class RouteFeature : IBoardFeature
                 else if (!request.AddWaypoint || !request.First || previous is null or { WatchOnly: true })
                     _destination = destination;
                 _failure = issue;
-                _ended = null;
+                _ended = _endedReason = null;
+                _announceWatchEnd = false;
             }
         }
 
@@ -362,7 +368,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     trip_id = s is { JumpsLeft: > 0, Following: true } && s.TripId != Guid.Empty && s.Here == fix.SystemId ? s.TripId : (Guid?)null,
                     destination,
                     destination_id = DestinationId(s),
-                    issue = view?.CoverageMissing == true ? NoCoverage : _failure,
+                    issue = view?.CoverageMissing == true ? NoCoverage : _failure ?? _endedReason,
                     auto_reroute = _managedRouteId is { } id ? new
                     {
                         route_id = id, enabled = _owner._settings.Current.AutoReroute && !_autoStopped && OwnsWaypoints(fix), stopped = _autoStopped
@@ -416,7 +422,9 @@ public sealed partial class RouteFeature : IBoardFeature
                 var autopilotOff = !fix.ConfirmedDocked(now) && AutopilotIs(fix, engaged: false);
                 var brakeCleared = _campBrake is { Succeeded: true, Cleared: true, Resumed: false } brake
                     && brake.OnApproach(fix, current) && HasBrakeCoverage(brake, now);
-                return new(View(fix, phoneHorizon: Math.Max(4, crossing ?? 0)), RerouteViewLocked(fix), crossing, system,
+                var reroute = RerouteViewLocked(fix);
+                var horizon = Math.Max(4, Math.Max(crossing ?? 0, reroute?.Warning?.Crossing ?? 0));
+                return new(View(fix, phoneHorizon: horizon), reroute, crossing, system,
                     PhoneRouteControl(fix), autopilotOff, StopOnRoute(fix, current) || brakeCleared);
             }
         }
@@ -443,7 +451,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 var state = State(fix, route);
                 if (route is null)
                     return state == "idle" || _destination is null ? null
-                        : new(_destination, state, null, [], [], _failure, _watchOnly, DestinationId(null))
+                        : new(_destination, state, null, [], [], _failure ?? _endedReason, _watchOnly, DestinationId(null))
                         {
                             WatchId = _unwatchedId,
                             SetBy = WriteReceipt.AssistantActor(_unwatchedDestination?.Source ?? WriteSource.Unknown, _unwatchedDestination?.Actor)
@@ -534,6 +542,7 @@ public sealed partial class RouteFeature : IBoardFeature
             Action? announceStop;
             RouteNotice? restored;
             AlertDelivery? coverageWarning;
+            string? endedReason;
             var now = Now;
             lock (_routeGate)
             {
@@ -545,7 +554,12 @@ public sealed partial class RouteFeature : IBoardFeature
                 route = Watch.Current;
                 if (State(fix, route) != "watching") route = null;
                 coverageWarning = CheckCoverageWarning(fix, route, now);
+                endedReason = _announceWatchEnd ? _endedReason : null;
+                _announceWatchEnd = false;
             }
+            if (endedReason is not null)
+                _owner._alerts.Raise(1, "route", $"Route watch ended. {endedReason}",
+                    facts: new(WatchEnded, SystemId: fix.SystemId, CharacterId: fix.Who?.CharacterId));
             if (restored is not null) Announce(restored, RerouteWarning);
             announceStop?.Invoke();
             if (coverageWarning is not null)
@@ -656,7 +670,14 @@ public sealed partial class RouteFeature : IBoardFeature
                     AlignWaypoints(previous, Watch.Current);
                 }
                 if (change == RouteWatch.Change.Unreachable) _failure = "No stargate route";
-                if (change == RouteWatch.Change.Left) _ended = "off_route";
+                if (change == RouteWatch.Change.Left)
+                {
+                    _ended = "off_route";
+                    var place = SystemName(fix, move.To);
+                    _endedReason = move.To == fix.SystemId && fix.ConfirmedDocked(now)
+                        ? $"Docked in {place}, off route." : $"Left the route in {place}.";
+                    _announceWatchEnd = true;
+                }
                 if (change == RouteWatch.Change.Arrived)
                 {
                     _ended = "arrived";

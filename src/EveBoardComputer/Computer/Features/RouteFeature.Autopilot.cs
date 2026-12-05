@@ -8,6 +8,7 @@ public sealed partial class RouteFeature
     internal const string AutopilotStopped = "route.autopilot_stopped";
     internal const string HoldBeforeJump = "route.hold";
     internal const string CampBrakeStopped = "route.camp_brake";
+    internal const string CampBrakeResumed = "route.camp_brake_resumed";
     internal const string CampBrakeClear = "route.camp_brake_clear";
 
     internal static string WaypointStopText(string system)
@@ -44,10 +45,13 @@ public sealed partial class RouteFeature
             internal long Next => Route.Systems[Route.Index + 1];
             internal string System => CampName(Warning, Position);
             internal string HoldText => $"{CampAhead} in {System}. Autopilot stopped. Hold.";
+            internal string ResumeText => $"{CampAhead} in {System}. Autopilot on. Hold.";
+            internal string ResumeIncident => IncidentId + ":resumed";
             internal DateTime StartedAt;
             internal bool Succeeded;
             internal bool Cleared;
             internal bool Resumed;
+            internal bool Reengaged;
 
             internal bool OnApproach(PilotFix fix, RouteWatch.State? route)
                 => fix.Who?.GrantId == Position.Who!.GrantId && fix.SystemId == Position.SystemId && fix.Docked != true
@@ -88,7 +92,22 @@ public sealed partial class RouteFeature
                 _autopilot = (pilot.GrantId, engaged);
                 if (engaged)
                 {
-                    if (_campBrake is { Cleared: true } brake) brake.Resumed = true;
+                    if (_campBrake is { Succeeded: true } brake && brake.OnApproach(fix, route))
+                    {
+                        if (brake.Cleared) brake.Resumed = true;
+                        if (!brake.Reengaged && !brake.Cleared && _warningRoute == route
+                            && _routeWarning is { Braked: true, Expires: { } expiry } warning && expiry > now)
+                        {
+                            var until = now + CampReminderInterval;
+                            var delivery = new AlertDelivery(brake.ResumeIncident, 1, CampAhead, pilot.CharacterId,
+                                pilot.Name, warning.Place, now, expiry < until ? expiry : until, expiry,
+                                FromSystem: fix.SystemId, NextSystem: brake.Next, Source: brake.ResumeText);
+                            announce = () => _owner._alerts.Raise(2, "route", brake.ResumeText,
+                                facts: new(CampBrakeResumed, Payload: warning.Attribution, CharacterId: pilot.CharacterId),
+                                delivery: delivery);
+                        }
+                        brake.Reengaged = true;
+                    }
                     if (_stop is not null || _recentWrite is { } write && at >= write.Finished)
                         _recentWrite = null;
                     if (_visitedPin is { } pin && at >= pin.At) _visitedPin = null;
@@ -121,9 +140,8 @@ public sealed partial class RouteFeature
                 && AutopilotIs(fix, engaged: true);
         }
 
-        private bool BrakeAttempted(PilotFix fix, Incident camp)
-            => _campBrake is { } brake && brake.Camp == camp && brake.Position.SystemId == fix.SystemId
-                && brake.Position.Who!.GrantId == fix.Who?.GrantId;
+        private bool BrakeAttempted(PilotFix fix, RouteWatch.State route)
+            => _campBrake is { } brake && brake.OnApproach(fix, route);
 
         private async Task ApplyCampBrakeAsync(CampBrakeWrite brake, RerouteAlerts alerts, CancellationToken stop)
         {
@@ -214,7 +232,8 @@ public sealed partial class RouteFeature
             if (brake.Cleared || !fix.HasCurrentPosition(now) || !HasBrakeCoverage(brake, now)) return;
 
             brake.Cleared = true;
-            alerts.Add(PrepareCampBrake(brake, cleared: true, now.AddSeconds(30)));
+            if (brake.Reengaged && AutopilotIs(fix, engaged: true)) brake.Resumed = true;
+            else alerts.Add(PrepareCampBrake(brake, cleared: true, now.AddSeconds(30)));
         }
 
         private bool HasDisplayedCamp(RouteWatch.State route, SdeLite sde, DateTime now)
@@ -228,12 +247,16 @@ public sealed partial class RouteFeature
                 var now = Now;
                 var fix = Fix;
                 return _owner._settings.Current.Killfeed && _campBrake is { Succeeded: true } brake
-                    && brake.IncidentId == delivery.Incident && Watch.Current is { } route
-                    && brake.OnApproach(fix, route) && fix.HasCurrentPosition(now)
-                    && (delivery.Stage == 1 ? !brake.Cleared && _routeWarning is { Braked: true }
-                        : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1 && HasBrakeCoverage(brake, now)
-                            && fix.Sde is { } sde && !HasDisplayedCamp(route, sde, now)
-                            && !HasHostileGateIntel(HostileGateIntel(delivery.PilotId, now), brake.Position.SystemId, brake.Next));
+                    && Watch.Current is { } route && brake.OnApproach(fix, route) && fix.HasCurrentPosition(now)
+                    && (delivery.Incident == brake.ResumeIncident
+                        ? brake.Reengaged && AutopilotIs(fix, engaged: true) && CampStillAhead()
+                        : delivery.Incident == brake.IncidentId && (delivery.Stage == 1 ? !brake.Reengaged && CampStillAhead()
+                            : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1 && HasBrakeCoverage(brake, now)
+                                && fix.Sde is { } sde && !HasDisplayedCamp(route, sde, now)
+                                && !HasHostileGateIntel(HostileGateIntel(delivery.PilotId, now), brake.Position.SystemId, brake.Next)));
+
+                bool CampStillAhead() => _warningRoute == Watch.Current && !(_campBrake?.Cleared ?? true)
+                    && _routeWarning is { Braked: true, Expires: { } expiry } && expiry > now;
             }
         }
 

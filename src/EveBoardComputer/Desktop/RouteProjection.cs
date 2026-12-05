@@ -96,7 +96,7 @@ internal sealed record RouteGate(string Title, string Badge, string Tone, string
 }
 
 internal sealed record RouteWatchCard(string Title, string State, bool Healthy, string? Attribution,
-    RouteCrossing[] Crossings, RouteGate[] Evidence, Guid? WatchId, bool CanPlan, string? WaypointStop = null)
+    RouteCrossing[] Crossings, RouteGate[] Evidence, Guid? WatchId, bool CanPlan, string? WaypointStop = null, bool Ended = false)
 {
     internal static RouteWatchCard? Build(string pilot, RouteFeature.WatchedRoute? watch, RouteWarning? warning,
         bool followed, DateTime now)
@@ -109,7 +109,7 @@ internal sealed record RouteWatchCard(string Title, string State, bool Healthy, 
             "watching" when blind => $"{RouteFeature.NotWatching} · {RouteFeature.NoCoverage}",
             "watching" when watch?.WatchOnly == true => null,
             "watching" => "Watching",
-            "off_route" => "Off route",
+            "off_route" => watch?.Issue is null ? "Off route" : "Watch ended",
             "paused" => "Watch paused",
             "pending" => "Awaiting position",
             "approaching" => "Approaching destination",
@@ -117,7 +117,8 @@ internal sealed record RouteWatchCard(string Title, string State, bool Healthy, 
             _ => "Watch unavailable"
         };
         var title = RouteGate.Join(warning?.Destination ?? watch?.Title, pilot);
-        var mode = watch?.WatchOnly == true ? "Watch only" : followed && watch is { SetBy: null } ? "Destination set" : null;
+        var mode = state == "off_route" && watch?.Issue is not null ? null
+            : watch?.WatchOnly == true ? "Watch only" : followed && watch is { SetBy: null } ? "Destination set" : null;
         var stops = watch is { Stops.Length: > 0 } ? $"Autopilot stops · {string.Join(", ", watch.Stops)}" : null;
         var jumps = RouteProjection.JumpLabel(watch?.JumpsLeft);
         var auto = watch?.AutoRerouteStopped == true ? "Auto reroute off" : null;
@@ -130,7 +131,7 @@ internal sealed record RouteWatchCard(string Title, string State, bool Healthy, 
             followed && warning is null && watch?.SetBy is { } actor ? $"Set by {actor}" : null,
             crossings, watch?.Reports.Select(report => RouteGate.Build(report, now)).ToArray() ?? [],
             watch?.WatchId, followed && watch?.State is ("watching" or "paused" or "pending" or "approaching"),
-            warning is null ? watch?.WaypointStop : null);
+            warning is null ? watch?.WaypointStop : null, Ended: state == "off_route" && watch?.Issue is not null);
     }
 }
 

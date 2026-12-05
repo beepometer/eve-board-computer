@@ -127,7 +127,7 @@ public sealed class DesktopRouteTests
     }
 
     [Theory]
-    [InlineData("off-route", "Watch only · Off route")]
+    [InlineData("off-route", "Watch ended · Docked in Amarr, off route.")]
     [InlineData("unavailable", "Destination set · Watch unavailable · No stargate route")]
     [InlineData("assistant", "2 jumps · Watching")]
     public void WatchStatusExposesUnavailableOffRouteAndAttribution(string sample, string status)

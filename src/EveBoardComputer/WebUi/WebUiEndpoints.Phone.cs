@@ -121,6 +121,8 @@ internal static partial class WebUiEndpoints
                 Add(new(RouteFeature.NotWatching, RouteFeature.NoCoverage));
             else if (path?.State == "paused")
                 Add(new(RouteFeature.NotWatching, "Watch paused"));
+            else if (path?.State == "off_route" && watch?.View?.Issue is { } reason)
+                Add(new(RouteFeature.NotWatching, reason));
 
             void Add(Cue? cue)
             {
@@ -152,6 +154,8 @@ internal static partial class WebUiEndpoints
     internal static Cue? RouteCue(RouteFeature.RerouteState? reroute, Route? route, int? matchCrossing = null,
         string? matchSystem = null, bool autopilotStopped = false)
     {
+        if (reroute?.Warning is { AutopilotOn: true } resumed)
+            return Camp(resumed.CampSystem, resumed.Crossing, "Autopilot on. Hold.", resumed.Attribution);
         if (reroute?.Warning is { Braked: true } brake)
             return Camp(brake.CampSystem, brake.Crossing, "Autopilot stopped. Hold.", brake.Attribution);
         if (reroute?.Change is { Title: "Reroute failed" } failure)
@@ -163,17 +167,32 @@ internal static partial class WebUiEndpoints
         {
             if (gates[i].State != "camp" && i + 1 != matchCrossing) continue;
             var warning = reroute?.Warning?.Crossing == i + 1 ? reroute.Warning : null;
-            var instruction = (i, autopilotStopped, warning?.Reason) switch
-            {
-                (0, true, _) => "Autopilot stopped. Hold.",
-                (> 0, _, RouteFeature.NoSaferRoute) => "No way around.",
-                _ => "Hold before jumping."
-            };
-            return Camp(gates[i].System, i + 1, instruction, warning?.Attribution ?? gates[i].Evidence?.Attribution);
+            return Camp(gates[i].System, i + 1, Instruction(i + 1, warning?.Reason),
+                warning?.Attribution ?? gates[i].Evidence?.Attribution);
         }
-        return matchSystem is null ? null : Camp(matchSystem, matchCrossing, "Hold before jumping.");
+        return matchSystem is null ? null : Camp(matchSystem, matchCrossing, Instruction(matchCrossing, null));
 
-        static Cue Camp(string? place, int? crossing, string instruction, CynoAttribution? attribution = null)
+        string? Instruction(int? crossing, string? reason)
+        {
+            if (crossing == 1) return autopilotStopped ? "Autopilot stopped. Hold." : "Hold before jumping.";
+            return reason switch
+            {
+                RouteFeature.DetourCoverage => "Detour coverage missing.",
+                RouteFeature.AwaitingFork => "Detour planned.",
+                RouteFeature.NoSaferRoute => "No safer detour.",
+                RouteFeature.AlreadyRerouted => "Already rerouted.",
+                RouteFeature.AddsLowSec => "Detour adds low-sec or null-sec.",
+                RouteFeature.AutoOff => "Auto reroute off.",
+                RouteFeature.Stopped => "Auto reroute stopped.",
+                RouteFeature.WatchOnly => "Watch only.",
+                RouteFeature.PilotOffline => "Pilot offline.",
+                RouteFeature.PositionUnknown => "Position unknown.",
+                RouteFeature.WaypointAccess => "Waypoint access unavailable.",
+                _ => null
+            };
+        }
+
+        static Cue Camp(string? place, int? crossing, string? instruction, CynoAttribution? attribution = null)
         {
             var distance = crossing switch { 1 => "next gate", > 1 => $"{crossing} jumps", _ => null };
             return new(RouteFeature.CampAhead, string.Join(", ", new[] { place, distance }.OfType<string>()),
@@ -196,7 +215,7 @@ internal static partial class WebUiEndpoints
             var evidence = gate.Report is { } report ? Evidence(report) :
                 warning?.Crossing == index + 1 && warning.CampSide is { } side
                     ? new("likely_camp", null, warning.Place ?? gate.System,
-                        warning.CampSystem ?? gate.System, warning.Expires?.AddMinutes(-5), side, Attribution: warning.Attribution)
+                        warning.CampSystem ?? gate.System, warning.EvidenceAt, side, Attribution: warning.Attribution)
                     : null;
             return new Gate(gate.System, gate.State, gate.Checked, evidence);
         }).ToArray();

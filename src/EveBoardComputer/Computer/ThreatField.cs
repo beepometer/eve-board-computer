@@ -36,6 +36,7 @@ public sealed partial class ThreatField
     {
         public int Interceptions { get; init; }
         internal int SpanMinutes { get; init; }
+        internal bool Established { get; init; }
         internal Services.CynoAttribution? Cyno { get; init; }
         internal bool CynoOnly { get; init; }
     }

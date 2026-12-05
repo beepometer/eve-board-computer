@@ -507,12 +507,12 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
 
 #if DEBUG
     [Theory]
-    [InlineData(1, true, false, RouteFeature.NoSaferRoute)]
+    [InlineData(1, true, false, RouteFeature.DetourCoverage)]
     [InlineData(1, false, true, RouteFeature.NextGate)]
     [InlineData(1, true, true, null)]
-    [InlineData(2, false, false, RouteFeature.NoSaferRoute)]
+    [InlineData(2, false, false, RouteFeature.DetourCoverage)]
     [InlineData(2, false, true, null)]
-    [InlineData(3, false, false, RouteFeature.NoSaferRoute)]
+    [InlineData(3, false, false, RouteFeature.DetourCoverage)]
     public Task DebugCampFileUsesNormalCoverageAndSafetyChecks(int crossing, bool docked, bool covered, string? blocked)
         => WithCampFile(crossing, async path =>
         {
@@ -1047,6 +1047,13 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Log("Autopilot engaged");
         await test.Check();
         Assert.Equal(5, test.Writes().Length);
+        Assert.Equal("Autopilot on. Hold.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
+        await test.Log("Autopilot engaged");
+        await test.Check();
+        var resumed = Assert.Single(engine.Alerts.All, a => a.RuleId == "route.camp_brake_resumed");
+        Assert.Equal($"Camp ahead in {Next}. Autopilot on. Hold.", resumed.Speech ?? resumed.Text);
+        Assert.True(resumed.Spoken);
+        Assert.True(board.CanInterrupt(resumed));
         await test.Log("Autopilot disabled");
         await PollQuietFeedFor(TimeSpan.FromMinutes(1));
         test.Route.Step();
@@ -1371,7 +1378,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal([true, true, true, true, true], board.Checked);
         Assert.Contains(board.Reports, report => report is { System: "Final", Kind: "likely_camp" });
         Assert.Equal(5, test.View()?.Warning?.Crossing);
-        Assert.Equal("NO SAFER ROUTE", test.View()?.Warning?.Reason);
+        Assert.Equal(RouteFeature.NoSaferRoute, test.View()?.Warning?.Reason);
     }
 
     [Fact]
@@ -1421,7 +1428,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Check();
         var warning = Assert.IsType<RouteFeature.RouteNotice>(test.View()?.Warning);
         Assert.Equal("Not rerouted", warning.Title);
-        Assert.Equal("NO SAFER ROUTE", warning.Reason);
+        Assert.Equal(RouteFeature.DetourCoverage, warning.Reason);
         Assert.Null(warning.StopRouteId);
         Assert.Null(test.View()?.Change);
         Assert.Single(test.Writes());
@@ -1693,7 +1700,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
 
         await test.Check();
 
-        Assert.Equal("NO SAFER ROUTE", test.View()?.Warning?.Reason);
+        Assert.Equal(RouteFeature.DetourCoverage, test.View()?.Warning?.Reason);
         Assert.Single(test.Writes());
         Assert.DoesNotContain(test.Handler.Requests, request => request.Method == HttpMethod.Get);
     }
@@ -1717,7 +1724,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Check();
         await test.Check();
 
-        Assert.Equal("NO SAFER ROUTE", test.View()?.Warning?.Reason);
+        Assert.Equal(RouteFeature.DetourCoverage, test.View()?.Warning?.Reason);
         Assert.Single(test.Writes());
         Assert.Single(test.Handler.Requests, r => r.Method == HttpMethod.Get);
     }

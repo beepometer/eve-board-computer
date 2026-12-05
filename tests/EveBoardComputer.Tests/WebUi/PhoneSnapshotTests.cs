@@ -203,15 +203,17 @@ public sealed class PhoneSnapshotTests
     [Theory]
     [InlineData(RouteFeature.NextGate, 1, false, "Kronsur, next gate", "Hold before jumping.")]
     [InlineData(RouteFeature.NextGate, 1, true, "Kronsur, next gate", "Autopilot stopped. Hold.")]
-    [InlineData(RouteFeature.NoSaferRoute, 3, false, "Kronsur, 3 jumps", "No way around.")]
-    [InlineData(RouteFeature.AddsLowSec, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
-    [InlineData(RouteFeature.AutoOff, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
-    [InlineData(RouteFeature.Stopped, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
-    [InlineData(RouteFeature.WatchOnly, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
-    [InlineData(RouteFeature.PilotOffline, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
-    [InlineData(RouteFeature.PositionUnknown, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
-    [InlineData(RouteFeature.WaypointAccess, 3, false, "Kronsur, 3 jumps", "Hold before jumping.")]
-    public void CampHidesDecisionCodes(string reason, int crossing, bool braked, string place, string instruction)
+    [InlineData(RouteFeature.DetourCoverage, 9, false, "Kronsur, 9 jumps", "Detour coverage missing.")]
+    [InlineData(RouteFeature.AwaitingFork, 5, false, "Kronsur, 5 jumps", "Detour planned.")]
+    [InlineData(RouteFeature.NoSaferRoute, 3, false, "Kronsur, 3 jumps", "No safer detour.")]
+    [InlineData(RouteFeature.AddsLowSec, 3, false, "Kronsur, 3 jumps", "Detour adds low-sec or null-sec.")]
+    [InlineData(RouteFeature.AutoOff, 3, false, "Kronsur, 3 jumps", "Auto reroute off.")]
+    [InlineData(RouteFeature.Stopped, 3, false, "Kronsur, 3 jumps", "Auto reroute stopped.")]
+    [InlineData(RouteFeature.WatchOnly, 3, false, "Kronsur, 3 jumps", "Watch only.")]
+    [InlineData(RouteFeature.PilotOffline, 3, false, "Kronsur, 3 jumps", "Pilot offline.")]
+    [InlineData(RouteFeature.PositionUnknown, 3, false, "Kronsur, 3 jumps", "Position unknown.")]
+    [InlineData(RouteFeature.WaypointAccess, 3, false, "Kronsur, 3 jumps", "Waypoint access unavailable.")]
+    public void CampShowsTheReasonAtDistanceAndHoldAtTheGate(string reason, int crossing, bool braked, string place, string instruction)
     {
         var warning = new RouteFeature.RouteNotice(1, "Pilot", RouteFeature.NotRerouted, Reason: reason,
             Crossing: crossing, CampSystem: "Kronsur", Braked: braked);
