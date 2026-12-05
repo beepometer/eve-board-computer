@@ -1545,6 +1545,53 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task BriefFeedGapDoesNotSpeakAndASustainedGapWarnsUntilCoverageReturns()
+    {
+        using var test = new Flight();
+        var engine = test.Engine;
+        engine.Get<BoardComputer>().UseDemoData();
+        engine.Get<SettingsStore>().Update(config => config.Voice = true);
+        await test.Cover();
+        await test.Set(End, End);
+
+        // A single late poll can take the last head past the 45-second freshness threshold.
+        engine.Time.Advance(KillfeedFeature.Freshness);
+        test.RefreshPosition();
+        test.Route.Step();
+        Assert.False(test.Route.View(engine.Pilot.Now)!.CoverageMissing);
+        engine.Time.Advance(TimeSpan.FromSeconds(1));
+        test.Route.Step();
+        Assert.True(test.Route.View(engine.Pilot.Now)!.CoverageMissing);
+        Assert.Empty(CoverageSpeech());
+
+        engine.Time.Advance(TimeSpan.FromSeconds(3));
+        await engine.Killfeed.StepAsync(default);
+        test.Route.Step();
+        Assert.False(test.Route.View(engine.Pilot.Now)!.CoverageMissing);
+        Assert.Empty(CoverageSpeech());
+
+        engine.Time.Advance(KillfeedFeature.Freshness + TimeSpan.FromSeconds(1));
+        test.RefreshPosition();
+        test.Route.Step();
+        Assert.True(test.Route.View(engine.Pilot.Now)!.CoverageMissing);
+        engine.Time.Advance(TimeSpan.FromSeconds(9));
+        test.Route.Step();
+        Assert.Empty(CoverageSpeech());
+
+        engine.Time.Advance(TimeSpan.FromSeconds(1));
+        test.Route.Step();
+        test.Route.Step();
+        var warning = Assert.Single(CoverageSpeech());
+        Assert.True(warning.IsCurrent?.Invoke());
+
+        await engine.Killfeed.StepAsync(default);
+        Assert.False(warning.IsCurrent?.Invoke());
+
+        IEnumerable<SpeechArbiter.Item> CoverageSpeech()
+            => engine.Speech.All.Where(item => item.Text == "Route watch has no coverage.");
+    }
+
+    [Fact]
     public async Task BlindManagedWatchKeepsTheRouteAndWarnsOnPhoneDesktopAndVoice()
     {
         using var test = new Flight();
@@ -1558,6 +1605,8 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Set(Station, End);
         await test.Log("Autopilot engaged");
         test.Route.Step();
+        Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CoverageLost);
+        engine.Time.Advance(TimeSpan.FromSeconds(10));
         test.Route.Step();
         await test.Check();
 
@@ -2083,12 +2132,10 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         board.UseDemoData();
         board.Settings.Update(config => config.Voice = true);
         await test.Set(End, End);
-        Assert.Equal([true, true, true], test.Route.View(test.Engine.Pilot.Now)!.Checked);
         if (publication == "reminder")
         {
             await test.Log("Autopilot disabled");
-            test.Engine.Time.Advance(TimeSpan.FromSeconds(120));
-            test.RefreshPosition();
+            await test.Cover(board.Config.AutopilotReminderSeconds);
         }
         if (publication == "camp brake")
         {
@@ -2096,6 +2143,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             await test.CampAt(Next, ReverseCommittedGate);
             test.Accept(1);
         }
+        Assert.Equal([true, true, true], test.Route.View(test.Engine.Pilot.Now)!.Checked);
 
         var timeout = TimeSpan.FromSeconds(5);
         var speech = test.Engine.Get<SpeechService>();
@@ -2128,6 +2176,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 await publish.WaitAsync(timeout);
             }
         }, CancellationToken.None);
+        Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CoverageLost);
 
         async Task CheckPlayback(SpeechService.AudioSession session, SpeechArbiter.Item cue)
         {
@@ -2162,7 +2211,6 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             finally
             {
                 releaseValidation.Set();
-                releasePublisher.Set();
                 await take.WaitAsync(timeout);
             }
 
@@ -2437,12 +2485,15 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             await Engine.GameLog.StepAsync(true, default);
         }
 
-        internal async Task Cover()
+        internal async Task Cover(int seconds = ThreatField.CampWindowMinutes * 60)
         {
-            for (var i = 0; i <= 90; i++)
+            await Engine.Killfeed.StepAsync(default);
+            while (seconds > 0)
             {
+                var step = Math.Min(30, seconds);
+                Engine.Time.Advance(TimeSpan.FromSeconds(step));
                 await Engine.Killfeed.StepAsync(default);
-                if (i < 90) Engine.Time.Advance(TimeSpan.FromSeconds(30));
+                seconds -= step;
             }
             RefreshPosition();
         }

@@ -152,6 +152,7 @@ public sealed partial class RouteFeature : IBoardFeature
     internal const string NotWatching = "Not watching";
     internal const string NoCoverage = "No coverage";
     internal const string CoverageLost = "route.coverage_lost";
+    private static readonly TimeSpan CoverageVoiceDelay = TimeSpan.FromSeconds(10);
 
     internal sealed record GateCrossing(string System, string State, bool Checked = false, GateReport? Report = null);
 
@@ -210,7 +211,7 @@ public sealed partial class RouteFeature : IBoardFeature
         private Guid WatchId => Watch.Current?.TripId ?? _unwatchedId;
         private string? _failure;
         private string? _ended;
-        private (Guid Trip, string Incident)? _coverageWarning;
+        private (Guid Trip, DateTime MissingSince, string? Incident)? _coverageWarning;
 
         internal RouteWatch Watch { get; } = new();
         private SdeLite? _watchMap;
@@ -560,11 +561,15 @@ public sealed partial class RouteFeature : IBoardFeature
                 _coverageWarning = null;
                 return null;
             }
-            if (_coverageWarning?.Trip == route.TripId || fix.Who is not { } pilot || !fix.HasCurrentPosition(now)
+            // Give a late feed or route-history poll time to finish before speaking.
+            if (_coverageWarning is not { } warning || warning.Trip != route.TripId)
+                _coverageWarning = warning = (route.TripId, now, null);
+            if (warning.Incident is not null || now - warning.MissingSince < CoverageVoiceDelay
+                || fix.Who is not { } pilot || !fix.HasCurrentPosition(now)
                 || fix.ConfirmedDocked(now) || !_owner._settings.Current.Voice)
                 return null;
             var incident = $"route-coverage:{Guid.NewGuid():N}";
-            _coverageWarning = (route.TripId, incident);
+            _coverageWarning = (route.TripId, warning.MissingSince, incident);
             return new(incident, 1, NotWatching, pilot.CharacterId, pilot.Name, fix.SystemName, now, now.AddSeconds(15), now.AddSeconds(15),
                 FromSystem: route.Here, NextSystem: route.Systems[route.Index + 1]);
         }
@@ -574,7 +579,8 @@ public sealed partial class RouteFeature : IBoardFeature
             lock (_routeGate)
             {
                 var now = Now;
-                return Watch.Current is { } route && _coverageWarning == (route.TripId, delivery.Incident)
+                return Watch.Current is { } route && _coverageWarning is { } warning
+                    && warning.Trip == route.TripId && warning.Incident == delivery.Incident
                     && State(fix, route) == "watching" && fix.HasCurrentPosition(now) && !fix.ConfirmedDocked(now)
                     && CheckedCrossings(route, 3, now).Any(covered => !covered);
             }
