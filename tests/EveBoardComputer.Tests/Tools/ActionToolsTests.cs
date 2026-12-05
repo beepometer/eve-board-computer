@@ -754,7 +754,7 @@ public sealed class ActionToolsTests : IDisposable
     [InlineData(1000000000042L, "unnamed", "Jita structure")]
     [InlineData(1000000000042L, "docked", "Jita structure")]
     [InlineData(1000000000042L, "denied", "Structure")]
-    public async Task NumericDestinationUsesTheSameLabelAcrossRouteSurfaces(long id, string lookup, string name)
+    public async Task NumericDestinationKeepsItsLabelAndUsesTheSystemOnThePhone(long id, string lookup, string name)
     {
         const long pilotId = 90000001, from = 30002813, jita = 30000142;
         using var data = new FakeSde();
@@ -808,7 +808,7 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal(name, status.RootElement.GetProperty("destination").GetString());
         Assert.Equal(id, status.RootElement.GetProperty("destination_id").GetInt64());
         Assert.Equal(name, replay.Get<RouteFeature>().View(replay.Pilot.Now)?.Destination);
-        Assert.Equal(name, WebUiEndpoints.StatusForPage(replay.Get<BoardComputer>()).Route?.Destination);
+        Assert.Equal(lookup == "denied" ? name : "Jita", WebUiEndpoints.StatusForPage(replay.Get<BoardComputer>()).Route?.Destination);
         var receipts = replay.Get<WriteReceipts>().For(pilotId, objectId: id.ToString());
         Assert.Equal(2, receipts.Count);
         Assert.All(receipts, receipt => Assert.Equal(name, receipt.ObjectName));

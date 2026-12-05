@@ -348,7 +348,7 @@ internal sealed partial class RoutePage : IDisposable
                     stop, path: option.Path, allowInsecureRoute: option.Security != default, expectedGrant: grant!.GrantId)
                 : await RouteService.WatchAsync(engine, pilotId, preview.Target, option.Path, stop);
             if (!IsCurrent(pilotId, stop)) return;
-            if (outcome is RouteService.WatchFailure error) _draft.Warning = new(pilotId, preview.Target.Name, error.Note);
+            if (outcome is RouteService.WatchFailure error) _draft.Warning = new(pilotId, option.Stops[^1].Name, error.Note);
             else if (_draft.Options.Haul is not null) _draft.WatchedHaul = selection;
             _draft.PlannerOpen = false;
             _draft.Invalidate();

@@ -65,6 +65,13 @@ internal static partial class BoardSample
             return new("Vard", watch.Destination, preference, Watch: watch, Reroute: reroute);
         }
         if (state == "multibox") return new("Vard", "Rens", preference, Watch: ShipRoute(false, now));
+        if (state == "station")
+        {
+            const string station = "Dodixie IX - Moon 20 - Federation Navy Assembly Plant";
+            var watch = new RouteFeature.WatchedRoute(station, "watching", 7, ["Onatoh", "Tannolen", "Tierijev"],
+                [], null, WatchOnly: false, DestinationId: 60011866) { DestinationSystem = "Dodixie", Checked = [true, true, true] };
+            return new("Sujarento", station, Galaxy.RoutePreference.Shortest, Watch: watch);
+        }
         if (state == "blind")
         {
             var watch = new RouteFeature.WatchedRoute("Sujarento", "watching", 7, ["Botane", "Ourapheh", "Chantrousse"],

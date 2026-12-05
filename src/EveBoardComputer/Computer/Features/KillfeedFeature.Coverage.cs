@@ -16,6 +16,7 @@ public sealed partial class KillfeedFeature
     private List<Window> _liveWindows = [];
     private List<Window> _sequenceWindows = [];
     private Dictionary<long, List<Window>> _systemWindows = [];
+    private readonly Dictionary<long, List<Window>> _routeHistoryWindows = [];
     private readonly Dictionary<long, DateTime> _historyRetry = [];
     private readonly Queue<HistoryRequest> _historyBatch = new();
     private SdeLite? _historyMap;
@@ -84,7 +85,11 @@ public sealed partial class KillfeedFeature
     private IEnumerable<Window> Coverage(long system, bool includeSequences = false)
     {
         IEnumerable<Window> windows = _liveWindows;
-        if (includeSequences) windows = windows.Concat(_sequenceWindows);
+        if (includeSequences)
+        {
+            windows = windows.Concat(_sequenceWindows);
+            if (_routeHistoryWindows.TryGetValue(system, out var routeHistory)) windows = windows.Concat(routeHistory);
+        }
         if (_systemWindows.TryGetValue(system, out var history)) windows = windows.Concat(history);
         Window? current = null;
         foreach (var window in windows.OrderBy(w => w.From))
@@ -117,15 +122,26 @@ public sealed partial class KillfeedFeature
     internal bool CoversRoute(IEnumerable<long> systems, DateTime from, DateTime through, bool requireLiveSource = true)
         => Covers(systems, from, through, requireLiveSource, includeSequences: true);
 
-    private bool Covers(IEnumerable<long> systems, DateTime from, DateTime through, bool requireLiveSource, bool includeSequences)
+    internal bool CoversWatchedRoute(IEnumerable<long> systems, DateTime from, DateTime through)
+        => Covers(systems, from, through, requireLiveSource: true, includeSequences: true, allowFreshRouteHistory: true);
+
+    private bool Covers(IEnumerable<long> systems, DateTime from, DateTime through, bool requireLiveSource, bool includeSequences,
+        bool allowFreshRouteHistory = false)
     {
         if (!Listening) return false;
         lock (_coverageGate)
-            return (!requireLiveSource || (_settings.Current.ZkillR2z2 && Current(_r2z2, Freshness))
+        {
+            var live = !requireLiveSource || (_settings.Current.ZkillR2z2 && Current(_r2z2, Freshness))
                     || (PollEnabled && Current(_eveKillSource, Freshness))
-                    || (includeSequences && SseEnabled && Current(_eveKillPush, Freshness) && _eveKillPush.LastHeadAt >= Now - Freshness))
-                && systems.All(system => Coverage(system, includeSequences).Any(window => window.From <= from && window.Through >= through));
+                    || (includeSequences && SseEnabled && Current(_eveKillPush, Freshness) && _eveKillPush.LastHeadAt >= Now - Freshness);
+            return (live || allowFreshRouteHistory) && systems.All(system =>
+                (live || _routeHistoryWindows.GetValueOrDefault(system)?.Any(window => window.Through >= through) == true)
+                && Spans(system, from, through, includeSequences));
+        }
     }
+
+    private bool Spans(long system, DateTime from, DateTime through, bool includeSequences)
+        => Coverage(system, includeSequences).Any(window => window.From <= from && window.Through >= through);
 
     private Window? MissingWindow(long system, DateTime now)
     {
@@ -227,19 +243,19 @@ public sealed partial class KillfeedFeature
         }
     }
 
-    private void RecordHistory(IEnumerable<long> systems, Window gap, IReadOnlyList<LiveKill> kills)
+    private void RecordHistory(IEnumerable<long> systems, Window gap, IReadOnlyList<LiveKill> kills, bool routeOnly = false)
     {
-        foreach (var kill in kills)
-            ProcessKill(kill, notify: false);
+        foreach (var kill in kills) ProcessKill(kill, notify: false);
         lock (_coverageGate)
         {
+            var coverage = routeOnly ? _routeHistoryWindows : _systemWindows;
             foreach (var system in systems)
             {
-                if (!_systemWindows.TryGetValue(system, out var windows))
-                    _systemWindows[system] = windows = [];
+                if (!coverage.TryGetValue(system, out var windows))
+                    coverage[system] = windows = [];
                 AddWindow(windows, gap);
             }
-            _checkpointRevision++;
+            if (!routeOnly) _checkpointRevision++;
         }
     }
 

@@ -142,6 +142,8 @@ public sealed partial class RouteFeature : IBoardFeature
         internal bool AutoRerouteStopped { get; init; }
         internal string? SetBy { get; init; }
         internal int Passed { get; init; }
+        internal string? DestinationSystem { get; init; }
+        internal string Title => DestinationSystem ?? Destination;
         internal bool[] Checked { get; init; } = [];
         internal bool CoverageMissing => State == "watching" && Checked.Take(3).Any(covered => !covered);
     }
@@ -446,6 +448,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     _failure, IsWatchOnly(route), DestinationId(route))
                 {
                     WatchId = route.TripId,
+                    DestinationSystem = sde?.Systems.GetValueOrDefault(route.Destinations[^1])?.Name,
                     Stops = Stops(route),
                     AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
                     SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
@@ -464,10 +467,10 @@ public sealed partial class RouteFeature : IBoardFeature
             var systems = route.Systems.Skip(route.Index).Take(horizon + 1).ToArray();
             var from = now.AddMinutes(-ThreatField.CampWindowMinutes);
             var through = now - KillfeedFeature.Freshness;
-            if (_owner._killfeed.CoversRoute(systems, from, through))
+            if (_owner._killfeed.CoversWatchedRoute(systems, from, through))
                 return Enumerable.Repeat(true, systems.Length - 1).ToArray();
 
-            return systems.Zip(systems.Skip(1), (start, end) => _owner._killfeed.CoversRoute([start, end], from, through)).ToArray();
+            return systems.Zip(systems.Skip(1), (start, end) => _owner._killfeed.CoversWatchedRoute([start, end], from, through)).ToArray();
         }
 
         private List<GateReport> Evidence(RouteWatch.State route, PilotFix fix, SdeLite sde, DateTime now, int horizon)

@@ -78,7 +78,7 @@ internal static partial class WebUiEndpoints
 
     private static Route? PhoneRoute(RouteFeature.PhoneWatch? watched)
         => watched?.View is { State: not "arrived" } view
-            ? new(view.Destination, view.State, view.JumpsLeft, NextGates(view,
+            ? new(view.Title, view.State, view.JumpsLeft, NextGates(view,
                 watched.Reroute?.Warning is { Crossing: not null, Reason: not null } warning ? warning : null),
                 view.Passed, watched.ResumeAutopilot) : null;
 

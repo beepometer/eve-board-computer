@@ -23,6 +23,9 @@ public sealed partial class KillfeedFeature
 
     private readonly Source _r2z2 = new();
     private readonly Source _eveKillSource = new();
+    private KillFeedHead? _r2z2Head;
+    private DateTime _r2z2HeadAt;
+    private bool _r2z2NeedsHead;
     private int _misses;
 
     private bool Listening => _settings.Current is { Enabled: true, Killfeed: true } && _pilot.Now.Near.Count > 0;
@@ -33,7 +36,8 @@ public sealed partial class KillfeedFeature
         var loops = new[] { FollowAsync(StepAsync, run.Token), FollowAsync(StepEveKillLiveAsync, run.Token),
             FollowAsync(StepEveKillHeadAsync, run.Token),
             FollowAsync(StepKillmailStreamAsync, run.Token), FollowAsync(StepEveCynoAsync, run.Token),
-            FollowAsync(StepBackfillAsync, run.Token), FollowAsync(StepCheckpointAsync, run.Token) };
+            FollowAsync(StepRouteHistoryAsync, run.Token), FollowAsync(StepBackfillAsync, run.Token),
+            FollowAsync(StepCheckpointAsync, run.Token) };
         try
         {
             await Task.WhenAny(loops);
@@ -73,11 +77,11 @@ public sealed partial class KillfeedFeature
         if (!_settings.Current.ZkillR2z2 || !StartStep(_r2z2)) return TimeSpan.FromSeconds(10);
         try
         {
-            KillFeedHead? head = null;
-            if (_r2z2.Cursor == 0)
+            if (_r2z2.Cursor == 0 || _r2z2NeedsHead)
             {
-                head = await _feed.LiveSequenceAsync(stop);
-                ResetSource(_r2z2, head.Sequence + 1, Now);
+                var head = await ReadR2z2HeadAsync(stop);
+                ResetSource(_r2z2, head.FirstFile ?? head.Sequence + 1, Now);
+                _r2z2NeedsHead = false;
             }
 
             LiveKill? kill;
@@ -89,7 +93,7 @@ public sealed partial class KillfeedFeature
             }
 
             if (kill is null)
-                return await CheckR2z2FrontierAsync(head, stop);
+                return await CheckR2z2FrontierAsync(stop);
 
             if (!Valid(kill))
             {
@@ -121,11 +125,21 @@ public sealed partial class KillfeedFeature
         _misses = 0;
     }
 
-    private async Task<TimeSpan> CheckR2z2FrontierAsync(KillFeedHead? head, CancellationToken stop)
+    private async Task<KillFeedHead> ReadR2z2HeadAsync(CancellationToken stop)
+    {
+        var head = await _feed.LiveSequenceAsync(stop);
+        _r2z2HeadAt = Now;
+        return _r2z2Head = head;
+    }
+
+    private async Task<TimeSpan> CheckR2z2FrontierAsync(CancellationToken stop)
     {
         var online = _pilot.Now.Online;
         var wait = TimeSpan.FromSeconds(online ? 6 : 30);
-        head ??= await _feed.LiveSequenceAsync(stop);
+        // The advertised file moves in batches. Keep retrying the numbered file at the
+        // frontier and sample the pointer occasionally to detect a missing older file.
+        var head = _r2z2Head is { FirstFile: not null } recent && Now - _r2z2HeadAt < TimeSpan.FromMinutes(1)
+            ? recent : await ReadR2z2HeadAsync(stop);
         if (head.Sequence >= _r2z2.Cursor)
         {
             lock (_coverageGate)
@@ -134,7 +148,12 @@ public sealed partial class KillfeedFeature
                 _r2z2.State = "Catching up";
             }
             if (++_misses >= (online ? 30 : 6))
-                SkipR2z2("entry unavailable", head.Sequence + 1);
+            {
+                if (head.Sequence > _r2z2.Cursor || head.FirstFile is null)
+                    SkipR2z2("entry unavailable", head.FirstFile ?? head.Sequence + 1);
+                else
+                    SkipR2z2("advertised entry unavailable", _r2z2.Cursor + 1);
+            }
         }
         else
         {

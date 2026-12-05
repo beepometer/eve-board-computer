@@ -17,7 +17,7 @@ internal sealed record RouteProjection(string Title, RouteChoice Shortest, Route
     {
         var bypass = DetourFor(preview, preference);
         var selected = (detour ? bypass : null) ?? preview.For(preference);
-        return new($"{selected.Stops[0].Name} → {preview.Target.Name}",
+        return new($"{selected.Stops[0].Name} → {selected.Stops[^1].Name}",
             Choice("Shortest", preview.Shortest), Choice("Safer", preview.Safer),
             bypass is null ? null : Choice("Detour", bypass),
             Choice(detour && bypass is not null ? "Detour" : preference.ToString(), selected),
@@ -115,7 +115,7 @@ internal sealed record RouteWatchCard(string Title, string State, bool Healthy, 
             "arrived" => "Arrived",
             _ => "Watch unavailable"
         };
-        var title = RouteGate.Join(warning?.Destination ?? watch?.Destination, pilot);
+        var title = RouteGate.Join(warning?.Destination ?? watch?.Title, pilot);
         var mode = watch?.WatchOnly == true ? "Watch only" : followed && watch is { SetBy: null } ? "Destination set" : null;
         var stops = watch is { Stops.Length: > 0 } ? $"Autopilot stops · {string.Join(", ", watch.Stops)}" : null;
         var jumps = RouteProjection.JumpLabel(watch?.JumpsLeft);
