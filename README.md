@@ -102,22 +102,11 @@ flowchart TD
 
 <table>
   <tr>
-    <td valign="top" width="25%"><img src="docs/images/phone/flight.png" width="200" alt="On route: jumps left and the next gates"><br><sub>On route: jumps left and the next gates</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/camp.png" width="200" alt="A camp on the next gate, with its evidence"><br><sub>A camp on the next gate, with its evidence</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/reported.png" width="200" alt="A kill camp and an intel report ahead"><br><sub>A kill camp and an intel report ahead</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/reroute.png" width="200" alt="Rerouted around a camp, with Stop"><br><sub>Rerouted around a camp, with Stop</sub></td>
-  </tr>
-  <tr>
-    <td valign="top" width="25%"><img src="docs/images/phone/tackle.png" width="200" alt="Scrambled"><br><sub>Scrambled</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/pointed.png" width="200" alt="Pointed"><br><sub>Pointed</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/under-fire.png" width="200" alt="Under fire"><br><sub>Under fire</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/scrambled-hull.png" width="200" alt="Scrambled, with hull and cap running out"><br><sub>Scrambled, with hull and cap running out</sub></td>
-  </tr>
-  <tr>
-    <td valign="top" width="25%"><img src="docs/images/phone/hull.png" width="200" alt="Hull about to go"><br><sub>Hull about to go</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/cap.png" width="200" alt="Capacitor about to run dry"><br><sub>Capacitor about to run dry</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/alt-watch.png" width="200" alt="A camp near an alt"><br><sub>A camp near an alt</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/alt-tackle.png" width="200" alt="An alt is scrambled"><br><sub>An alt is scrambled</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/flight.png" width="170" alt="On route"><br><sub>On route</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/camp.png" width="170" alt="Camp on the next gate"><br><sub>Camp on the next gate</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/reroute.png" width="170" alt="Rerouted"><br><sub>Rerouted</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/tackle.png" width="170" alt="Scrambled"><br><sub>Scrambled</sub></td>
+    <td valign="top" width="20%"><img src="docs/images/phone/docked.png" width="170" alt="Docked"><br><sub>Docked</sub></td>
   </tr>
 </table>
 
@@ -130,26 +119,6 @@ Keep your phone next to the keyboard as a second screen.
 Pair under **Settings → Phone**: scan the QR code and enter the PIN. The phone needs to be on the same network as the computer, or on your [Tailscale](https://tailscale.com) network if you want it to work from anywhere.
 
 **Notifications on the phone.** Over Tailscale with HTTPS turned on (**Settings → Phone → Enable HTTPS**), tap the bell on the phone board and the phone gets alerts while you are away from the keyboard, with no extra app. On an iPhone, add the board to the Home Screen first. Pick which alerts in **Settings → Alerts**.
-
-<details>
-<summary>More phone screens</summary>
-
-<table>
-  <tr>
-    <td valign="top" width="25%"><img src="docs/images/phone/reroute-stopped.png" width="200" alt="Auto reroute stopped for this route"><br><sub>Auto reroute stopped for this route</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/reroute-restored.png" width="200" alt="A waypoint change failed and the route was restored"><br><sub>A waypoint change failed and the route was restored</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/event.png" width="200" alt="The detail behind a warning"><br><sub>The detail behind a warning</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/undock-no-charges.png" width="200" alt="Undocked without charges"><br><sub>Undocked without charges</sub></td>
-  </tr>
-  <tr>
-    <td valign="top" width="25%"><img src="docs/images/phone/docked.png" width="200" alt="Docked"><br><sub>Docked</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/push-on.png" width="200" alt="Notifications on"><br><sub>Notifications on</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/muted.png" width="200" alt="Alerts muted"><br><sub>Alerts muted</sub></td>
-    <td valign="top" width="25%"><img src="docs/images/phone/pair.png" width="200" alt="Pairing a phone"><br><sub>Pairing a phone</sub></td>
-  </tr>
-</table>
-
-</details>
 
 ## Scans
 
