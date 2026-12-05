@@ -1103,6 +1103,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         engine.Time.Advance(TimeSpan.FromSeconds(16));
         Assert.False(feed.FeedsDown());
         Assert.False(board.CanInterrupt(clear));
+        Assert.False(WebUiEndpoints.StatusForPage(board).Route?.AutopilotOff);
         engine.EveKill.ObservationLag = TimeSpan.Zero;
         await feed.StepEveKillAsync(default);
         Assert.True(board.CanInterrupt(clear));
@@ -1484,6 +1485,97 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal("Rerouted", test.View()?.Change?.Title);
         Assert.False(test.Engine.Killfeed.Covers([Next, Bypass], Now.AddMinutes(1), test.Engine.Time.GetUtcNow().UtcDateTime));
         Assert.Equal("/universe/system_kills/", Assert.Single(test.Handler.Requests, r => r.Method == HttpMethod.Get).RequestUri!.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task ColdWatchUsesHistoryBeforeTheProcessStartedAndJoinsItToTheHealthyFeed()
+    {
+        using var test = new Flight();
+        var engine = test.Engine;
+        engine.Feed.BackingOff = true;
+        await engine.Killfeed.StepEveKillAsync(default);
+        await test.Set(Station, End);
+        for (var i = 0; i < 13; i++)
+        {
+            engine.Time.Advance(TimeSpan.FromSeconds(30));
+            await engine.Killfeed.StepEveKillAsync(default);
+        }
+        test.RefreshPosition();
+        var now = engine.Time.GetUtcNow().UtcDateTime;
+        Assert.All(WebUiEndpoints.NextGates(test.Route.View(engine.Pilot.Now)!), gate => Assert.Equal("unreported", gate.State));
+
+        engine.History.Kills = _ => [];
+        await engine.Killfeed.StepBackfillAsync(default);
+
+        Assert.Contains(engine.History.Requests, request => request.From <= now.AddMinutes(-45) && request.Through >= Now);
+        var watched = test.Route.View(engine.Pilot.Now)!;
+        Assert.Equal("no_kills", WebUiEndpoints.NextGates(watched)[0].State);
+        Assert.False(engine.Killfeed.FeedsDown());
+    }
+
+    [Fact]
+    public async Task WatchImportsAnOverlappingRouteDangerSnapshotFromAnotherClientDuringRestBackoff()
+    {
+        using var tools = new ReplayEngine(Now, new ComputerConfig());
+        var paths = new DataPathOptions(Path.Combine(tools.GameLogs, "shared"));
+        var rows = new[] { new EveBoardComputer.Models.ZkillKill
+        {
+            KillmailId = 181, SolarSystemId = Next, KillmailTime = Now.AddMinutes(-12),
+            Zkb = new() { LocationId = ReverseCommittedGate },
+            Attackers = [new() { CharacterId = 88 }],
+            Victim = new() { ShipTypeId = 25, CharacterId = 44 }
+        } };
+        using var toolHttp = new HttpClient(new MockHttpMessageHandler().QueueJsonResponse(rows));
+        var watchTime = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(Now.AddMinutes(2));
+        var handler = new MockHttpMessageHandler().Queue429(TimeSpan.FromMinutes(15));
+        using var watchHttp = new HttpClient(handler);
+        using var flight = new Flight(start: Now.AddMinutes(2), history: new ZkillClient(watchHttp, watchTime, paths));
+        await flight.Set(Station, End);
+        await flight.Engine.Killfeed.StepEveKillAsync(default);
+        await flight.Engine.Killfeed.StepBackfillAsync(default);
+        Assert.Equal("Retrying", flight.Engine.Killfeed.Diagnostics().Backfill);
+        await new ZkillClient(toolHttp, tools.Time, paths).RecentSystemKillWindowAsync(Map(), Next, TimeSpan.FromHours(3), default);
+        await flight.Engine.Killfeed.StepBackfillAsync(default);
+
+        var watched = flight.Route.View(flight.Engine.Pilot.Now)!;
+        Assert.Equal("kill", WebUiEndpoints.NextGates(watched)[0].State);
+        Assert.False(watched.Checked[0]);
+        Assert.Equal(Now.AddMinutes(-5), flight.Engine.Killfeed.RouteCoveredThrough(Next, Now.AddMinutes(-40)));
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task BlindManagedWatchKeepsTheRouteAndWarnsOnPhoneDesktopAndVoice()
+    {
+        using var test = new Flight();
+        var engine = test.Engine;
+        engine.Feed.BackingOff = engine.EveKill.BackingOff = true;
+        await engine.Killfeed.StepAsync(default);
+        await engine.Killfeed.StepEveKillAsync(default);
+        var board = engine.Get<BoardComputer>();
+        board.UseDemoData();
+        engine.Get<SettingsStore>().Update(config => config.Voice = true);
+        await test.Set(Station, End);
+        await test.Log("Autopilot engaged");
+        test.Route.Step();
+        test.Route.Step();
+        await test.Check();
+
+        var phone = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal(new("Not watching", "No coverage"), phone.Cue);
+        Assert.All(phone.Route!.Gates, gate => Assert.Equal("unreported", gate.State));
+        var watch = test.Route.View(engine.Pilot.Now)!;
+        var desktop = EveBoardComputer.Desktop.RouteWatchCard.Build("Test Pilot", watch, null, true, Now)!;
+        Assert.Contains("Not watching", desktop.State);
+        Assert.False(desktop.Healthy);
+        Assert.NotEmpty(desktop.Crossings);
+        var speech = Assert.Single(engine.Speech.All, item => item.Text == "Route watch has no coverage.");
+        Assert.True(speech.IsCurrent?.Invoke());
+        Assert.Equal([Station], test.Writes());
+        using var status = JsonDocument.Parse(await ComputerTools.Computer(engine.Get<IBoardComputerView>(), action: "route"));
+        Assert.True(status.RootElement.GetProperty("watching").GetBoolean());
+        Assert.Equal("unreported", status.RootElement.GetProperty("state").GetString());
+        Assert.True(status.RootElement.GetProperty("route").GetProperty("following").GetBoolean());
     }
 
     [Theory]
@@ -1958,7 +2050,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.True(first.Spoken);
         Assert.Equal(AwayAlerts.Autopilot, first.Delivery?.Away);
         var phone = WebUiEndpoints.StatusForPage(board);
-        Assert.Null(phone.Cue);
+        Assert.Equal(new("Not watching", "No coverage"), phone.Cue);
         Assert.True(phone.Route?.AutopilotOff);
         test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
         test.Route.Step();
@@ -1984,11 +2076,13 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     [InlineData("camp brake", true)]
     public async Task RoutePublicationAllowsConcurrentPlaybackValidationAndIntakeOrMute(string publication, bool mute)
     {
-        using var test = new Flight(realSpeech: true);
+        using var test = new Flight(start: Now.AddMinutes(-ThreatField.CampWindowMinutes), realSpeech: true);
+        await test.Cover();
         var board = test.Engine.Get<BoardComputer>();
         board.UseDemoData();
         board.Settings.Update(config => { config.Voice = true; config.AutopilotReminderSeconds = 11; });
         await test.Set(End, End);
+        Assert.Equal([true, true, true], test.Route.View(test.Engine.Pilot.Now)!.Checked);
         if (publication == "reminder")
         {
             await test.Log("Autopilot disabled");
@@ -2275,7 +2369,8 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         internal MockHttpMessageHandler Handler { get; }
         internal RouteFeature Route { get; }
         internal Flight(bool? auto = null, string? folder = null, DateTime? start = null, long position = Start,
-            long pilotId = PilotId, SdeLite? map = null, bool shortest = false, SdeService? sde = null, bool realSpeech = false)
+            long pilotId = PilotId, SdeLite? map = null, bool shortest = false, SdeService? sde = null, bool realSpeech = false,
+            IKillHistory? history = null)
         {
             Handler = new MockHttpMessageHandler();
             var config = new ComputerConfig();
@@ -2288,6 +2383,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 b.Services.AddSingleton(new SsoOptions { ClientId = "test", TokenFile = b.Configuration["EveSso:TokenFile"] });
                 if (folder is not null) b.Services.AddSingleton(new ComputerOptions { DataPath = folder });
                 if (sde is not null) b.Services.AddSingleton(sde);
+                if (history is not null) b.Services.AddSingleton(history);
                 if (realSpeech) b.Services.AddSingleton<ISpeechOutput>(sp => sp.GetRequiredService<SpeechService>());
             });
             var pilot = new StoredCharacter(pilotId, "Test Pilot", "refresh", [.. SsoOptions.DefaultScopes, CharacterDataService.WaypointScope], DateTimeOffset.UtcNow);

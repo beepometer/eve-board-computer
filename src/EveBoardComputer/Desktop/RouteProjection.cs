@@ -103,8 +103,10 @@ internal sealed record RouteWatchCard(string Title, string State, bool Healthy, 
     {
         if (watch is null && warning is null) return null;
         var state = warning is null ? watch!.State : "unavailable";
+        var blind = warning is null && watch!.CoverageMissing;
         var label = state switch
         {
+            "watching" when blind => $"{RouteFeature.NotWatching} · {RouteFeature.NoCoverage}",
             "watching" when watch?.WatchOnly == true => null,
             "watching" => "Watching",
             "off_route" => "Off route",
@@ -123,7 +125,7 @@ internal sealed record RouteWatchCard(string Title, string State, bool Healthy, 
         var crossings = watch is not null && (!followed || watch.State == "watching")
             ? RouteFeature.NextCrossings(watch).Select((gate, index) => new RouteCrossing($"{index + 1:00}",
                 gate.System, gate.State == "no_kills")).ToArray() : [];
-        return new(title, status, state is "watching" or "arrived",
+        return new(title, status, !blind && state is "watching" or "arrived",
             followed && warning is null && watch?.SetBy is { } actor ? $"Set by {actor}" : null,
             crossings, watch?.Reports.Select(report => RouteGate.Build(report, now)).ToArray() ?? [],
             watch?.WatchId, followed && watch?.State is ("watching" or "paused" or "pending"));

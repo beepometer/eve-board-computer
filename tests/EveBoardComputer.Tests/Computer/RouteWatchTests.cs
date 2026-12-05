@@ -882,10 +882,10 @@ public sealed class RouteWatchTests
         replay.Pilot.MoveTo(Bravo, 5);
         route.Step();
         route.Step();
-        var live = Assert.Single(replay.Alerts.All, a => a.Delivery is not null);
+        var live = Assert.Single(replay.Alerts.All, a => a.Delivery is not null && a.RuleId == "route.camp_ahead");
         Assert.Equal((Bravo, Charlie, "Camp ahead"), (live.Delivery!.FromSystem, live.Delivery.NextSystem, live.Delivery.Title));
         Assert.True(live.Spoken);
-        Assert.Single(replay.Speech.All);
+        Assert.Single(replay.Speech.All, item => item.Kind == "intel");
 
         // Off the route and not explained by either preference: no warnings until the jumps follow again
         replay.Pilot.MoveTo(Alpha, 5);
@@ -957,8 +957,8 @@ public sealed class RouteWatchTests
         Assert.Empty(replay.Speech.All);
         replay.Pilot.MoveTo(Charlie, 5);
         route.Step();
-        var alert = Assert.Single(replay.Alerts.All, a => a.Delivery is not null);
-        var queued = Assert.Single(replay.Speech.All);
+        var alert = Assert.Single(replay.Alerts.All, a => a.Delivery is not null && a.RuleId == "route.camp_ahead");
+        var queued = Assert.Single(replay.Speech.All, item => item.Kind == "intel");
         Assert.True(computer.CanInterrupt(alert));
         var arbiter = new SpeechArbiter();
         arbiter.Add(new("Demo alert", 2, "combat", computer.UtcNow), -1);

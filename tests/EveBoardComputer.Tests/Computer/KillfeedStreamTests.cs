@@ -91,6 +91,75 @@ public sealed class KillfeedStreamTests
     }
 
     [Fact]
+    public async Task RecordedSseFramesCanArriveOutOfOrder()
+    {
+        // api.eve-kill.com, 2026-12-05, topics=all, frames preserved in wire order.
+        var captured = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory,
+            "Services", "Fixtures", "eve-kill-out-of-order.sse"));
+        using var replay = new ReplayEngine(new DateTime(2026, 12, 5, 18, 17, 0, DateTimeKind.Utc), new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var stream = new OpenStream(captured);
+        using var handler = new Responses(
+            Json(new { latest = 4495102, data = Array.Empty<object>() }),
+            new(HttpStatusCode.OK) { Content = new StreamContent(stream) { Headers = { ContentType = new("text/event-stream") } } },
+            Json(new { latestSeq = 4495106, status = "ok" }));
+        using var http = new HttpClient(handler);
+        var feed = Feature(replay, new EveKillFeed(http, replay.Time));
+        replay.Feed.BackingOff = true;
+        await feed.StepAsync(default);
+        using var stop = new CancellationTokenSource();
+        var reading = feed.StepEveKillLiveAsync(stop.Token);
+        try
+        {
+            Assert.False(reading.IsCompleted);
+            await stream.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(4, feed.KillsSeen);
+            await feed.StepEveKillHeadAsync(default);
+            Assert.Equal("Retrying", feed.Diagnostics().R2z2.State);
+            Assert.True(feed.CoversRoute([ReplayEngine.Tama], replay.Time.GetUtcNow().UtcDateTime, replay.Time.GetUtcNow().UtcDateTime));
+            Assert.Equal(["/api/feed/poll?after=0&limit=100", "/api/feed/stream?topics=all", "/api/feed/status"],
+                handler.Requests.Select(request => request.Path));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            if (!reading.IsCompletedSuccessfully)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading);
+        }
+    }
+
+    [Fact]
+    public async Task SseRepairsAMissingFrameBeforeReconnectingWhenTheRetryDeadlineAlreadyPassed()
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        using var handler = new Responses(
+            Json(new { latest = 40, data = Array.Empty<object>() }),
+            Sse(44, 104),
+            Json(new { latest = 44, data = new[] { new { seq = 41, killmail_id = 101, data = Raw(101) } } }),
+            Json(new { latest = 44, data = new[]
+            {
+                new { seq = 42, killmail_id = 102, data = Raw(102) },
+                new { seq = 43, killmail_id = 103, data = Raw(103) },
+                new { seq = 44, killmail_id = 104, data = Raw(104) }
+            } }),
+            Sse(45, 105));
+        using var http = new HttpClient(handler);
+        var feed = Feature(replay, new EveKillFeed(http, replay.Time));
+
+        await feed.StepEveKillLiveAsync(default);
+        replay.Time.Advance(TimeSpan.FromSeconds(11));
+        await feed.StepEveKillLiveAsync(default);
+        Assert.Equal(1, feed.KillsSeen);
+        replay.Time.Advance(TimeSpan.FromSeconds(1));
+        await feed.StepEveKillLiveAsync(default);
+        Assert.Equal(4, feed.KillsSeen);
+        await feed.StepEveKillLiveAsync(default);
+        Assert.Equal(5, feed.KillsSeen);
+        Assert.Equal(("/api/feed/stream?topics=all", "44"), handler.Requests[^1]);
+    }
+
+    [Fact]
     public async Task SseGapUsesPollBeforeAdvancingPastTheMissingSequence()
     {
         using var replay = new ReplayEngine(Start, new ComputerConfig());

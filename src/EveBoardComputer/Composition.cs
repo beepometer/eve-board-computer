@@ -117,7 +117,8 @@ public static class Composition
             {
                 AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Brotli
             });
-        services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ZkillClient))));
+        services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ZkillClient)),
+            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<DataPathOptions>()));
 
         services.AddThirdPartyHttpClient<EveKillFeed>(killboardAgent, TimeSpan.FromSeconds(40))
             .ConfigurePrimaryHttpMessageHandler(ThirdPartyHttp.PrimaryHandler);

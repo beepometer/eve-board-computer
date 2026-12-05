@@ -74,7 +74,7 @@ internal static class DesktopRender
         new("Route", "route", Full: true), new("Route", "route-shortest", Full: true), new("Route", "route-public", Full: true),
         new("Route", "route-checking", Full: true), new("Route", "route-detour", Full: true), new("Route", "route-confirm-detour", Full: true),
         new("Route", "route-confirm", Full: true), new("Route", "route-confirm-low-sec", Full: true), new("Route", "route-watching"),
-        new("Route", "route-unavailable"), new("Route", "route-off-route"), new("Route", "route-assistant"),
+        new("Route", "route-unavailable"), new("Route", "route-off-route"), new("Route", "route-blind"), new("Route", "route-assistant"),
         new("Route", "route-assistant-watch-proposed", Full: true), new("Route", "route-assistant-watch-armed", Full: true),
         new("Route", "route-assistant-watch-paused", Full: true), new("Route", "route-confirm-auto-reroute-off", Full: true),
         new("Route", "route-reroute-auto"), new("Route", "route-reroute-stopped"), new("Route", "route-reroute-security"),

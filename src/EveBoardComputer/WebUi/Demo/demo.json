@@ -50,6 +50,24 @@
         "Gates": []
       }
     },
+    "route-blind": {
+      "System": "Dodixie",
+      "Cue": {"Title": "Not watching", "Text": "No coverage"},
+      "Route": {
+        "Destination": "Sujarento",
+        "State": "watching",
+        "JumpsLeft": 7,
+        "Gates": [
+          {"System": "Botane", "State": "unreported"},
+          {"System": "Ourapheh", "State": "unreported"},
+          {"System": "Chantrousse", "State": "unreported"},
+          {"System": "Tierijev", "State": "unreported"},
+          {"System": "Tannolen", "State": "unreported"},
+          {"System": "Onatoh", "State": "unreported"},
+          {"System": "Sujarento", "State": "unreported"}
+        ]
+      }
+    },
     "tackled": {
       "Route": "after-camp",
       "Cue": {

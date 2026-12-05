@@ -38,7 +38,7 @@ internal static partial class WebUiEndpoints
             ? computer.PilotFixes().Where(other => other.Who?.CharacterId != fix.Who?.CharacterId).ToArray() : [];
         var live = active && enabled ? PilotCues(computer, fix, route, watched?.Reroute, routes, others, watched) : [];
         var unavailable = Unavailable(active, enabled, position);
-        var cues = live.Length == 0 && unavailable is not null ? [new Cue("Not watching", unavailable)] : live;
+        var cues = live.Length == 0 && unavailable is not null ? [new Cue(RouteFeature.NotWatching, unavailable)] : live;
         var controls = others.Select(other => routes?.PhoneRouteControl(other)).OfType<RouteFeature.RouteControl>().ToArray();
 
         if (route is not null && unavailable is not null)
@@ -114,6 +114,10 @@ internal static partial class WebUiEndpoints
                 Add(DetourCue(state, camp is null && watch is { } autopilot && (autopilot.AutopilotOff || autopilot.ResumeAutopilot)));
             if (charge?.PilotId == pilot.CharacterId)
                 Add(new("No charges", charge.Source ?? charge.Title));
+            if (watch?.View?.CoverageMissing == true)
+                Add(new(RouteFeature.NotWatching, RouteFeature.NoCoverage));
+            else if (path?.State == "paused")
+                Add(new(RouteFeature.NotWatching, "Watch paused"));
 
             void Add(Cue? cue)
             {

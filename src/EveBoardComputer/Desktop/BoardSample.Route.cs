@@ -65,6 +65,12 @@ internal static partial class BoardSample
             return new("Vard", watch.Destination, preference, Watch: watch, Reroute: reroute);
         }
         if (state == "multibox") return new("Vard", "Rens", preference, Watch: ShipRoute(false, now));
+        if (state == "blind")
+        {
+            var watch = new RouteFeature.WatchedRoute("Sujarento", "watching", 7, ["Botane", "Ourapheh", "Chantrousse"],
+                [], null, WatchOnly: false) { Checked = [false, false, false] };
+            return new("Dodixie", watch.Destination, Galaxy.RoutePreference.Shortest, Watch: watch);
+        }
         if (state is "unavailable" or "off-route" or "watching" or "assistant" || watchState is not null)
         {
             var watching = state is "watching" or "assistant" || watchState is not null;
