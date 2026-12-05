@@ -117,7 +117,7 @@ public sealed class PositionFeature : IBoardFeature
 
         void Move() => _pilot.MoveTo(systemId, () => _settings.Current.Radius,
             undocked ? null : at, undocked ? null : from, docked: false, characterId: characterId,
-            grant: fix.Who?.GrantId, positionAt: at);
+            grant: fix.Who?.GrantId, positionAt: at, fromGameLog: true);
     }
 
     internal void PhaseByLog(long? characterId, bool docked, DateTime at, string? system = null)
@@ -132,7 +132,7 @@ public sealed class PositionFeature : IBoardFeature
         else if (characterId is null) Move();
 
         void Move() => _pilot.MoveTo(fix.SystemId, () => _settings.Current.Radius, docked: docked, characterId: characterId,
-            grant: fix.Who?.GrantId, positionAt: at);
+            grant: fix.Who?.GrantId, positionAt: at, fromGameLog: true);
     }
 
     internal async Task RunSdeAsync(CancellationToken stop)

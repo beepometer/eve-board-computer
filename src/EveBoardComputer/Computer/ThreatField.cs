@@ -2,7 +2,7 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// Threats before contact (flight assistant phase B), from the live killfeed: probable gate camps
-/// and roaming gangs with an earliest arrival time. Pure: fed kills, asked questions; the board
+/// and roaming gangs with an estimated travel time from the last sighting. Pure: fed kills, asked questions; the board
 /// computer supplies jump distances. Numbers are starting values to tune on real data.
 /// The hour-of-week hazard prior (<see cref="Services.HazardProfile"/>), when given, shifts the camp
 /// and gang scores: a gate in a system that is usually busy at this hour starts likelier.
@@ -129,8 +129,8 @@ public sealed partial class ThreatField
             var pilots = track.SelectMany(s => s.Pilots).Distinct().Count();
             var groups = attackers.Select(a => a.ShipGroupId).OfType<long>().ToList();
             var perJump = groups.Count == 0 ? 60 : groups.All(Fast.Contains) ? 45 : groups.Any(x => !Fast.Contains(x) && !Cruisers.Contains(x)) ? 75 : 60;
-            var ships = attackers.Select(a => a.Ship).OfType<string>().GroupBy(ship => ship)
-                .OrderByDescending(g => g.Count()).Select(g => g.Key).Take(4).ToList();
+            var latest = track[^1];
+            var ships = latest.Attackers.Select(a => a.Ship).OfType<string>().Distinct().Take(4).ToList();
             var trail = new List<(long System, DateTime Time)>();
             foreach (var sighting in track)
             {
@@ -139,12 +139,12 @@ public sealed partial class ThreatField
                 else trail.Add(point);
             }
 
-            var last = track[^1].Kill;
+            var last = latest.Kill;
             var alliance = attackers[0].AllianceId;
             return new Gang(org.Key, alliance, alliance is null ? attackers[0].CorporationId : null,
                 pilots, ships, last.SystemId, last.Time, trail, perJump,
                 GangProbability(pilots, trail.Count, now - last.Time, Prior(last.SystemId, now)),
-                last, track[0].Pilots.Min(), track[^1].Pilots);
+                last, track[0].Pilots.Min(), latest.Pilots);
         })).OrderByDescending(g => g.LastSeen).ToList();
     }
 
@@ -164,15 +164,14 @@ public sealed partial class ThreatField
     }
 
     /// <summary>
-    /// What a gang means for the pilot: jumps away, whether it is closing in (its trail gets
-    /// nearer on its latest usable leg), and the earliest it could arrive (jumps × seconds per jump − time since last seen).
+    /// Distance and estimated travel time from the last sighting. Closing means the latest usable
+    /// sighting was closer to the pilot's current system than the preceding one.
     /// </summary>
-    public static (int Jumps, bool Closing, TimeSpan Earliest)? Approach(Gang gang, Func<long, int?> jumpsTo, DateTime now)
+    public static (int Jumps, bool Closing, TimeSpan Travel)? Approach(Gang gang, Func<long, int?> jumpsTo)
     {
         if (jumpsTo(gang.LastSystem) is not { } jumps) return null;
         var distances = gang.Trail.Select(t => jumpsTo(t.System)).Where(d => d is not null).Select(d => d!.Value).ToList();
         var closing = distances.Count >= 2 && distances[^1] < distances[^2];
-        var earliest = TimeSpan.FromSeconds(Math.Max(0, jumps * gang.SecondsPerJump - (now - gang.LastSeen).TotalSeconds));
-        return (jumps, closing, earliest);
+        return (jumps, closing, TimeSpan.FromSeconds(jumps * gang.SecondsPerJump));
     }
 }

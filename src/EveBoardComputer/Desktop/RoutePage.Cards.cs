@@ -105,6 +105,7 @@ internal sealed partial class RoutePage
         if (_draft.Options.Haul is not null)
             card.Padding = new Thickness(card.Padding.Left, card.Padding.Top, card.Padding.Right, card.Padding.Bottom + 4);
         var contents = (StackPanel)card.Child!;
+        if (watch.WaypointStop is { } stopNote) contents.Children.Add(Line(stopNote, Warn));
         if (watch.Attribution is not null) contents.Children.Add(Line(watch.Attribution));
         foreach (var gate in watch.Crossings)
         {

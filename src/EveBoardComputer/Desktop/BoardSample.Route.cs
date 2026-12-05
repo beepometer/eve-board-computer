@@ -65,6 +65,17 @@ internal static partial class BoardSample
             return new("Vard", watch.Destination, preference, Watch: watch, Reroute: reroute);
         }
         if (state == "multibox") return new("Vard", "Rens", preference, Watch: ShipRoute(false, now));
+        if (state is "waypoint-stop" or "approaching")
+        {
+            var stopped = state == "waypoint-stop";
+            var watch = new RouteFeature.WatchedRoute("Dodixie", stopped ? "watching" : "approaching", stopped ? 4 : null,
+                stopped ? ["Chantrousse", "Ourapheh", "Botane"] : [], [], null, WatchOnly: false, DestinationId: 60011866)
+            {
+                Checked = stopped ? [true, true, true] : [],
+                WaypointStop = stopped ? RouteFeature.WaypointStopText("Tierijev") : null
+            };
+            return new(stopped ? "Tierijev" : "Dodixie", "Dodixie", Galaxy.RoutePreference.Shortest, Watch: watch);
+        }
         if (state == "station")
         {
             const string station = "Dodixie IX - Moon 20 - Federation Navy Assembly Plant";

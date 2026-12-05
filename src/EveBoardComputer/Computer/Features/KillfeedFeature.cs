@@ -98,13 +98,14 @@ public sealed partial class KillfeedFeature : IBoardFeature
                 elsewhere = c.Elsewhere is { } id ? Sys(id) : null, elsewhere_at = c.ElsewhereAt
             }).ToList();
         var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2)
-            .Select(g => (g, ap: ThreatField.Approach(g, Jumps, now)))
+            .Select(g => (g, ap: ThreatField.Approach(g, Jumps)))
             .Where(x => x.ap is { Jumps: <= 10 })
             .OrderBy(x => x.ap!.Value.Jumps)
             .Select(x => new
             {
                 pilots = x.g.Pilots, ships = x.g.Ships, last_system = Sys(x.g.LastSystem), jumps = x.ap!.Value.Jumps, probability = x.g.Probability,
-                closing = x.ap.Value.Closing, earliest_arrival_min = Math.Round(x.ap.Value.Earliest.TotalMinutes, 1),
+                closing = x.ap.Value.Closing, travel_min = Math.Round(x.ap.Value.Travel.TotalMinutes, 1),
+                last_sighting_pilots = x.g.LastPilots.Count,
                 trail = x.g.Trail.Select(t => Sys(t.System)).ToList(), minutes_ago = Math.Round((now - x.g.LastSeen).TotalMinutes), last_seen = x.g.LastSeen
             }).Take(10).ToList();
         return new { kills_tracked = _threats.Count, camps, gangs };
@@ -117,14 +118,14 @@ public sealed partial class KillfeedFeature : IBoardFeature
         var fix = _pilot.Now;
         int? Jumps(long id) => JumpsTo(fix, id);
         var camps = _threats.Camps(now).Where(c => c.Probability >= 0.7 && Jumps(c.SystemId) is <= 5).ToList();
-        var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2).Select(g => (g, ap: ThreatField.Approach(g, Jumps, now)))
+        var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2).Select(g => (g, ap: ThreatField.Approach(g, Jumps)))
             .Where(x => x.ap is { Jumps: <= 5 }).OrderBy(x => x.ap!.Value.Jumps).ToList();
         if (camps.Count == 0 && gangs.Count == 0) return "No camps or gangs within five jumps.";
         var parts = new List<string>();
         if (camps.FirstOrDefault() is { } c)
             parts.Add($"Camp on {fix.Sde?.GateName(c.GateId)} in {fix.Sde?.Systems.GetValueOrDefault(c.SystemId)?.Name}, {Jumps(c.SystemId)} jumps");
         if (gangs.FirstOrDefault() is { } g)
-            parts.Add($"{g.g.Pilots} man gang {g.ap!.Value.Jumps} jumps out{(g.ap.Value.Closing ? ", closing" : "")}");
+            parts.Add($"Gang last seen {g.ap!.Value.Jumps} {(g.ap.Value.Jumps == 1 ? "jump" : "jumps")} out");
         return string.Join(". ", parts) + ".";
     }
 
@@ -145,18 +146,22 @@ public sealed partial class KillfeedFeature : IBoardFeature
         var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? "?";
         WarnCamp(fix, sighting, jumps.Value);
 
-        // Gangs on this kill heading the pilot's way
+        // At three or four jumps, require a closer sighting before alerting.
         foreach (var gang in _threats.Gangs(now).Where(g => g.LastKill.KillmailId == sighting.KillmailId && g.Pilots >= 2))
         {
-            if (ThreatField.Approach(gang, id => JumpsTo(fix, id), now) is not { } ap || ap.Jumps > 4 || (!ap.Closing && ap.Jumps > 2) || ap.Jumps == 0) continue;
-            var ships = gang.Ships.Count > 0 ? string.Join(", ", gang.Ships.Take(3)) : "unknown ships";
-            var eta = ap.Earliest.TotalMinutes < 1 ? "under a minute" : $"about {Math.Ceiling(ap.Earliest.TotalMinutes):0} minutes";
+            if (ThreatField.Approach(gang, id => JumpsTo(fix, id)) is not { } ap || ap.Jumps > 4 || (!ap.Closing && ap.Jumps > 2) || ap.Jumps == 0) continue;
+            var ships = gang.Ships.Count > 0 ? $" ({string.Join(", ", gang.Ships.Take(3))})" : "";
+            var latestPilots = gang.LastPilots.Count;
+            var group = latestPilots > 1 ? $"{latestPilots}-pilot gang" : "Gang activity";
+            var distance = $"{ap.Jumps} {(ap.Jumps == 1 ? "jump" : "jumps")} out";
+            var travel = ap.Travel.TotalMinutes < 1 ? "Under a minute" : $"About {Math.Ceiling(ap.Travel.TotalMinutes):0} minutes";
+            travel += " of travel.";
             _alerts.Raise(ap.Jumps <= 2 ? 2 : 1, "intel",
-                $"{gang.Pilots}-pilot gang ({ships}) killed in {system}, {ap.Jumps} jumps from you{(ap.Closing ? ", moving your way" : "")}. Earliest arrival {eta}.",
-                $"{gang.Pilots} man gang, {ap.Jumps} jumps out{(ap.Closing ? ", heading your way" : "")}. Earliest arrival {eta}.",
+                $"{group}{ships} seen in {system}, {distance}. {travel}",
+                $"{group} seen {distance}. {travel}",
                 key: $"gang:{gang.Key}:{gang.FirstPilot}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10),
                 facts: new AlertFacts("threat.gang", gang.Probability, esi.SolarSystemId, gang.Key,
-                    new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId, attacker_ids = gang.LastPilots }, fix.Who?.CharacterId));
+                    new { pilots = latestPilots, jumps = ap.Jumps, closing = ap.Closing, travel_min = Math.Round(ap.Travel.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId, attacker_ids = gang.LastPilots }, fix.Who?.CharacterId));
         }
     }
 

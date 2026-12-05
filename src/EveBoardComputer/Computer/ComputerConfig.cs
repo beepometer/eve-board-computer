@@ -113,7 +113,7 @@ public sealed class ComputerConfig
     public bool WarningLeadTime { get; set; }
     public bool AutoReroute { get; set; } = true;
     public bool CampBrake { get; set; } = true;
-    public int AutopilotReminderSeconds { get; set; } = 20;
+    public int AutopilotReminderSeconds { get; set; } = 120;
     public HashSet<long> ShortestRoutePilots { get; set; } = [];
     public bool ChatIntel { get; set; } = true;
     public bool CombatAlerts { get; set; } = true;

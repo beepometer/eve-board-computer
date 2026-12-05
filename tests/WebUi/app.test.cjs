@@ -248,6 +248,15 @@ test("clear and unchecked routes have no headline, even when autopilot needs re-
   assert.equal(ui.element("#flight").hidden, true);
   assert.equal(ui.element("#route").textContent, "Kedama3jumps leftAutopilot off. Re-engage.");
 
+  const waypoint = "Autopilot off at Tierijev. Board waypoint. Re-engage. Uncheck Disable Autopilot at each Waypoint in EVE.";
+  ui.status({ ...flight, Route: { ...route, AutopilotOff: true, WaypointStop: waypoint } });
+  assert.equal(ui.element("#flight").hidden, true);
+  assert.equal(ui.element("#route").textContent, "Kedama3jumps left" + waypoint);
+
+  ui.status({ ...flight, Route: { Destination: "Dodixie", State: "approaching", Gates: [] } });
+  assert.equal(ui.element("#flight").hidden, true);
+  assert.equal(ui.element("#route").textContent, "DodixieApproaching destination");
+
   ui.status({ ...flight, Position: "docked" });
   assert.equal(ui.element("#flight").hidden, true);
   assert.equal(ui.element("#position").textContent, "DockedTama");

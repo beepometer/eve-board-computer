@@ -18,6 +18,7 @@ public sealed record PilotFix(StoredCharacter? Who, long SystemId, bool Online, 
     internal long? DockedLocationId { get; init; }
     internal DateTime? OnlineUntil { get; init; }
     internal DateTime? PositionAt { get; init; }
+    internal bool PositionFromLog { get; init; }
     internal long PositionRevision { get; init; }
 
     internal bool HasOnlineEvidence(DateTime now) => OnlineUntil > now;
@@ -25,6 +26,10 @@ public sealed record PilotFix(StoredCharacter? Who, long SystemId, bool Online, 
         && at <= now && now - at <= TimeSpan.FromSeconds(maxAgeSeconds);
 
     internal bool HasCurrentPosition(DateTime now) => Online && HasOnlineEvidence(now) && HasPositionEvidence(now, maxAgeSeconds: 45);
+
+    // The location poll runs every 10 seconds and defers to a log jump for 30 seconds.
+    internal bool HasPhonePosition(DateTime now) => HasPositionEvidence(now)
+        || PositionFromLog && Docked == false && HasCurrentPosition(now);
 
     internal bool ConfirmedDocked(DateTime now) => Online && HasOnlineEvidence(now) && HasPositionEvidence(now) && Docked == true
         && PhaseAt is { } at && now - at <= TimeSpan.FromSeconds(45);
@@ -182,7 +187,8 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
         => MoveTo(systemId, () => radius, at, fromLog);
 
     internal void MoveTo(long systemId, Func<int> latestRadius, DateTime? at = null, long? fromLog = null,
-        bool? docked = null, long? characterId = null, long? dockedLocation = null, Guid? grant = null, DateTime? positionAt = null)
+        bool? docked = null, long? characterId = null, long? dockedLocation = null, Guid? grant = null,
+        DateTime? positionAt = null, bool fromGameLog = false)
     {
         lock (_write)
         {
@@ -206,7 +212,8 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
             var from = fromLog ?? old.SystemId;
             var moved = old.SystemId != systemId || from != systemId || old.Docked != position || old.DockedLocationId != location;
             var updated = old with { ZarzakhLock = gate, Docked = position, PhaseAt = phaseAt,
-                DockedLocationId = location, PositionAt = observedAt, PositionRevision = old.PositionRevision + (moved ? 1 : 0) };
+                DockedLocationId = location, PositionAt = observedAt, PositionFromLog = fromGameLog,
+                PositionRevision = old.PositionRevision + (moved ? 1 : 0) };
             if (old.SystemId != systemId || old.Radius != radius || old.ZarzakhLock != gate)
                 updated = WithWatch(updated, systemId, radius);
             PutLocked(id, updated);

@@ -143,6 +143,7 @@ public sealed partial class RouteFeature : IBoardFeature
         internal string? SetBy { get; init; }
         internal int Passed { get; init; }
         internal string? DestinationSystem { get; init; }
+        internal string? WaypointStop { get; init; }
         internal string Title => DestinationSystem ?? Destination;
         internal bool[] Checked { get; init; } = [];
         internal bool CoverageMissing => State == "watching" && Checked.Take(3).Any(covered => !covered);
@@ -322,7 +323,17 @@ public sealed partial class RouteFeature : IBoardFeature
             if (route.Systems.Count == 0 || fix.SystemId == 0 || fix.Sde is null) return "pending";
             if (!route.Following) return "off_route";
             if (route.Here != fix.SystemId) return Watch.PositionPending(fix.SystemId) ? "pending" : "off_route";
-            return route.JumpsLeft == 0 ? route.WaypointLocations is null ? "arrived" : "pending" : "watching";
+            if (route.JumpsLeft > 0) return "watching";
+            return route.WaypointLocations is { Count: > 0 } locations && locations[0] != route.Here
+                ? "approaching" : "arrived";
+        }
+
+        private void FollowMovesForRead(DateTime now, PilotFix fix)
+        {
+            var route = Watch.Current;
+            if (!ReferenceEquals(_watchMap, fix.Sde) || fix.SystemId != 0 &&
+                (route is null ? _restorePending : route.Systems.Count > 0 && route.Here != fix.SystemId))
+                FollowMoves(now, fix);
         }
 
         /// <summary>The remembered route for the tools.</summary>
@@ -332,8 +343,7 @@ public sealed partial class RouteFeature : IBoardFeature
             {
                 var now = Now;
                 var fix = Fix;
-                if ((_restorePending && Watch.Current is null) || !ReferenceEquals(_watchMap, fix.Sde))
-                    FollowMoves(now, fix);
+                FollowMovesForRead(now, fix);
                 string Sys(long id) => SystemName(fix, id);
                 var s = Watch.Current;
                 var state = State(fix, s);
@@ -387,8 +397,8 @@ public sealed partial class RouteFeature : IBoardFeature
             lock (_routeGate)
             {
                 var now = Now;
-                if (!ReferenceEquals(_watchMap, fix.Sde)) FollowMoves(now, fix);
-                if (!fix.HasPositionEvidence(now)) fix = fix with { SystemId = 0 };
+                FollowMovesForRead(now, fix);
+                if (!fix.HasPhonePosition(now)) fix = fix with { SystemId = 0 };
                 int? crossing = null;
                 string? system = null;
                 if (match is not null && Watch.Current is { } route)
@@ -426,7 +436,8 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             lock (_routeGate)
             {
-                if (!ReferenceEquals(_watchMap, fix.Sde)) FollowMoves(Now, fix);
+                var now = Now;
+                FollowMovesForRead(now, fix);
                 var route = Watch.Current;
                 var state = State(fix, route);
                 if (route is null)
@@ -438,7 +449,6 @@ public sealed partial class RouteFeature : IBoardFeature
                         };
                 var sde = fix.Sde;
                 var watching = state == "watching" && sde is not null;
-                var now = Now;
                 var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : 3;
                 return new(WatchedDestination(fix, route), state,
                     watching ? route.JumpsLeft : null,
@@ -449,6 +459,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 {
                     WatchId = route.TripId,
                     DestinationSystem = sde?.Systems.GetValueOrDefault(route.Destinations[^1])?.Name,
+                    WaypointStop = WaypointStopNote(fix, route, now),
                     Stops = Stops(route),
                     AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
                     SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
@@ -615,6 +626,7 @@ public sealed partial class RouteFeature : IBoardFeature
             {
                 _managedGrant = null;
                 _routeChange = null;
+                SaveRoute(_pilotId);
             }
             var original = Watch.Current;
             var saved = _managedRouteId is not null || original is { WatchOnly: true };

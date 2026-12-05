@@ -1,6 +1,5 @@
 using EveBoardComputer.Services;
 using EveBoardComputer.Sde;
-using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
 
@@ -10,6 +9,9 @@ public sealed partial class RouteFeature
     internal const string HoldBeforeJump = "route.hold";
     internal const string CampBrakeStopped = "route.camp_brake";
     internal const string CampBrakeClear = "route.camp_brake_clear";
+
+    internal static string WaypointStopText(string system)
+        => $"Autopilot off at {system}. Board waypoint. Re-engage. Uncheck Disable Autopilot at each Waypoint in EVE.";
 
     internal bool ObserveAutopilot(long pilotId, bool engaged, bool waypointReached, DateTime at)
         => RouteFor(pilotId).ObserveAutopilot(engaged, waypointReached, at);
@@ -24,12 +26,15 @@ public sealed partial class RouteFeature
 
     private sealed partial class PilotRoute
     {
-        private const int MaxStopAlerts = 4;
+        private static readonly TimeSpan CampReminderInterval = TimeSpan.FromSeconds(20);
+        private const int MaxCampStopAlerts = 4;
         private sealed record AutopilotStop(Guid? Trip, Guid Grant, long System, DateTime At, bool AtPin)
         {
             internal string Incident { get; } = $"autopilot:{Guid.NewGuid():N}";
             internal DateTime RepeatAt;
             internal int Alerts;
+            internal DateTime CampRepeatAt;
+            internal int CampAlerts;
         }
 
         private sealed record CampBrakeWrite(Guid RouteId, PilotFix Position, RouteWatch.State Route, Incident Camp,
@@ -53,8 +58,7 @@ public sealed partial class RouteFeature
         private AutopilotStop? _stop;
         private (Guid Grant, bool Engaged)? _autopilot;
         private CampBrakeWrite? _campBrake;
-        private (Guid Trip, long System)? _visitedPin;
-        private bool _hintShown;
+        private (Guid Trip, long System, DateTime At)? _visitedPin;
         private DateTime? _writingSince;
         private (Guid Trip, DateTime Start, DateTime Finished, string Reason)? _recentWrite;
 
@@ -87,15 +91,19 @@ public sealed partial class RouteFeature
                     if (_campBrake is { Cleared: true } brake) brake.Resumed = true;
                     if (_stop is not null || _recentWrite is { } write && at >= write.Finished)
                         _recentWrite = null;
+                    if (_visitedPin is { } pin && at >= pin.At) _visitedPin = null;
                     _stop = null;
                 }
-                else if (!SuppressStop(fix, route) && (watching || _writingSince is not null) && !fix.ConfirmedDocked(now)
+                else if (!SuppressStop(fix, route) && !fix.ConfirmedDocked(now)
+                    && (_writingSince is not null || watching && route is not null
+                        && (route.JumpsLeft > 0 || WriteReason(route.TripId, at) is not null))
                     && (_stop is null || _stop.Trip != route?.TripId || _stop.Grant != pilot.GrantId)
                     && (route is null || at.AddSeconds(1) >= route.SetAt || _writingSince is not null
                         || WriteReason(route.TripId, at) is not null))
                 {
-                    var pin = waypointReached && route is not null && _visitedPin == (route.TripId, fix.SystemId);
-                    _stop = new(route?.TripId, pilot.GrantId, fix.SystemId, at, pin);
+                    var atPin = _visitedPin is { } pin && pin.Trip == route?.TripId && pin.System == fix.SystemId
+                        && at >= pin.At.AddSeconds(-1) && (waypointReached || at <= pin.At.AddSeconds(5));
+                    _stop = new(route?.TripId, pilot.GrantId, fix.SystemId, at, atPin);
                     announce = PrepareAutopilotStop(fix, now);
                 }
             }
@@ -132,7 +140,7 @@ public sealed partial class RouteFeature
                     return;
                 }
                 _campBrake = brake;
-                _writingSince = brake.StartedAt = Now;
+                brake.StartedAt = BeginWaypointWrite();
                 queue = _waypoints!;
             }
 
@@ -149,6 +157,7 @@ public sealed partial class RouteFeature
                 {
                     // Keep the local watch, but drop authority over an unconfirmed queue.
                     _managedGrant = null;
+                    SaveRoute(pilot.CharacterId);
                 }
                 if (Watch.Current != brake.Route) return;
                 if (!complete)
@@ -257,23 +266,32 @@ public sealed partial class RouteFeature
 
         internal bool IsStopCurrent(AlertDelivery delivery)
         {
-            lock (_routeGate) return _stop?.Incident == delivery.Incident && StopOnRoute(Fix, Watch.Current);
+            lock (_routeGate)
+            {
+                var route = Watch.Current;
+                return _stop?.Incident == delivery.Incident && StopOnRoute(Fix, route)
+                    && (delivery.Stage == 2) == (StopCamp(route, Now) is not null);
+            }
         }
 
         private bool WatchingAutopilot(PilotFix fix, RouteWatch.State? route)
-        {
-            if (route is null) return false;
-            var state = State(fix, route);
-            // A station or structure in this system stays in the queue until the pilot docks there.
-            return state == "watching" || state == "pending" && route.Following && route.Here == fix.SystemId
-                && route.JumpsLeft == 0 && route.WaypointLocations is { Count: > 0 } locations && locations[0] != route.Here;
-        }
+            => State(fix, route) is "watching" or "approaching";
 
         private bool StopOnRoute(PilotFix fix, RouteWatch.State? route)
             => _stop is { } stop && AutopilotIs(fix, engaged: false) && !SuppressStop(fix, route)
                 && route is not null && stop.Trip == route.TripId
+                && (route.JumpsLeft > 0 || WriteReason(route.TripId, stop.At) is not null)
                 && fix.Who?.GrantId == stop.Grant && stop.System == fix.SystemId && fix.Online
                 && !fix.ConfirmedDocked(Now) && WatchingAutopilot(fix, route);
+
+        private RouteNotice? StopCamp(RouteWatch.State? route, DateTime now)
+            => _warningRoute == route && _routeWarning is { Crossing: 1, Title: "Hold before jumping" } warning
+                && warning.Expires > now ? warning : null;
+
+        private string? WaypointStopNote(PilotFix fix, RouteWatch.State route, DateTime now)
+            => _stop is { AtPin: true } stop && StopOnRoute(fix, route) && StopCamp(route, now) is null
+                && WriteReason(route.TripId, stop.At) is null
+                ? WaypointStopText(SystemName(fix, fix.SystemId)) : null;
 
         private Action? PrepareAutopilotStop(PilotFix fix, DateTime now)
         {
@@ -284,47 +302,35 @@ public sealed partial class RouteFeature
                 _stop = null;
                 return null;
             }
-            if (stop.Alerts >= MaxStopAlerts || stop.RepeatAt > now) return null;
-
             var here = SystemName(fix, fix.SystemId);
             long? next = route!.JumpsLeft > 0 ? route.Systems[route.Index + 1] : null;
-            var text = WriteReason(route.TripId, stop.At) is { } reason
-                ? $"{reason} Re-engage autopilot." + (next is { } gate ? $" Next gate {SystemName(fix, gate)}." : "")
-                : $"Autopilot off at {here}, {route.JumpsLeft} {(route.JumpsLeft == 1 ? "jump" : "jumps")} left. Re-engage.";
-            var camp = _warningRoute == route && _routeWarning is { Crossing: 1, Title: "Hold before jumping" } warning
-                && warning.Expires > now ? warning : null;
+            var camp = StopCamp(route, now);
+            string text;
+            var until = now + CampReminderInterval;
             if (camp is not null)
-                text = $"{CampAhead} in {CampName(camp, fix)}. Autopilot stopped. Hold.";
-            var pilot = fix.Who!;
-            var hint = stop.AtPin && !_hintShown && !File.Exists(HintPath(pilot.CharacterId));
-            if (hint) text += " Uncheck Disable Autopilot at each Waypoint.";
-            stop.RepeatAt = now.AddSeconds(_owner._settings.Current.AutopilotReminderSeconds);
-            stop.Alerts++;
-            var delivery = new AlertDelivery(stop.Incident, 1, camp is null ? "Autopilot off" : CampAhead, pilot.CharacterId, pilot.Name, here,
-                now, stop.RepeatAt, stop.RepeatAt, AwayAlerts.Autopilot, FromSystem: fix.SystemId, NextSystem: next, Source: text);
-            if (hint) _hintShown = true;
-            return () =>
             {
-                var alert = _owner._alerts.Raise(2, "route", text,
-                    facts: new(AutopilotStopped, SystemId: fix.SystemId, CharacterId: pilot.CharacterId), delivery: delivery);
-                if (!hint) return;
-                if (alert is null)
-                {
-                    lock (_routeGate) _hintShown = false;
-                    return;
-                }
-                if (HintPath(pilot.CharacterId) is { } path)
-                    try
-                    {
-                        Directory.CreateDirectory(_owner._routeFolder!);
-                        File.WriteAllText(path, "");
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    { _owner._logger?.LogWarning(ex, "Could not save autopilot hint for {Pilot}", pilot.CharacterId); }
-            };
+                if (stop.CampAlerts >= MaxCampStopAlerts || stop.CampRepeatAt > now) return null;
+                stop.CampAlerts++;
+                stop.CampRepeatAt = until;
+                if (camp.Expires is { } expiry && expiry < until) until = expiry;
+                text = $"{CampAhead} in {CampName(camp, fix)}. Autopilot stopped. Hold.";
+            }
+            else
+            {
+                if (stop.Alerts >= 2 || stop.RepeatAt > now) return null;
+                stop.Alerts++;
+                stop.RepeatAt = now.AddSeconds(_owner._settings.Current.AutopilotReminderSeconds);
+                text = WriteReason(route.TripId, stop.At) is { } reason
+                    ? $"{reason} Re-engage autopilot." + (next is { } gate ? $" Next gate {SystemName(fix, gate)}." : "")
+                    : stop.AtPin ? WaypointStopText(here)
+                    : $"Autopilot off at {here}, {route.JumpsLeft} {(route.JumpsLeft == 1 ? "jump" : "jumps")} left. Re-engage.";
+            }
+            var pilot = fix.Who!;
+            var delivery = new AlertDelivery(stop.Incident, camp is null ? 1 : 2, camp is null ? "Autopilot off" : CampAhead,
+                pilot.CharacterId, pilot.Name, here, now, until, until, AwayAlerts.Autopilot,
+                FromSystem: fix.SystemId, NextSystem: next, Source: text);
+            return () => _owner._alerts.Raise(2, "route", text,
+                facts: new(AutopilotStopped, SystemId: fix.SystemId, CharacterId: pilot.CharacterId), delivery: delivery);
         }
-
-        private string? HintPath(long pilotId) => _owner._routeFolder is { } folder
-            ? Path.Combine(folder, $"autopilot-hint-{pilotId}") : null;
     }
 }

@@ -36,6 +36,31 @@
     "route-autopilot-off": {
       "Route": "autopilot-off"
     },
+    "route-waypoint-stop": {
+      "System": "Tierijev",
+      "Route": {
+        "Destination": "Dodixie",
+        "State": "watching",
+        "JumpsLeft": 4,
+        "Passed": 3,
+        "AutopilotOff": true,
+        "WaypointStop": "Autopilot off at Tierijev. Board waypoint. Re-engage. Uncheck Disable Autopilot at each Waypoint in EVE.",
+        "Gates": [
+          {"System": "Chantrousse", "State": "no_kills", "Checked": true},
+          {"System": "Ourapheh", "State": "no_kills", "Checked": true},
+          {"System": "Botane", "State": "no_kills", "Checked": true},
+          {"System": "Dodixie", "State": "no_kills", "Checked": true}
+        ]
+      }
+    },
+    "route-approaching": {
+      "System": "Dodixie",
+      "Route": {
+        "Destination": "Dodixie",
+        "State": "approaching",
+        "Gates": []
+      }
+    },
     "route-off-route": {
       "Route": {
         "Destination": "Hek",

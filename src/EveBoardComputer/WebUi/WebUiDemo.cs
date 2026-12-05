@@ -40,6 +40,8 @@ internal static class WebUiDemo
         new("web-docked", "docked"),
         new("web-undocked", "undocked"),
         new("web-route-autopilot-off", "route-autopilot-off"),
+        new("web-route-waypoint-stop", "route-waypoint-stop"),
+        new("web-route-approaching", "route-approaching"),
         new("web-route-off-route", "route-off-route"),
         new("web-route-unavailable", "route-unavailable"),
         new("web-route-blind", "route-blind"),

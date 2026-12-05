@@ -218,7 +218,7 @@ public sealed class SettingsStore : IDisposable
     public static void Normalize(ComputerConfig c)
     {
         c.Radius = Math.Clamp(c.Radius, 0, 30);
-        c.AutopilotReminderSeconds = Math.Clamp(c.AutopilotReminderSeconds, 5, 120);
+        c.AutopilotReminderSeconds = Math.Clamp(c.AutopilotReminderSeconds, 120, 600);
         c.Volume = double.IsFinite(c.Volume) ? Math.Clamp(c.Volume, 0, 1) : 0.8;
         c.SpeechVoice = KokoroVoice.Normalize(c.SpeechVoice);
         c.PushEvents &= AwayAlerts.Gate | AwayAlerts.Tackle | AwayAlerts.Deadlines | AwayAlerts.Autopilot;
