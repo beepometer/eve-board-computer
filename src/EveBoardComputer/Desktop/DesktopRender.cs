@@ -60,7 +60,7 @@ internal static class DesktopRender
         new("Settings", "settings-phone-https-available"), new("Settings", "settings-phone-https-unavailable"),
         new("Settings", "settings-phone-https-certificatesoff"), new("Settings", "settings-phone-https-portinuse"),
         new("Settings", "settings-characters"), new("Settings", "settings-characters-limited-access"), new("Settings", "settings-characters-signed-out"),
-        new("Settings", "settings-characters-keychain"), new("Settings", "settings-contract-source-open", Picker: "Contract source"),
+        new("Settings", "settings-contract-source-open", Picker: "Contract source"),
         new("Settings", "settings-alerts"), new("Settings", "settings-alerts-no-phones"), new("Settings", "settings-alerts-paired"),
         new("Settings", "settings-alerts-setup"), new("Settings", "settings-alerts-enabled", Full: true), new("Settings", "settings-alerts-ntfy"),
         new("Settings", "settings-alerts-muted", Full: true), new("Settings", "settings-voice"), new("Settings", "settings-voice-open", Picker: "Voice"),

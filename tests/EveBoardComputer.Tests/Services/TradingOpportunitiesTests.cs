@@ -78,7 +78,7 @@ public sealed class TradingOpportunitiesTests
         var market = new MarketService(esi);
         var login = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var sso = new EveSsoService(login, new TokenStore(login, null), http, NullLogger<EveSsoService>.Instance);
+        var sso = new EveSsoService(login, new TokenStore(login), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, sso, new UniverseService(esi, data.Tables, data.Service),
             new SearchService(esi), market);
         var contracts = ContractSourcesTests.EsiService(esi, data.Folder, out var cache);

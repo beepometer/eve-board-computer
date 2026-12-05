@@ -39,7 +39,7 @@ int main(int argc, const char **argv)
         return 1;
     }
 
-    // Use the bundle's process for AppKit and Keychain and preserve all explicit CLI modes.
+    // Use the bundle's process for AppKit and preserve all explicit CLI modes.
     const char *desktop[] = {argv[0], "--desktop", NULL};
     struct stat input;
     int redirected = fstat(STDIN_FILENO, &input) == 0 &&

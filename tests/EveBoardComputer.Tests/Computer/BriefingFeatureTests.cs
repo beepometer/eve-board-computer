@@ -49,7 +49,7 @@ public sealed class BriefingFeatureTests
             var (esi, handler) = TestEsiClientFactory.Create();
             using var client = esi;
             var ssoOptions = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(folder.FullName, "tokens.bin") };
-            var tokens = new TokenStore(ssoOptions, null);
+            var tokens = new TokenStore(ssoOptions);
             var now = DateTimeOffset.UtcNow;
             tokens.Upsert(new StoredCharacter(1, "New pilot", "refresh", ["esi-skills.read_skillqueue.v1"], now));
             tokens.Upsert(new StoredCharacter(2, "Veteran pilot", "refresh", ["esi-skills.read_skillqueue.v1"], now));

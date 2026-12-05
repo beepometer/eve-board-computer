@@ -28,11 +28,13 @@ On Windows, enable **Voice commands** in **Settings → Alerts** to use the offl
 
 ## Where the files are
 
-| | Data folder | EVE logs |
-|---|---|---|
-| Windows | `%LOCALAPPDATA%\EVE Board Computer\` | `Documents\EVE\logs` |
-| macOS | `~/Library/Application Support/EVE Board Computer/` | `~/Documents/EVE/logs` |
-| Linux | `~/.local/share/EVE Board Computer/` | found under Steam and Wine prefixes |
+| | Data folder | EVE logins in that folder | EVE logs |
+|---|---|---|---|
+| Windows | `%LOCALAPPDATA%\EVE Board Computer\` | `tokens.bin`, encrypted for your Windows user with DPAPI | `Documents\EVE\logs` |
+| macOS | `~/Library/Application Support/EVE Board Computer/` | `tokens.json`, owner-only file (`0600`) and folder (`0700`) | `~/Documents/EVE/logs` |
+| Linux | `~/.local/share/EVE Board Computer/` | `tokens.json`, owner-only file (`0600`) and folder (`0700`) | found under Steam and Wine prefixes |
+
+On macOS and Linux, filesystem permissions protect the unencrypted refresh tokens.
 
 The data folder holds `computer.json`, paired phones, `history/`, the static data archive under `sde/` and `wormholes/`. The app downloads missing static data in the background.
 

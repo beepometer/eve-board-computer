@@ -73,7 +73,7 @@ public sealed class AuthTests : IDisposable
     [Fact]
     public void TokenStore_RoundTrips()
     {
-        var store = new TokenStore(new SsoOptions { TokenFile = new DataPathOptions(_dir).Tokens }, null);
+        var store = new TokenStore(new SsoOptions { TokenFile = new DataPathOptions(_dir).Tokens });
         store.Upsert(new StoredCharacter(1, "Alpha", "refresh-secret-1", ["a"], DateTimeOffset.UtcNow));
         store.Upsert(new StoredCharacter(2, "Beta", "refresh-secret-2", ["b"], DateTimeOffset.UtcNow));
         store.Upsert(new StoredCharacter(1, "Alpha", "refresh-secret-1b", ["a"], DateTimeOffset.UtcNow));
@@ -102,6 +102,43 @@ public sealed class AuthTests : IDisposable
         Assert.Single(store.Load());
     }
 
+    [Fact]
+    public void UnixTokenStoreTightensExistingTokenFileBeforeLoading()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var path = new DataPathOptions(_dir).Tokens;
+        DataPathOptions.CreatePrivateDirectory(_dir);
+        var pilot = new StoredCharacter(1, "Alpha", "test-refresh-token", [], DateTimeOffset.UtcNow);
+        File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(new[] { pilot }));
+        File.SetUnixFileMode(path, DataPathOptions.PrivateFileMode | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+
+        var store = new TokenStore(new SsoOptions { TokenFile = path });
+        Assert.Equal(pilot.GrantId, Assert.Single(store.Load()).GrantId);
+        Assert.Equal(DataPathOptions.PrivateFileMode, File.GetUnixFileMode(path));
+    }
+
+    [Fact]
+    public void UnixTokenStoreRefusesNonPrivateTokenDirectory()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var store = new TokenStore(new SsoOptions { TokenFile = new DataPathOptions(_dir).Tokens });
+        var pilot = new StoredCharacter(1, "Alpha", "test-refresh-token", [], DateTimeOffset.UtcNow);
+        DataPathOptions.CreatePrivateDirectory(_dir);
+        File.SetUnixFileMode(_dir, File.GetUnixFileMode(_dir) | UnixFileMode.OtherExecute);
+
+        Assert.Throws<UnauthorizedAccessException>(() => store.Upsert(pilot));
+        Assert.False(File.Exists(store.FilePath));
+
+        var privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        File.SetUnixFileMode(_dir, privateMode);
+        store.Upsert(pilot);
+        File.SetUnixFileMode(_dir, privateMode | UnixFileMode.OtherExecute);
+
+        Assert.Throws<UnauthorizedAccessException>(() => store.Load());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -115,7 +152,7 @@ public sealed class AuthTests : IDisposable
         {
             ClientId = "client-123", CallbackPort = port, TokenFile = Path.Combine(_dir, "tokens.bin")
         };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
         store.Upsert(original);
         var exchanging = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -158,7 +195,7 @@ public sealed class AuthTests : IDisposable
         {
             ClientId = "client-123", CallbackPort = port, TokenFile = Path.Combine(_dir, "tokens.bin")
         };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         var alpha = new StoredCharacter(1, "Alpha", "alpha", ["publicData"], DateTimeOffset.UtcNow);
         var bravo = new StoredCharacter(2, "Bravo", "bravo", ["publicData"], DateTimeOffset.UtcNow);
         store.Upsert(alpha);
@@ -219,7 +256,7 @@ public sealed class AuthTests : IDisposable
     public async Task AdditionalConsentStaysBoundToTheOriginalPilotGrant(long selected, string scope, bool logout, string error)
     {
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         var original = new StoredCharacter(1, "Alpha", "old", ["publicData"], DateTimeOffset.UtcNow);
         store.Upsert(original);
         using var http = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("new", selected))));
@@ -238,7 +275,7 @@ public sealed class AuthTests : IDisposable
     public async Task ConcurrentBackgroundRefreshKeepsEachPilotsGrantAndAccessToken()
     {
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         foreach (var id in new[] { 1, 2 })
             store.Upsert(new StoredCharacter(id, $"Pilot {id}", $"refresh-{id}", [], DateTimeOffset.UtcNow));
         var calls = new List<int>();
@@ -271,7 +308,7 @@ public sealed class AuthTests : IDisposable
             Assert.Contains("grant_type=authorization_code", form);
             return TokenResponse("login-token");
         }));
-        var sso = new EveSsoService(options, new TokenStore(options, null), http, NullLogger<EveSsoService>.Instance);
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
 
         var login = await sso.ExchangeCodeAsync("code", "verifier", CancellationToken.None);
 
@@ -284,7 +321,7 @@ public sealed class AuthTests : IDisposable
     {
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
         using var loginHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("login-token"))));
-        var login = new EveSsoService(options, new TokenStore(options, null), loginHttp, NullLogger<EveSsoService>.Instance);
+        var login = new EveSsoService(options, new TokenStore(options), loginHttp, NullLogger<EveSsoService>.Instance);
         var grant = await login.ExchangeCodeAsync("code", "verifier", CancellationToken.None);
         using var refreshHttp = new HttpClient(new TokenHandler(async (request, ct) =>
         {
@@ -293,7 +330,7 @@ public sealed class AuthTests : IDisposable
             Assert.Contains("refresh_token=login-token", form);
             return TokenResponse("rotated-token");
         }));
-        var restarted = new EveSsoService(options, new TokenStore(options, null), refreshHttp, NullLogger<EveSsoService>.Instance);
+        var restarted = new EveSsoService(options, new TokenStore(options), refreshHttp, NullLogger<EveSsoService>.Instance);
 
         await restarted.GetAuthAsync(grant.CharacterId, CancellationToken.None);
 
@@ -304,7 +341,7 @@ public sealed class AuthTests : IDisposable
     public async Task CachedAccessFollowsAConsentUpgradeFromAnotherProcess()
     {
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
         store.Upsert(original);
         var scopes = new[] { "publicData", "esi-wallet.read_character_wallet.v1" };
@@ -318,7 +355,7 @@ public sealed class AuthTests : IDisposable
         Assert.Equal("old-access", (await mcp.GetAuthAsync(1, default)).AccessToken);
 
         using var trayHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("upgraded", scopes: scopes))));
-        var desktop = new EveSsoService(options, new TokenStore(options, null), trayHttp, NullLogger<EveSsoService>.Instance);
+        var desktop = new EveSsoService(options, new TokenStore(options), trayHttp, NullLogger<EveSsoService>.Instance);
         var upgraded = await desktop.ExchangeCodeAsync("code", "verifier", default, 1, scopes, original.GrantId);
 
         var access = await mcp.GetAuthAsync(1, default);
@@ -339,11 +376,11 @@ public sealed class AuthTests : IDisposable
     {
         const string scope = "esi-ui.write_waypoint.v1";
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
         store.Upsert(original);
         using var desktopHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("desktop", scopes: [scope]))));
-        var desktop = new EveSsoService(options, new TokenStore(options, null), desktopHttp, NullLogger<EveSsoService>.Instance);
+        var desktop = new EveSsoService(options, new TokenStore(options), desktopHttp, NullLogger<EveSsoService>.Instance);
         var refreshes = new List<string>();
         using var mcpHttp = new HttpClient(new TokenHandler(async (request, ct) =>
         {
@@ -369,7 +406,7 @@ public sealed class AuthTests : IDisposable
 
     private static void AssertPersistedGrant(SsoOptions options, Guid grantId, string refreshToken)
     {
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         var persisted = File.ReadAllBytes(store.FilePath);
 #if WINDOWS
         var entropy = Encoding.UTF8.GetBytes("eve-mcp-server/tokens/v1");
@@ -393,8 +430,8 @@ public sealed class AuthTests : IDisposable
     public async Task RefreshCannotRestoreARevokedOrReplacedGrant(bool signInAgain)
     {
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var first = new TokenStore(options, null);
-        var second = new TokenStore(options, null);
+        var first = new TokenStore(options);
+        var second = new TokenStore(options);
         var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
         first.Upsert(original);
 
@@ -463,7 +500,7 @@ public sealed class AuthTests : IDisposable
         DataPathOptions.CreatePrivateDirectory(_dir);
         var tokenFile = Path.Combine(_dir, "custom-tokens");
         var options = new SsoOptions { ClientId = "client-123", TokenFile = tokenFile };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         File.WriteAllBytes(store.FilePath, raw);
 
         using var http = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("fresh"))));
@@ -482,7 +519,7 @@ public sealed class AuthTests : IDisposable
             Assert.Equal(DataPathOptions.PrivateFileMode, File.GetUnixFileMode(tokenFile));
         }
         Assert.Equal(raw, File.ReadAllBytes(backup));
-        var restarted = new TokenStore(options, null);
+        var restarted = new TokenStore(options);
         Assert.Null(restarted.Read().Recovery);
         Assert.Equal(fresh.GrantId, Assert.Single(restarted.Load()).GrantId);
         Assert.Equal("fresh", Assert.Single(sso.Characters).RefreshToken);
@@ -492,7 +529,7 @@ public sealed class AuthTests : IDisposable
     public async Task TokenCooldownBlocksQueuedRefreshAndLoginUntilDeadline()
     {
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         store.Upsert(new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow));
         var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstResponse = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -542,7 +579,7 @@ public sealed class AuthTests : IDisposable
     {
         var options = new SsoOptions { ClientId = "client-123", Scopes = scopes, TokenFile = Path.Combine(_dir, "tokens.bin") };
         using var http = new HttpClient();
-        var sso = new EveSsoService(options, new TokenStore(options, null), http, NullLogger<EveSsoService>.Instance);
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
         var completion = Task.FromResult(new EveSsoService.LoginResult(true, "Signed in.", null));
         using var result = JsonDocument.Parse(await AuthTools.Login(sso, () => ("url", completion, true), CancellationToken.None));
         var expected = scopes is null ? SsoOptions.DefaultReadScopes.ToArray() : scopes.Split(' ');
@@ -574,7 +611,7 @@ public sealed class AuthTests : IDisposable
             ClientId = "client-123", CallbackPort = port, TokenFile = Path.Combine(_dir, "tokens.bin"),
             Scopes = entryPoint == "board" ? "publicData" : null
         };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         var opened = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var ssoHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("fresh", scopes: expected))));
         var sso = new EveSsoService(options, store, ssoHttp, NullLogger<EveSsoService>.Instance, null, url => opened.TrySetResult(url));
@@ -622,7 +659,7 @@ public sealed class AuthTests : IDisposable
     public async Task AuthStatusListsExactGrantedScopes()
     {
         var options = new SsoOptions { ClientId = "client-123", Scopes = "publicData missing", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         string[] scopes = ["publicData", "esi-skills.read_skills.v1"];
         store.Upsert(new StoredCharacter(1, "Pilot", "token", scopes.ToList(), DateTimeOffset.UtcNow));
         using var http = new HttpClient();
@@ -637,7 +674,7 @@ public sealed class AuthTests : IDisposable
     public async Task LogoutAcknowledgesAndRemovesTheSelectedPilot()
     {
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         store.Upsert(new StoredCharacter(1, "Pilot One", "token", [], DateTimeOffset.UtcNow));
         store.Upsert(new StoredCharacter(2, "Pilot Two", "token", [], DateTimeOffset.UtcNow));
         using var http = new HttpClient();
@@ -727,7 +764,7 @@ public sealed class AuthTests : IDisposable
     public async Task IncrementalEveConsentStoresActionScopes()
     {
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options, null);
+        var store = new TokenStore(options);
         var original = new StoredCharacter(1, "Demo Pilot", "token", ["publicData"], DateTimeOffset.UtcNow);
         store.Upsert(original);
         var scopes = SsoOptions.WithScopeDependencies(original.Scopes.Concat(SsoOptions.ActionScopes));

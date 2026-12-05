@@ -40,14 +40,18 @@ internal static class DesktopHost
 
     private static int Interactive(IHost host) => DesktopInstance.Run("EveBoardComputer",
         () => Dispatcher.UIThread.Post(() => (Application.Current as BoardApplication)?.Reveal()),
-        listen =>
+        listen => WithEngine(host, () =>
         {
-            host.StartAsync().GetAwaiter().GetResult();
-            try
-            {
-                return Builder(host).UsePlatformDetect().AfterSetup(_ => listen())
-                    .StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
-            }
-            finally { host.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
-        });
+            int StartDesktop() => Builder(host).UsePlatformDetect().AfterSetup(_ => listen())
+                .StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
+
+            return OperatingSystem.IsMacOS() ? MacDisplayStartup.Run(host, StartDesktop) : StartDesktop();
+        }));
+
+    internal static int WithEngine(IHost host, Func<int> runDesktop)
+    {
+        host.StartAsync().GetAwaiter().GetResult();
+        try { return runDesktop(); }
+        finally { host.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+    }
 }

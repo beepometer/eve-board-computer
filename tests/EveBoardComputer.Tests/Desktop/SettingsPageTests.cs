@@ -246,7 +246,6 @@ public sealed class SettingsPageTests
         Assert.False(state.Rows[2].HasDataAccess);
         var readOnly = pilots[0] with { Scopes = SsoOptions.DefaultReadScopes.ToList() };
         Assert.False(Assert.Single(CharactersProjection.Build([readOnly], config, null).Rows).HasDataAccess);
-        Assert.True(CharactersProjection.Build([], config, "Keychain locked", true).SecretUnavailable);
     }
 
     [Theory]
@@ -256,8 +255,7 @@ public sealed class SettingsPageTests
     {
         using var temp = new TempData();
         var options = new SsoOptions { TokenFile = Path.Combine(temp.Folder.FullName, "tokens.json") };
-        var secrets = new FakeLoginSecrets();
-        var store = new TokenStore(options, secrets);
+        var store = new TokenStore(options);
         using var http = new HttpClient(new MockHttpMessageHandler());
         var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
         var pilot = new StoredCharacter(42, "Pilot", "refresh", [], Now);
@@ -270,12 +268,11 @@ public sealed class SettingsPageTests
         if (alreadyRemoved) Assert.True(sso.Logout(pilot.CharacterId));
         else
         {
-            secrets.Denied = true;
-            await Assert.ThrowsAsync<LoginSecretUnavailableException>(() => CharactersPage.RemoveAsync(sso, roster, stale, Cleanup, default));
+            using (File.Open(store.FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                await Assert.ThrowsAsync<IOException>(() => CharactersPage.RemoveAsync(sso, roster, stale, Cleanup, default));
             Assert.Equal(pilot.Name, config.Character);
             Assert.Contains(pilot.CharacterId, config.TradingAlts);
             Assert.Equal(stale, Assert.Single(roster.Current!.Characters));
-            secrets.Denied = false;
             Assert.Single(store.Load());
         }
         await CharactersPage.RemoveAsync(sso, roster, stale, Cleanup, default);
@@ -288,7 +285,7 @@ public sealed class SettingsPageTests
     public async Task ContendedRosterKeepsThePublishedSnapshotAndRefreshesGrants()
     {
         using var temp = new TempData();
-        var store = new TokenStore(new() { TokenFile = Path.Combine(temp.Folder.FullName, "tokens.json") }, new FakeLoginSecrets());
+        var store = new TokenStore(new() { TokenFile = Path.Combine(temp.Folder.FullName, "tokens.json") });
         var roster = new CharacterRoster(store);
         await roster.RefreshAsync();
         var pilot = new StoredCharacter(42, "Pilot", "refresh", [], Now);

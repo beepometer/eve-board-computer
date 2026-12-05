@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Saved EVE logins use `tokens.json` in the data folder on macOS and Linux, with owner-only `0600` file and `0700` folder permissions. Windows uses `tokens.bin`, encrypted for the current user with DPAPI. [Data folders](docs/configuration.md#where-the-files-are)
+- When macOS starts the board with the display asleep, the engine starts immediately and waits for a display before opening the window and menu-bar icon. If the display becomes unavailable during window setup, the engine keeps running in the background.
+
 ## 1.1.0 — 2026-12-05
 
 ### One board on Windows, macOS and Linux
@@ -17,7 +22,6 @@
 
 ### Signing in
 - Signing in from the board asks once per character, including permission to set your destination and to open orders and contracts in EVE. An assistant still asks separately before it can send mail or change fittings, contacts, fleets or calendar replies.
-- On macOS, saved logins are kept in the Keychain.
 - Cancelling a sign-in cancels it, so the next one is not blocked.
 
 ### Route, Trading and Fights

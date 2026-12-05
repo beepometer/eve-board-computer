@@ -155,7 +155,7 @@ public sealed class HaulPlannerTests
         using var esi = new EsiClient(http, new EsiClientOptions { CheckRouteHealth = false }, NullLogger<EsiClient>.Instance);
         var market = new MarketService(esi);
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(data.Folder, "tokens") };
-        var tokens = new TokenStore(options, null);
+        var tokens = new TokenStore(options);
         tokens.Upsert(new(90000001, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow));
         using var ssoHttp = replay.CreateClient("SSO");
         var auth = new EveSsoService(options, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);

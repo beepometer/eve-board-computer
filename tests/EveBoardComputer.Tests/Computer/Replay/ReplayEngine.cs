@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
@@ -63,7 +62,6 @@ internal sealed class ReplayEngine : IDisposable
         b.Configuration["EveSso:TokenFile"] = Path.Combine(_root, "data", "tokens.json");
         b.Configuration["Sde:Path"] = Path.Combine(_root, "sde");
         b.AddEveCore().AddBoardComputerEngine("computer", exitIfPassive: false);
-        b.Services.Replace(ServiceDescriptor.Singleton(sp => new TokenStore(sp.GetRequiredService<SsoOptions>(), null)));
         b.Services.RemoveAll<EveBoardComputer.Dogma.DogmaService>();
         b.Services.Replace(ServiceDescriptor.Singleton<TimeProvider>(Time));
         if (esi is not null)

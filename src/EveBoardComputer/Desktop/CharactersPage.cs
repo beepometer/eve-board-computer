@@ -11,18 +11,17 @@ using static EveBoardComputer.Desktop.SettingsControls;
 namespace EveBoardComputer.Desktop;
 
 internal sealed record CharacterSettingsRow(StoredCharacter Pilot, bool Following, bool TradingAlt, bool HasOrderAccess, bool HasDataAccess);
-internal sealed record CharactersProjection(CharacterSettingsRow[] Rows, string? Recovery, bool SecretUnavailable, ContractSource ContractSource)
+internal sealed record CharactersProjection(CharacterSettingsRow[] Rows, string? Recovery, ContractSource ContractSource)
 {
     internal string ConnectLabel => Rows.Length == 0 ? BoardSignIn.ConnectLabel : "Add character";
 
-    internal static CharactersProjection Build(IReadOnlyList<StoredCharacter> pilots, ComputerConfig config, string? recovery,
-        bool secretUnavailable = false)
+    internal static CharactersProjection Build(IReadOnlyList<StoredCharacter> pilots, ComputerConfig config, string? recovery)
     {
         var followed = PositionFeature.PickCharacter(pilots, config);
         var rows = pilots.Select(pilot => new CharacterSettingsRow(pilot, followed?.CharacterId == pilot.CharacterId,
             config.TradingAlts.Contains(pilot.CharacterId), pilot.Scopes.Contains(TradingOrderService.OrdersScope),
             BoardSignIn.Scopes.All(pilot.Scopes.Contains))).ToArray();
-        return new(rows, recovery, secretUnavailable, config.ContractSource);
+        return new(rows, recovery, config.ContractSource);
     }
 
     internal static void Cleanup(ComputerConfig config, StoredCharacter pilot)
@@ -49,11 +48,10 @@ internal sealed class CharactersPage(SettingsContext context, Action railChanged
         var roster = context.Data.Roster;
         var snapshot = roster.Current;
         var state = context.Data.Demo
-            ? CharactersProjection.Build(_sample, _sampleConfig, context.Data.Sample == "settings-characters-keychain"
-                ? new LoginSecretUnavailableException().Message : null, context.Data.Sample == "settings-characters-keychain")
-            : CharactersProjection.Build(snapshot?.Characters ?? [], context.Computer.Config, snapshot?.Recovery, snapshot?.SecretUnavailable == true);
+            ? CharactersProjection.Build(_sample, _sampleConfig, null)
+            : CharactersProjection.Build(snapshot?.Characters ?? [], context.Computer.Config, snapshot?.Recovery);
         var cleanup = roster.PendingSettingsCleanup.Values.Where(p => state.Rows.All(r => r.Pilot.CharacterId != p.CharacterId)).ToArray();
-        if (_previous is { } prior && prior.Recovery == state.Recovery && prior.SecretUnavailable == state.SecretUnavailable &&
+        if (_previous is { } prior && prior.Recovery == state.Recovery &&
             prior.ContractSource == state.ContractSource && prior.Rows.SequenceEqual(state.Rows)
             && _previousBusy == _busy && _previousCleanup.SequenceEqual(cleanup.Select(p => p.CharacterId))) return;
         _previous = state;
@@ -64,16 +62,13 @@ internal sealed class CharactersPage(SettingsContext context, Action railChanged
         foreach (var row in state.Rows) AddPilot(row);
         foreach (var pilot in cleanup)
             _rows.Children.Add(Line(44, Field(pilot.Name, 170), Button("Retry cleanup", () => { Cleanup(pilot); Refresh(); })));
-        var connect = Button(state.ConnectLabel, state.SecretUnavailable ? null : () => Work(async () =>
+        var connect = Button(state.ConnectLabel, () => Work(async () =>
         {
             if (await BoardSignIn.ConnectAsync(context.Data, context.Owner, context.Feedback, context.Stop) is not null)
                 railChanged();
         }), primary: true);
-        connect.IsEnabled = !_busy && !state.SecretUnavailable;
-        if (state.SecretUnavailable)
-            _rows.Children.Add(Line(44, Button("Retry Keychain", () => Work(() => roster.RefreshAsync(force: true, allowInteraction: true)), primary: true), connect));
-        else
-            _rows.Children.Add(Line(44, connect));
+        connect.IsEnabled = !_busy;
+        _rows.Children.Add(Line(44, connect));
 
         var source = SavedPicker("Contract source", ["EVE Ref", "ESI"], () => Source(Config.ContractSource),
             name => context.Data.Demo ? SetSampleSource(name) : context.Save(c => c.ContractSource = Value(name)), 108);
@@ -141,7 +136,11 @@ internal sealed class CharactersPage(SettingsContext context, Action railChanged
             {
                 await RemoveAsync(context.Data.Get<EveSsoService>(), context.Data.Roster, pilot, Cleanup, context.Stop);
             }
-            catch (SsoException ex) { if (!context.Stop.IsCancellationRequested) context.Feedback(ex.Message); }
+            catch (Exception ex) when (ex is SsoException or IOException or UnauthorizedAccessException)
+            {
+                if (!context.Stop.IsCancellationRequested)
+                    context.Feedback(ex is SsoException ? ex.Message : "EVE logins unavailable");
+            }
             if (!context.Stop.IsCancellationRequested) railChanged();
         }));
         AutomationProperties.SetName(remove, $"Remove {pilot.Name}");
