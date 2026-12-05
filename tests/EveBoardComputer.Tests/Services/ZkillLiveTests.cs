@@ -116,6 +116,47 @@ public sealed class ZkillLiveTests
         Assert.Null(await zkill.FetchAsync(20000180, systems, Now.AddHours(-1), cutoff.AddSeconds(1), default));
     }
 
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public async Task WatchReusesOnlyCompleteRouteDangerSnapshotsThatSpanTheGap(bool partial, bool tooNew, bool reused)
+    {
+        var time = new FakeTimeProvider(Now);
+        var map = ReplayEngine.Sde();
+        var system = ReplayEngine.Tama;
+        var area = map.Systems[system].ConstellationId;
+        var rows = Enumerable.Range(1, partial ? 200 : 1).Select(id => new ZkillKill
+        {
+            KillmailId = id, SolarSystemId = system, KillmailTime = Now.AddMinutes(-10)
+        }).ToArray();
+        var handler = new RecentHandler(_ =>
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            var response = Json(JsonSerializer.Serialize(rows));
+            response.Headers.Date = Now;
+            return Task.FromResult(response);
+        });
+        using var http = new HttpClient(handler);
+        var zkill = new ZkillClient(http, time);
+        await zkill.RecentSystemKillWindowAsync(map, system, TimeSpan.FromHours(3), default);
+        time.Advance(TimeSpan.FromSeconds(1));
+        var through = Now.AddMinutes(tooNew ? -4 : -5);
+        if (!partial)
+        {
+            var result = await zkill.FetchAsync(area, new HashSet<long> { system }, Now.AddMinutes(-45), through, default);
+            if (reused) Assert.Equal(1, Assert.Single(result!).KillmailId);
+            else Assert.Null(result);
+            Assert.Equal(reused ? 1 : 2, handler.Calls);
+        }
+        else
+        {
+            var result = await zkill.FetchAsync(area, new HashSet<long> { system }, Now.AddMinutes(-45), through, default);
+            Assert.Null(result);
+            Assert.Equal(3, handler.Calls);
+        }
+    }
+
     private static HttpResponseMessage RecentPage(DateTime at, long id)
     {
         var response = Json(JsonSerializer.Serialize(new[] { new ZkillKill { KillmailId = id } }));

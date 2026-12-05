@@ -51,9 +51,14 @@ public sealed record EveKillPage(long Head, IReadOnlyList<EveKillEntry> Entries,
 
 public interface IKillHistory
 {
+    /// <summary>Returns an already checked part of the requested window without contacting the provider.</summary>
+    KillHistoryWindow? Cached(long constellation, IReadOnlySet<long> systems, DateTime from, DateTime through) => null;
+
     /// <summary>Returns the whole window for this constellation, or null when it cannot yet be verified.</summary>
     Task<IReadOnlyList<LiveKill>?> FetchAsync(long constellation, IReadOnlySet<long> systems, DateTime from, DateTime through, CancellationToken ct);
 }
+
+public sealed record KillHistoryWindow(DateTime From, DateTime Through, IReadOnlyList<LiveKill> Kills);
 
 /// <summary>One log file as a reader sees it (chat logs know their channel from the header).</summary>
 public sealed record LogSourceFile(string Name, string? Channel = null, string? Listener = null, long? CharacterId = null);

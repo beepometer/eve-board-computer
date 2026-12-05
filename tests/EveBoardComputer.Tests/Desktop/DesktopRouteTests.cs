@@ -276,10 +276,11 @@ public sealed class DesktopRouteTests
             Assert.True(Button(window, "Watch only").IsEnabled);
             Assert.True(Button(window, "Set destination & watch").IsEnabled);
             Click(window, "Watch only");
-            Until(() => Labels(window).Contains("1 jump · Watch only"), stop);
+            const string blindWatch = "1 jump · Watch only · Not watching · No coverage";
+            Until(() => Labels(window).Contains(blindWatch), stop);
             Assert.True(Button(window, "Stop watch").IsEnabled);
             Click(window, "Stop watch");
-            Until(() => !Labels(window).Contains("1 jump · Watch only"), stop);
+            Until(() => !Labels(window).Contains(blindWatch), stop);
             Assert.Null(engine.Get<RouteFeature>().View(engine.Pilot.Now));
         });
 

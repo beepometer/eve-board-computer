@@ -1,3 +1,4 @@
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
@@ -19,6 +20,7 @@ public sealed partial class KillfeedFeature
     private readonly Queue<HistoryRequest> _historyBatch = new();
     private SdeLite? _historyMap;
     private TimeSpan _historyBackoff;
+    private DateTime _historyNextFetch;
     private string _historyState = "Ready";
 
     // This callback takes the route lock, so call it outside the coverage lock.
@@ -34,7 +36,7 @@ public sealed partial class KillfeedFeature
         lock (_coverageGate)
             return new(Health(_r2z2, ArrivalSource.R2z2, _settings.Current.ZkillR2z2, Freshness),
                 Health(_eveKillSource, ArrivalSource.EveKillPoll, PollEnabled, Freshness),
-                Listening && _settings.Current.ZkillR2z2 ? _historyState : "Off",
+                Listening && _settings.Current.ZkillR2z2 ? Now < _historyNextFetch ? "Retrying" : _historyState : "Off",
                 Health(_eveKillPush, ArrivalSource.EveKillSse, SseEnabled, Freshness),
                 Health(_killmailStreamSource, ArrivalSource.KillmailStream, KillmailStreamEnabled, LongPollFreshness));
 
@@ -141,6 +143,21 @@ public sealed partial class KillfeedFeature
         return eligibleThrough - cursor >= TimeSpan.FromMinutes(1) ? new(cursor, eligibleThrough) : null;
     }
 
+    private Window? MissingRouteHistory(long system, DateTime now)
+    {
+        var cursor = now.AddMinutes(-ThreatField.CampWindowMinutes);
+        var eligibleThrough = now - ZkillClient.HistoryDelay - TimeSpan.FromMinutes(1);
+        foreach (var window in Coverage(system, includeSequences: true))
+        {
+            if (window.Through < cursor) continue;
+            if (window.From > cursor)
+                return window.From <= now - ZkillClient.HistoryDelay ? new(cursor, window.From)
+                    : eligibleThrough - cursor >= TimeSpan.FromMinutes(1) ? new(cursor, eligibleThrough) : null;
+            cursor = window.Through;
+        }
+        return eligibleThrough - cursor >= TimeSpan.FromMinutes(1) ? new(cursor, eligibleThrough) : null;
+    }
+
     internal async Task<TimeSpan> StepBackfillAsync(CancellationToken stop)
     {
         var fix = _pilot.Now;
@@ -158,42 +175,42 @@ public sealed partial class KillfeedFeature
         var now = Now;
         if (_historyBatch.Count == 0)
         {
-            lock (_coverageGate)
+            var watched = (WatchedRouteLegs?.Invoke() ?? []).OrderBy(leg => leg.Jumps).Select(leg => leg.System).Distinct().ToArray();
+            QueueRouteHistory(map, watched, now);
+            if (_historyBatch.Count == 0)
             {
-                if (MissingWindow(0, now) is null)
+                lock (_coverageGate)
                 {
-                    _historyState = "Ready";
-                    return TimeSpan.FromSeconds(10);
+                    if (MissingWindow(0, now) is null)
+                    {
+                        _historyState = "Ready";
+                        return TimeSpan.FromSeconds(10);
+                    }
                 }
+                var route = (BackfillRouteSystems?.Invoke() ?? []).Distinct().ToArray();
+                QueueHistoryBatch(map, route, fix.Near.Keys, now);
             }
-            var route = (BackfillRouteSystems?.Invoke() ?? []).Distinct().ToArray();
-            QueueHistoryBatch(map, route, fix.Near.Keys, now);
         }
         if (!_historyBatch.TryDequeue(out var request)) return TimeSpan.FromSeconds(10);
+        var (constellation, systems, gap) = request;
+        if (_history.Cached(constellation, systems, gap.From, gap.Through) is { } cached)
+        {
+            // The next batch computes any remaining gap against the newly imported window.
+            RecordHistory(systems, new(cached.From, cached.Through), cached.Kills);
+            return TimeSpan.FromSeconds(1);
+        }
+        if (now < _historyNextFetch) return TimeSpan.FromSeconds(10);
         lock (_coverageGate) _historyState = "Checking";
 
         try
         {
-            var (constellation, systems, gap) = request;
             var kills = await _history.FetchAsync(constellation, systems, gap.From, gap.Through, stop);
-            if (kills is not null)
-                foreach (var kill in kills)
-                    ProcessKill(kill, notify: false);
+            if (kills is not null) RecordHistory(systems, gap, kills);
             lock (_coverageGate)
             {
                 _historyBackoff = TimeSpan.Zero;
                 if (kills is null)
                     _historyRetry[constellation] = Now.AddMinutes(1);
-                else
-                {
-                    foreach (var system in systems)
-                    {
-                        if (!_systemWindows.TryGetValue(system, out var windows))
-                            _systemWindows[system] = windows = [];
-                        AddWindow(windows, gap);
-                    }
-                    _checkpointRevision++;
-                }
             }
             return TimeSpan.FromSeconds(1);
         }
@@ -203,9 +220,43 @@ public sealed partial class KillfeedFeature
             {
                 _historyState = "Retrying";
                 _historyBackoff = DelayAfter(ex, _historyBackoff);
+                _historyNextFetch = Now + _historyBackoff;
                 _logger.LogWarning("Killfeed: zKillboard backfill: {Error}; retry in {Seconds:0}s", ex.Message, _historyBackoff.TotalSeconds);
-                return _historyBackoff;
+                return _historyBackoff < TimeSpan.FromSeconds(10) ? _historyBackoff : TimeSpan.FromSeconds(10);
             }
+        }
+    }
+
+    private void RecordHistory(IEnumerable<long> systems, Window gap, IReadOnlyList<LiveKill> kills)
+    {
+        foreach (var kill in kills)
+            ProcessKill(kill, notify: false);
+        lock (_coverageGate)
+        {
+            foreach (var system in systems)
+            {
+                if (!_systemWindows.TryGetValue(system, out var windows))
+                    _systemWindows[system] = windows = [];
+                AddWindow(windows, gap);
+            }
+            _checkpointRevision++;
+        }
+    }
+
+    private void QueueRouteHistory(SdeLite map, long[] systems, DateTime now)
+    {
+        lock (_coverageGate)
+        {
+            var gaps = new Dictionary<long, Window>();
+            foreach (var system in systems)
+            {
+                if (map.Systems.GetValueOrDefault(system)?.ConstellationId is not (> 0 and var area)
+                    || _historyRetry.GetValueOrDefault(area) > now || MissingRouteHistory(system, now) is not { } gap)
+                    continue;
+                gaps[area] = gaps.TryGetValue(area, out var existing) ? Join(existing, gap) : gap;
+            }
+            foreach (var (area, gap) in gaps.Take(HistoryBatchSize))
+                _historyBatch.Enqueue(new(area, map.SystemsByConstellation[area].ToHashSet(), gap));
         }
     }
 

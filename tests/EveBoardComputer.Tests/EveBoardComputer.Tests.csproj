@@ -35,7 +35,7 @@
     <!-- Recorded logs and killfeed for the replay tests -->
     <None Update="Computer\Replay\*.txt;Computer\Replay\*.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- Recorded zKillboard answers (hazard prior) -->
-    <None Update="Services\Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Services\Fixtures\*.json;Services\Fixtures\*.sse" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\.github\workflows\ci.yml" Link="fixtures\ci.yml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\packaging\mcpb\manifest.json" Link="fixtures\mcpb-manifest.json" CopyToOutputDirectory="PreserveNewest" />

@@ -6,6 +6,8 @@ namespace EveBoardComputer.Computer;
 public sealed partial class KillfeedFeature
 {
     private static readonly TimeSpan SseIdle = TimeSpan.FromSeconds(40);
+    private static readonly TimeSpan SseReorderWait = TimeSpan.FromSeconds(5);
+    private const int SseReorderLimit = 32;
     private static readonly TimeSpan LongPollFreshness = TimeSpan.FromSeconds(80);
     private readonly IEveKillStream? _eveKillStream;
     private readonly IKillmailStream? _killmailStream;
@@ -18,6 +20,7 @@ public sealed partial class KillfeedFeature
     private long _sseSession;
     private bool _sseBootstrap;
     private bool _usePoll;
+    private bool _repairSseGap;
 
     private bool SseEnabled => _eveKillStream is not null && _settings.Current.EveKillSse;
     private bool PollEnabled => _eveKill is not null && _settings.Current.EveKillPoll;
@@ -26,6 +29,15 @@ public sealed partial class KillfeedFeature
     internal async Task<TimeSpan> StepEveKillLiveAsync(CancellationToken stop)
     {
         if (!Listening) return TimeSpan.FromSeconds(10);
+        if (_repairSseGap && PollEnabled)
+        {
+            if (Now < _pollRetryAt) return _pollRetryAt - Now;
+            var wait = await StepEveKillAsync(stop);
+            _pollRetryAt = Now + wait;
+            _repairSseGap = _eveKillSource.State == "Catching up";
+            return _repairSseGap ? wait : TimeSpan.Zero;
+        }
+        _repairSseGap = false;
         if (!SseEnabled || Now < _sseRetryAt)
         {
             if (PollEnabled && (!SseEnabled || _usePoll) && Now >= _pollRetryAt)
@@ -50,41 +62,40 @@ public sealed partial class KillfeedFeature
         using var connection = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var idle = _time.CreateTimer(_ => connection.Cancel(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         var gap = false;
+        var pending = new SortedDictionary<long, EveKillEntry>();
         try
         {
             await foreach (var entry in _eveKillStream!.ReadAsync(_eveKillSource.Cursor, Connected, connection.Token))
             {
                 if (!Listening || !SseEnabled) return TimeSpan.Zero;
-                idle.Change(SseIdle, Timeout.InfiniteTimeSpan);
+                if (pending.Count == 0) idle.Change(SseIdle, Timeout.InfiniteTimeSpan);
                 if (entry.Sequence <= _eveKillSource.Cursor) continue;
-                var valid = Valid(entry.Kill);
-                if ((_eveKillSource.Cursor != 0 && entry.Sequence != _eveKillSource.Cursor + 1) || !valid)
+                if (_eveKillSource.Cursor != 0 && entry.Sequence > _eveKillSource.Cursor + 1)
                 {
-                    gap = true;
-                    if (PollEnabled) throw new JsonException("Gap in EVE-KILL SSE; recovering from the poll feed.");
-                    ResetSource(_eveKillSource, entry.Sequence - 1, Now);
-                    lock (_coverageGate)
-                    {
-                        BreakSequence(_eveKillPush);
-                        _eveKillPush.LastHeadAt = null;
-                    }
+                    // Concurrent publication can deliver adjacent sequence IDs out of order.
+                    // Keep the committed cursor at the last contiguous entry until the gap closes.
+                    if (pending.Count == 0) idle.Change(SseReorderWait, Timeout.InfiniteTimeSpan);
+                    pending.TryAdd(entry.Sequence, entry);
+                    if (pending.Count >= SseReorderLimit) throw new IOException("EVE-KILL SSE reorder buffer filled.");
+                    continue;
                 }
-                if (valid) ProcessKill(entry.Kill!, source: ArrivalSource.EveKillSse);
-                lock (_coverageGate)
-                {
-                    _eveKillSource.Cursor = entry.Sequence;
-                    _sseContactAt = Now;
-                    if (valid) NoteSequenceContact(_eveKillPush, processed: true);
-                    else BreakSequence(_eveKillPush);
-                    _eveKillPush.Backoff = TimeSpan.Zero;
-                    _checkpointRevision++;
-                }
-                _usePoll = false;
+                Commit(entry);
+                while (pending.Remove(_eveKillSource.Cursor + 1, out var next))
+                    Commit(next);
+                if (pending.Count == 0)
+                    idle.Change(SseIdle, Timeout.InfiniteTimeSpan);
             }
             throw new IOException("EVE-KILL closed the event stream.");
         }
         catch (Exception ex) when (!stop.IsCancellationRequested && IsUpstreamFailure(ex))
         {
+            gap |= pending.Count > 0;
+            if (gap && !PollEnabled)
+                foreach (var entry in pending.Values)
+                {
+                    if (entry.Sequence != _eveKillSource.Cursor + 1) BreakAt(entry.Sequence);
+                    Commit(entry);
+                }
             lock (_coverageGate)
             {
                 var prior = _eveKillPush.Backoff;
@@ -95,11 +106,13 @@ public sealed partial class KillfeedFeature
                 _eveKillPush.Backoff = delay;
                 BreakSequence(_eveKillPush);
                 _usePoll = gap || prior > TimeSpan.Zero;
+                _repairSseGap = gap && PollEnabled;
                 _sseRetryAt = Now + (gap && delay < TimeSpan.FromSeconds(10) ? TimeSpan.FromSeconds(10) : delay);
                 if (retry > TimeSpan.Zero)
                     _pollRetryAt = _pollRetryAt > Now + retry.Value ? _pollRetryAt : Now + retry.Value;
                 _logger.LogWarning("Killfeed: EVE-KILL SSE: {Error}; retry in {Seconds:0}s",
-                    ex.Message, (_sseRetryAt - Now).TotalSeconds);
+                    _repairSseGap ? $"Gap after sequence {_eveKillSource.Cursor}; recovering from the poll feed" : ex.Message,
+                    (_sseRetryAt - Now).TotalSeconds);
             }
             return PollEnabled && _usePoll ? TimeSpan.Zero : _sseRetryAt - Now;
         }
@@ -107,6 +120,37 @@ public sealed partial class KillfeedFeature
         {
             // Dispose the timer before disposing the token source, including an in-flight callback.
             await idle.DisposeAsync();
+        }
+
+        void Commit(EveKillEntry entry)
+        {
+            var valid = Valid(entry.Kill);
+            if (!valid)
+            {
+                gap = true;
+                if (PollEnabled) throw new JsonException("Invalid killmail in EVE-KILL SSE.");
+                BreakAt(entry.Sequence);
+            }
+            else ProcessKill(entry.Kill!, source: ArrivalSource.EveKillSse);
+            lock (_coverageGate)
+            {
+                _eveKillSource.Cursor = entry.Sequence;
+                _sseContactAt = Now;
+                if (valid) NoteSequenceContact(_eveKillPush, processed: true);
+                _eveKillPush.Backoff = TimeSpan.Zero;
+                _checkpointRevision++;
+            }
+            _usePoll = false;
+        }
+
+        void BreakAt(long sequence)
+        {
+            ResetSource(_eveKillSource, sequence - 1, Now);
+            lock (_coverageGate)
+            {
+                BreakSequence(_eveKillPush);
+                _eveKillPush.LastHeadAt = null;
+            }
         }
 
         void Connected()

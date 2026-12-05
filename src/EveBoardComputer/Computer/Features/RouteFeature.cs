@@ -105,6 +105,7 @@ public sealed partial class RouteFeature : IBoardFeature
     internal object Status(PilotFix fix) => RouteFor(fix).Status();
     internal WatchedRoute? View(PilotFix fix, int? phoneHorizon = null) => RouteFor(fix).View(fix, phoneHorizon);
     internal PhoneWatch PhoneRoute(PilotFix fix, WatchMatch? match = null) => RouteFor(fix).PhoneRoute(fix, match);
+    internal bool IsCoverageWarningCurrent(PilotFix fix, AlertDelivery delivery) => RouteFor(fix).IsCoverageWarningCurrent(fix, delivery);
 
     public async Task RunAsync(CancellationToken stop)
     {
@@ -142,7 +143,12 @@ public sealed partial class RouteFeature : IBoardFeature
         internal string? SetBy { get; init; }
         internal int Passed { get; init; }
         internal bool[] Checked { get; init; } = [];
+        internal bool CoverageMissing => State == "watching" && Checked.Take(3).Any(covered => !covered);
     }
+
+    internal const string NotWatching = "Not watching";
+    internal const string NoCoverage = "No coverage";
+    internal const string CoverageLost = "route.coverage_lost";
 
     internal sealed record GateCrossing(string System, string State, bool Checked = false, GateReport? Report = null);
 
@@ -201,6 +207,7 @@ public sealed partial class RouteFeature : IBoardFeature
         private Guid WatchId => Watch.Current?.TripId ?? _unwatchedId;
         private string? _failure;
         private string? _ended;
+        private (Guid Trip, string Incident)? _coverageWarning;
 
         internal RouteWatch Watch { get; } = new();
         private SdeLite? _watchMap;
@@ -336,13 +343,13 @@ public sealed partial class RouteFeature : IBoardFeature
                 return new
                 {
                     watching = state == "watching",
-                    state,
+                    state = view?.CoverageMissing == true ? "unreported" : state,
                     pilot_id = fix.Who?.CharacterId,
                     pilot = fix.Who?.Name,
                     trip_id = s is { JumpsLeft: > 0, Following: true } && s.TripId != Guid.Empty && s.Here == fix.SystemId ? s.TripId : (Guid?)null,
                     destination,
                     destination_id = DestinationId(s),
-                    issue = _failure,
+                    issue = view?.CoverageMissing == true ? NoCoverage : _failure,
                     auto_reroute = _managedRouteId is { } id ? new
                     {
                         route_id = id, enabled = _owner._settings.Current.AutoReroute && !_autoStopped && OwnsWaypoints(fix), stopped = _autoStopped
@@ -395,7 +402,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 var current = Watch.Current;
                 var autopilotOff = !fix.ConfirmedDocked(now) && AutopilotIs(fix, engaged: false);
                 var brakeCleared = _campBrake is { Succeeded: true, Cleared: true, Resumed: false } brake
-                    && brake.OnApproach(fix, current);
+                    && brake.OnApproach(fix, current) && HasBrakeCoverage(brake, now);
                 return new(View(fix, phoneHorizon: Math.Max(4, crossing ?? 0)), RerouteViewLocked(fix), crossing, system,
                     PhoneRouteControl(fix), autopilotOff, StopOnRoute(fix, current) || brakeCleared);
             }
@@ -444,7 +451,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
                         ? "You" : WriteReceipt.AssistantActor(route.AttributionSource, route.SetBy),
                     Passed = route.Index,
-                    Checked = watching ? CheckedCrossings(route, phoneHorizon is not null ? horizon : Math.Min(horizon, desktopHorizon), now) : []
+                    Checked = watching ? CheckedCrossings(route, phoneHorizon is not null ? horizon : desktopHorizon, now) : []
                 };
             }
         }
@@ -511,6 +518,7 @@ public sealed partial class RouteFeature : IBoardFeature
             RouteWatch.State? route;
             Action? announceStop;
             RouteNotice? restored;
+            AlertDelivery? coverageWarning;
             var now = Now;
             lock (_routeGate)
             {
@@ -521,10 +529,41 @@ public sealed partial class RouteFeature : IBoardFeature
                 _restoredWarning = null;
                 route = Watch.Current;
                 if (State(fix, route) != "watching") route = null;
+                coverageWarning = CheckCoverageWarning(fix, route, now);
             }
             if (restored is not null) Announce(restored, RerouteWarning);
             announceStop?.Invoke();
+            if (coverageWarning is not null)
+                _owner._alerts.Raise(1, "route", "Route watch has no coverage.",
+                    facts: new(CoverageLost, CharacterId: coverageWarning.PilotId), delivery: coverageWarning);
             if (route is not null && fix.Sde is { } sde) CheckGates(fix, route, sde, now);
+        }
+
+        private AlertDelivery? CheckCoverageWarning(PilotFix fix, RouteWatch.State? route, DateTime now)
+        {
+            if (route is null || CheckedCrossings(route, 3, now).All(covered => covered))
+            {
+                _coverageWarning = null;
+                return null;
+            }
+            if (_coverageWarning?.Trip == route.TripId || fix.Who is not { } pilot || !fix.HasCurrentPosition(now)
+                || fix.ConfirmedDocked(now) || !_owner._settings.Current.Voice)
+                return null;
+            var incident = $"route-coverage:{Guid.NewGuid():N}";
+            _coverageWarning = (route.TripId, incident);
+            return new(incident, 1, NotWatching, pilot.CharacterId, pilot.Name, fix.SystemName, now, now.AddSeconds(15), now.AddSeconds(15),
+                FromSystem: route.Here, NextSystem: route.Systems[route.Index + 1]);
+        }
+
+        internal bool IsCoverageWarningCurrent(PilotFix fix, AlertDelivery delivery)
+        {
+            lock (_routeGate)
+            {
+                var now = Now;
+                return Watch.Current is { } route && _coverageWarning == (route.TripId, delivery.Incident)
+                    && State(fix, route) == "watching" && fix.HasCurrentPosition(now) && !fix.ConfirmedDocked(now)
+                    && CheckedCrossings(route, 3, now).Any(covered => !covered);
+            }
         }
 
         private void CheckGates(PilotFix fix, RouteWatch.State route, SdeLite sde, DateTime now)

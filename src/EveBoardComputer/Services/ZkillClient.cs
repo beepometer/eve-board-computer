@@ -11,6 +11,7 @@ public sealed class ZkillClient : IKillHistory
     private const int RestPageSize = 200;
     private readonly HttpClient _http;
     private readonly TimeProvider _time;
+    private readonly string? _historyFolder;
     private readonly Dictionary<string, (DateTimeOffset At, List<ZkillKill> Kills)> _cache = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SemaphoreSlim _recentGate = new(4);
@@ -18,6 +19,9 @@ public sealed class ZkillClient : IKillHistory
     private readonly object _restState = new();
     private readonly Dictionary<string, (DateTimeOffset At, ZkillRecentKills Page)> _recent = new();
     private readonly Dictionary<string, RecentFetch> _recentFetches = new();
+    private readonly Dictionary<long, (DateTimeOffset At, ConstellationSnapshot Value)> _constellationHistory = new();
+
+    private sealed record ConstellationSnapshot(DateTime From, DateTime Through, List<ZkillKill> Kills);
 
     private sealed class RecentFetch
     {
@@ -33,10 +37,11 @@ public sealed class ZkillClient : IKillHistory
     private DateTimeOffset _liveRetryAt;
     private int _liveBusyStatus;
 
-    public ZkillClient(HttpClient http, TimeProvider? time = null)
+    public ZkillClient(HttpClient http, TimeProvider? time = null, DataPathOptions? paths = null)
     {
         _http = http;
         _time = time ?? TimeProvider.System;
+        _historyFolder = paths is null ? null : Path.Combine(paths.Root, "zkill-history");
     }
 
     private readonly Dictionary<long, (DateTimeOffset At, JsonElement Stats)> _statsCache = new();
@@ -205,6 +210,10 @@ public sealed class ZkillClient : IKillHistory
         var page = await RecentKillsAsync("constellationID", constellation, pastSeconds, ct);
         if (page.Kills.Any(kill => kill is null || map.Systems.GetValueOrDefault(kill.SolarSystemId)?.ConstellationId != constellation))
             throw new JsonException("Invalid constellation kill list.");
+        var now = _time.GetUtcNow().UtcDateTime;
+        if (!page.IsPartial && CompleteRows(page.Kills, now))
+            SaveConstellationHistory(constellation,
+                new(now.AddSeconds(-RecentSeconds(pastSeconds)), page.CoverageThrough, page.Kills.ToList()));
         return page with { Kills = page.Kills.Where(kill => kill.SolarSystemId == system).ToList() };
     }
 
@@ -223,8 +232,7 @@ public sealed class ZkillClient : IKillHistory
 
     private async Task<ZkillRecentKills> RecentKillsAsync(string entity, long id, int pastSeconds, CancellationToken ct)
     {
-        // zKillboard requires pastSeconds to be a multiple of 3600
-        var seconds = Math.Clamp(pastSeconds / 3600 * 3600, 3600, 604800);
+        var seconds = RecentSeconds(pastSeconds);
         var url = FormattableString.Invariant($"https://zkillboard.com/api/kills/{entity}/{id}/pastSeconds/{seconds}/");
         while (true)
         {
@@ -256,6 +264,9 @@ public sealed class ZkillClient : IKillHistory
             }
         }
     }
+
+    // zKillboard requires pastSeconds to be a multiple of 3600.
+    private static int RecentSeconds(int pastSeconds) => Math.Clamp(pastSeconds / 3600 * 3600, 3600, 604800);
 
     private async Task FetchRecentAsync(string url, RecentFetch fetch)
     {
@@ -330,6 +341,10 @@ public sealed class ZkillClient : IKillHistory
 
     public async Task<IReadOnlyList<LiveKill>?> FetchAsync(long constellation, IReadOnlySet<long> systems, DateTime from, DateTime through, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        if (Cached(constellation, systems, from, through) is { } cached && cached.From == from && cached.Through == through)
+            return cached.Kills;
+
         var hours = Math.Max(1, (int)Math.Ceiling((_time.GetUtcNow().UtcDateTime - from).TotalHours) + 1);
         var kills = new List<LiveKill>();
         var ids = new HashSet<long>();
@@ -354,20 +369,90 @@ public sealed class ZkillClient : IKillHistory
                     return null;
 
                 if (kill.KillmailTime < from || kill.KillmailTime > through) continue;
-                kills.Add(new LiveKill
-                {
-                    KillmailId = kill.KillmailId,
-                    Esi = new LiveKillEsi
-                    {
-                        SolarSystemId = kill.SolarSystemId, KillmailTime = kill.KillmailTime,
-                        Victim = kill.Victim, Attackers = kill.Attackers
-                    },
-                    Zkb = kill.Zkb
-                });
+                kills.Add(ToLiveKill(kill));
             }
             if (rows.Count < RestPageSize) return kills;
         }
         return null;
+    }
+
+    private static LiveKill ToLiveKill(ZkillKill kill) => new()
+    {
+        KillmailId = kill.KillmailId,
+        Esi = new LiveKillEsi
+        {
+            KillmailId = kill.KillmailId, SolarSystemId = kill.SolarSystemId, KillmailTime = kill.KillmailTime,
+            Victim = kill.Victim, Attackers = kill.Attackers
+        },
+        Zkb = kill.Zkb
+    };
+
+    private static bool CompleteRows(IReadOnlyList<ZkillKill> kills, DateTime now) => kills.Count < RestPageSize
+        && kills.All(kill => kill is { KillmailId: > 0, Attackers: not null } && kill.KillmailTime != default
+            && kill.KillmailTime <= now && kill.Attackers.All(attacker => attacker is not null))
+        && kills.Select(kill => kill.KillmailId).Distinct().Count() == kills.Count;
+
+    private string? HistoryFile(long constellation) => _historyFolder is null ? null
+        : Path.Combine(_historyFolder, FormattableString.Invariant($"{constellation}.json"));
+
+    private void SaveConstellationHistory(long constellation, ConstellationSnapshot snapshot)
+    {
+        lock (_recent)
+        {
+            if (_constellationHistory.TryGetValue(constellation, out var hit)
+                && (hit.Value.Through > snapshot.Through || hit.Value.Through == snapshot.Through && hit.Value.From <= snapshot.From))
+                return;
+            _constellationHistory[constellation] = (_time.GetUtcNow(), snapshot);
+            Prune(_constellationHistory);
+        }
+        if (HistoryFile(constellation) is not { } path) return;
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            DataPathOptions.CreatePrivateDirectory(_historyFolder!);
+            DataPathOptions.WritePrivateText(temp, JsonSerializer.Serialize(snapshot));
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(temp); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    public KillHistoryWindow? Cached(long constellation, IReadOnlySet<long> systems, DateTime from, DateTime through)
+    {
+        var now = _time.GetUtcNow().UtcDateTime;
+        ConstellationSnapshot? snapshot;
+        lock (_recent) snapshot = _constellationHistory.GetValueOrDefault(constellation).Value;
+        if (SpansGap(snapshot)) return Slice(snapshot!);
+        if (HistoryFile(constellation) is { } path)
+        {
+            try
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                var shared = JsonSerializer.Deserialize<ConstellationSnapshot>(file);
+                if (Usable(shared) && (!Usable(snapshot) || shared!.Through > snapshot!.Through || SpansGap(shared)))
+                    snapshot = shared;
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
+        }
+        return Usable(snapshot) ? Slice(snapshot!) : null;
+
+        KillHistoryWindow Slice(ConstellationSnapshot source)
+        {
+            var start = source.From > from ? source.From : from;
+            var end = source.Through < through ? source.Through : through;
+            return new(start, end, source.Kills.Where(kill => kill.KillmailTime >= start && kill.KillmailTime <= end)
+                .Select(ToLiveKill).ToList());
+        }
+
+        bool SpansGap(ConstellationSnapshot? candidate) => Usable(candidate) && candidate!.From <= from && candidate.Through >= through;
+
+        bool Usable(ConstellationSnapshot? candidate) => candidate is { Kills: not null }
+            && candidate.From < through && candidate.Through > from && candidate.From < candidate.Through
+            && candidate.Through <= now - HistoryDelay
+            && CompleteRows(candidate.Kills, now) && candidate.Kills.All(kill => systems.Contains(kill.SolarSystemId));
     }
 
     // Space request starts while allowing slow responses to overlap.
