@@ -2076,11 +2076,13 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     [InlineData("camp brake", true)]
     public async Task RoutePublicationAllowsConcurrentPlaybackValidationAndIntakeOrMute(string publication, bool mute)
     {
-        using var test = new Flight(realSpeech: true);
+        using var test = new Flight(start: Now.AddMinutes(-ThreatField.CampWindowMinutes), realSpeech: true);
+        await test.Cover();
         var board = test.Engine.Get<BoardComputer>();
         board.UseDemoData();
         board.Settings.Update(config => { config.Voice = true; config.AutopilotReminderSeconds = 11; });
         await test.Set(End, End);
+        Assert.Equal([true, true, true], test.Route.View(test.Engine.Pilot.Now)!.Checked);
         if (publication == "reminder")
         {
             await test.Log("Autopilot disabled");
