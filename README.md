@@ -68,6 +68,7 @@ To check a download, compare its SHA-256 with the `.sha256` file next to it on t
 - Compare **Shortest** and **Safer** by jumps, security and what was reported on each gate.
 - Every warning shows its evidence: which side of the gate, the source, how old it is, how many kills over what span.
 - **Watch only** warns you on the route you picked and leaves your in-game waypoints alone. **Set destination & watch** also sets the waypoints.
+- **Before your first autopilot trip**, turn off **Disable Autopilot at each Waypoint** in EVE's autopilot settings. The board sets a few waypoints along the route to keep the game on the checked path, and with that setting on EVE stops autopilot at each one.
 - Reports from your intel channels count too. Set the channels and system aliases in **Settings → Alerts → Intel channels**.
 - Warnings appear on the board, as a desktop notification, on your phone, and spoken if you turn on **Speak urgent alerts**.
 
@@ -93,7 +94,6 @@ flowchart TD
 ```
 
 - **Stop reroutes** turns off further detours for that route and keeps the current waypoints.
-- If EVE keeps stopping at waypoints, turn off **Disable Autopilot at each Waypoint** in the game.
 - Camp brake needs engaged autopilot and your permission for the board to set waypoints.
 
 </details>

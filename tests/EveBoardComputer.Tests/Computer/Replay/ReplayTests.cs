@@ -327,7 +327,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
             // The NPC kill in Tama and the Jita kill say nothing; the Atron gang comes closer
             (At(21, 3, 21), 0, "killfeed.kill", "Kill 3 jumps out in Sujarento: Venture (1.2M ISK) by 3 pilots in Atron."),
             (At(21, 4, 31), 0, "intel.clear", "Tama Intel: Okkamon (2 jumps out) — Scout Bravo: Okkamon clr"),
-            (At(21, 4, 31), 2, "threat.gang", "3-pilot gang (Atron) killed in Okkamon, 2 jumps from you, moving your way."),
+            (At(21, 4, 31), 2, "threat.gang", "3-pilot gang (Atron) seen in Okkamon, 2 jumps out. About 2 minutes of travel."),
             (At(21, 4, 31), 1, "killfeed.kill", "Kill 2 jumps out in Okkamon: Rifter (3.3M ISK) by 3 pilots in Atron."),
             // Game log: the jump moves the pilot at once, then the fight on the other side
             (At(21, 6, 21), 1, "nav.arrived", "Autopilot: destination reached, Nourvukaiken."),

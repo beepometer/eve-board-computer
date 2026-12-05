@@ -15,7 +15,7 @@ internal static partial class WebUiEndpoints
         string Side, int? Kills = null, int? SpanMinutes = null, CynoAttribution? Attribution = null);
     internal sealed record Gate(string System, string State, bool Checked = false, GateEvidence? Evidence = null);
     internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
-        int Passed = 0, bool AutopilotOff = false);
+        int Passed = 0, bool AutopilotOff = false, string? WaypointStop = null);
     internal sealed record PhoneStatus(bool Active, bool Enabled, DateTime At, long? CharacterId, string? Character,
         string? System, string Position, Cue? Cue, Route? Route, IReadOnlyList<Cue>? OtherCues = null,
         RouteFeature.RouteControl? RouteControl = null, IReadOnlyList<RouteFeature.RouteControl>? OtherRouteControls = null,
@@ -42,12 +42,14 @@ internal static partial class WebUiEndpoints
         var controls = others.Select(other => routes?.PhoneRouteControl(other)).OfType<RouteFeature.RouteControl>().ToArray();
 
         if (route is not null && unavailable is not null)
-            route = route with { JumpsLeft = null, Gates = [], AutopilotOff = false };
-        else if (route is not null && cues.Any(cue => cue.PilotId is null && cue.Title is RouteFeature.CampAhead or RouteFeature.DetourSet))
+            route = route with { JumpsLeft = null, Gates = [], AutopilotOff = false, WaypointStop = null };
+        else if (route is not null && cues.Any(cue => cue.PilotId is null && cue.Title == RouteFeature.CampAhead))
+            route = route with { AutopilotOff = false, WaypointStop = null };
+        else if (route is { WaypointStop: null } && cues.Any(cue => cue.PilotId is null && cue.Title == RouteFeature.DetourSet))
             route = route with { AutopilotOff = false };
 
         return new(active, enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
-            fix.HasPositionEvidence(now) ? fix.SystemName : null, position, cues.FirstOrDefault(), route,
+            fix.HasPhonePosition(now) ? fix.SystemName : null, position, cues.FirstOrDefault(), route,
             cues.Length > 1 ? cues[1..] : null, active && enabled ? watched?.Control : null,
             controls.Length > 0 ? controls : null, computer.AlertsMutedUntil);
     }
@@ -64,7 +66,7 @@ internal static partial class WebUiEndpoints
 
     private static string Position(PilotFix fix, DateTime now) =>
         fix.Who is null ? "no_pilot" : !fix.HasOnlineEvidence(now) ? "unknown" : !fix.Online ? "offline"
-        : !fix.HasPositionEvidence(now) ? "unknown" : fix.Docked switch
+        : !fix.HasPhonePosition(now) ? "unknown" : fix.Docked switch
         {
             true when fix.ConfirmedDocked(now) => "docked",
             false => "space",
@@ -80,7 +82,7 @@ internal static partial class WebUiEndpoints
         => watched?.View is { State: not "arrived" } view
             ? new(view.Title, view.State, view.JumpsLeft, NextGates(view,
                 watched.Reroute?.Warning is { Crossing: not null, Reason: not null } warning ? warning : null),
-                view.Passed, watched.ResumeAutopilot) : null;
+                view.Passed, watched.ResumeAutopilot, view.WaypointStop) : null;
 
     internal static Cue[] PilotCues(BoardComputer computer, PilotFix followed, Route? route,
         RouteFeature.RerouteState? reroute, RouteFeature? routes, IReadOnlyList<PilotFix> others,
@@ -111,7 +113,8 @@ internal static partial class WebUiEndpoints
             var camp = RouteCue(state, path, watch?.WatchCrossing, watch?.WatchSystem, watch?.ResumeAutopilot == true);
             Add(camp);
             if (path?.State == "watching")
-                Add(DetourCue(state, camp is null && watch is { } autopilot && (autopilot.AutopilotOff || autopilot.ResumeAutopilot)));
+                Add(DetourCue(state, camp is null && path.WaypointStop is null
+                    && watch is { } autopilot && (autopilot.AutopilotOff || autopilot.ResumeAutopilot)));
             if (charge?.PilotId == pilot.CharacterId)
                 Add(new("No charges", charge.Source ?? charge.Title));
             if (watch?.View?.CoverageMissing == true)

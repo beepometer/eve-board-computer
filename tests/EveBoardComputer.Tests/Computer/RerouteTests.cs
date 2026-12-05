@@ -1545,6 +1545,53 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task BriefFeedGapDoesNotSpeakAndASustainedGapWarnsUntilCoverageReturns()
+    {
+        using var test = new Flight();
+        var engine = test.Engine;
+        engine.Get<BoardComputer>().UseDemoData();
+        engine.Get<SettingsStore>().Update(config => config.Voice = true);
+        await test.Cover();
+        await test.Set(End, End);
+
+        // A single late poll can take the last head past the 45-second freshness threshold.
+        engine.Time.Advance(KillfeedFeature.Freshness);
+        test.RefreshPosition();
+        test.Route.Step();
+        Assert.False(test.Route.View(engine.Pilot.Now)!.CoverageMissing);
+        engine.Time.Advance(TimeSpan.FromSeconds(1));
+        test.Route.Step();
+        Assert.True(test.Route.View(engine.Pilot.Now)!.CoverageMissing);
+        Assert.Empty(CoverageSpeech());
+
+        engine.Time.Advance(TimeSpan.FromSeconds(3));
+        await engine.Killfeed.StepAsync(default);
+        test.Route.Step();
+        Assert.False(test.Route.View(engine.Pilot.Now)!.CoverageMissing);
+        Assert.Empty(CoverageSpeech());
+
+        engine.Time.Advance(KillfeedFeature.Freshness + TimeSpan.FromSeconds(1));
+        test.RefreshPosition();
+        test.Route.Step();
+        Assert.True(test.Route.View(engine.Pilot.Now)!.CoverageMissing);
+        engine.Time.Advance(TimeSpan.FromSeconds(9));
+        test.Route.Step();
+        Assert.Empty(CoverageSpeech());
+
+        engine.Time.Advance(TimeSpan.FromSeconds(1));
+        test.Route.Step();
+        test.Route.Step();
+        var warning = Assert.Single(CoverageSpeech());
+        Assert.True(warning.IsCurrent?.Invoke());
+
+        await engine.Killfeed.StepAsync(default);
+        Assert.False(warning.IsCurrent?.Invoke());
+
+        IEnumerable<SpeechArbiter.Item> CoverageSpeech()
+            => engine.Speech.All.Where(item => item.Text == "Route watch has no coverage.");
+    }
+
+    [Fact]
     public async Task BlindManagedWatchKeepsTheRouteAndWarnsOnPhoneDesktopAndVoice()
     {
         using var test = new Flight();
@@ -1558,6 +1605,8 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Set(Station, End);
         await test.Log("Autopilot engaged");
         test.Route.Step();
+        Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CoverageLost);
+        engine.Time.Advance(TimeSpan.FromSeconds(10));
         test.Route.Step();
         await test.Check();
 
@@ -2040,7 +2089,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         using var test = new Flight();
         var board = test.Engine.Get<BoardComputer>();
         board.UseDemoData();
-        test.Engine.Get<SettingsStore>().Update(config => { config.Voice = true; config.AutopilotReminderSeconds = 11; });
+        test.Engine.Get<SettingsStore>().Update(config => { config.Voice = true; config.AutopilotReminderSeconds = 150; });
         await test.Set(End, End);
         test.Engine.Time.Advance(TimeSpan.FromSeconds(5));
         await test.Log("Autopilot disabled", "Autopilot disabled");
@@ -2052,7 +2101,8 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         var phone = WebUiEndpoints.StatusForPage(board);
         Assert.Equal(new("Not watching", "No coverage"), phone.Cue);
         Assert.True(phone.Route?.AutopilotOff);
-        test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(149));
+        test.RefreshPosition();
         test.Route.Step();
         Assert.Single(test.Stops());
         test.Engine.Time.Advance(TimeSpan.FromSeconds(1));
@@ -2080,13 +2130,12 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Cover();
         var board = test.Engine.Get<BoardComputer>();
         board.UseDemoData();
-        board.Settings.Update(config => { config.Voice = true; config.AutopilotReminderSeconds = 11; });
+        board.Settings.Update(config => config.Voice = true);
         await test.Set(End, End);
-        Assert.Equal([true, true, true], test.Route.View(test.Engine.Pilot.Now)!.Checked);
         if (publication == "reminder")
         {
             await test.Log("Autopilot disabled");
-            test.Engine.Time.Advance(TimeSpan.FromSeconds(11));
+            await test.Cover(board.Config.AutopilotReminderSeconds);
         }
         if (publication == "camp brake")
         {
@@ -2094,6 +2143,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             await test.CampAt(Next, ReverseCommittedGate);
             test.Accept(1);
         }
+        Assert.Equal([true, true, true], test.Route.View(test.Engine.Pilot.Now)!.Checked);
 
         var timeout = TimeSpan.FromSeconds(5);
         var speech = test.Engine.Get<SpeechService>();
@@ -2126,6 +2176,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 await publish.WaitAsync(timeout);
             }
         }, CancellationToken.None);
+        Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CoverageLost);
 
         async Task CheckPlayback(SpeechService.AudioSession session, SpeechArbiter.Item cue)
         {
@@ -2160,7 +2211,6 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             finally
             {
                 releaseValidation.Set();
-                releasePublisher.Set();
                 await take.WaitAsync(timeout);
             }
 
@@ -2186,26 +2236,35 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task AnUnacknowledgedStopHasABoundedNumberOfReminders()
+    public async Task OrdinaryAutopilotStopDoesNotRepeatDuringTheRecordedMinute()
     {
         using var test = new Flight();
         await test.Set(End, End);
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(5));
         await test.Log("Autopilot disabled");
-        for (var i = 0; i < 9; i++)
+        for (var i = 0; i < 3; i++)
         {
+            test.Engine.Time.Advance(TimeSpan.FromSeconds(20));
             test.RefreshPosition();
             test.Route.Step();
-            test.Engine.Time.Advance(TimeSpan.FromSeconds(20));
+            Assert.Single(test.Stops());
         }
-        Assert.Equal(4, test.Stops().Length);
+        for (var i = 0; i < 10; i++)
+        {
+            test.Engine.Time.Advance(TimeSpan.FromSeconds(30));
+            test.RefreshPosition();
+            test.Route.Step();
+        }
+        Assert.Equal(2, test.Stops().Length);
     }
 
     [Fact]
-    public async Task RouteListsRemainingPinsAndOnlyHintsOnceAcrossRestarts()
+    public async Task RouteListsRemainingPinsAndExplainsEveryBoardWaypointStop()
     {
         var folder = Directory.CreateTempSubdirectory().FullName;
         try
         {
+            await File.WriteAllTextAsync(Path.Combine(folder, $"autopilot-hint-{PilotId}"), "");
             for (var trip = 0; trip < 2; trip++)
             {
                 using var test = new Flight(folder: folder);
@@ -2224,16 +2283,19 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                     "Autopilot disabled - Waypoint reached");
                 test.Route.Step();
                 var stop = Assert.Single(test.Stops());
-                Assert.Equal(trip == 0, stop.Text.Contains("Uncheck Disable Autopilot at each Waypoint"));
+                Assert.Contains("board waypoint", stop.Text);
+                Assert.Contains("Disable Autopilot at each Waypoint", stop.Text);
+                Assert.Equal(stop.Text, WebUiEndpoints.StatusForPage(board).Route?.WaypointStop);
+                Assert.Equal(stop.Text, test.Route.View(test.Engine.Pilot.Now)?.WaypointStop);
                 Assert.DoesNotContain(test.Engine.Alerts.All, a => a.RuleId == "nav.arrived");
                 Assert.Empty(test.Route.View(test.Engine.Pilot.Now)!.Stops);
                 test.Engine.Time.Advance(TimeSpan.FromSeconds(20));
                 test.Route.Step();
-                Assert.DoesNotContain("Uncheck", test.Stops()[1].Text);
+                Assert.Single(test.Stops());
                 await test.Log("Autopilot engaged", "Jumping from 15 to 16", "Jumping from 16 to 14",
                     "Autopilot disabled - Waypoint reached");
                 test.Route.Step();
-                Assert.Equal(2, test.Stops().Length);
+                Assert.Single(test.Stops());
                 Assert.Null(test.Route.Watch.Current);
             }
         }
@@ -2370,7 +2432,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         internal RouteFeature Route { get; }
         internal Flight(bool? auto = null, string? folder = null, DateTime? start = null, long position = Start,
             long pilotId = PilotId, SdeLite? map = null, bool shortest = false, SdeService? sde = null, bool realSpeech = false,
-            IKillHistory? history = null)
+            IKillHistory? history = null, Guid? grant = null)
         {
             Handler = new MockHttpMessageHandler();
             var config = new ComputerConfig();
@@ -2387,6 +2449,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 if (realSpeech) b.Services.AddSingleton<ISpeechOutput>(sp => sp.GetRequiredService<SpeechService>());
             });
             var pilot = new StoredCharacter(pilotId, "Test Pilot", "refresh", [.. SsoOptions.DefaultScopes, CharacterDataService.WaypointScope], DateTimeOffset.UtcNow);
+            if (grant is { } id) pilot = pilot with { GrantId = id };
             Engine.Get<TokenStore>().Upsert(pilot);
             Engine.Get<EveSsoService>().SeedAccessToken(pilotId, "test", TimeSpan.FromHours(2));
             Engine.Pilot.SetWho(pilot);
@@ -2422,12 +2485,15 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             await Engine.GameLog.StepAsync(true, default);
         }
 
-        internal async Task Cover()
+        internal async Task Cover(int seconds = ThreatField.CampWindowMinutes * 60)
         {
-            for (var i = 0; i <= 90; i++)
+            await Engine.Killfeed.StepAsync(default);
+            while (seconds > 0)
             {
+                var step = Math.Min(30, seconds);
+                Engine.Time.Advance(TimeSpan.FromSeconds(step));
                 await Engine.Killfeed.StepAsync(default);
-                if (i < 90) Engine.Time.Advance(TimeSpan.FromSeconds(30));
+                seconds -= step;
             }
             RefreshPosition();
         }

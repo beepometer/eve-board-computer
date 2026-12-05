@@ -179,8 +179,9 @@ public sealed partial class RouteFeature
             var reached = previous.Destinations.Count - current.Destinations.Count;
             if (reached <= 0) return;
 
-            if (current.Here == previous.Destinations[reached - 1])
-                _visitedPin = (current.TripId, current.Here);
+            if (current.Here == previous.Destinations[reached - 1]
+                && reached <= _waypoints.Count && _waypoints[reached - 1].Via)
+                _visitedPin = (current.TripId, current.Here, current.LastMove);
             _waypoints = reached > _waypoints.Count ? null : _waypoints.Skip(reached).ToList();
             _evaluation = null;
         }
@@ -195,7 +196,7 @@ public sealed partial class RouteFeature
             }
             finally
             {
-                lock (_routeGate) _writingSince = null;
+                lock (_routeGate) EndWaypointWrite();
                 _waypointWrites.Release();
             }
         }
@@ -264,7 +265,7 @@ public sealed partial class RouteFeature
                 {
                     FollowMoves(Now, Fix);
                     skip = !request.AddWaypoint && SameQueue(Fix, [waypoint]);
-                    if (!skip) _writingSince = Now;
+                    if (!skip) BeginWaypointWrite();
                 }
                 try
                 {
@@ -300,7 +301,7 @@ public sealed partial class RouteFeature
                 oldRouteId = _managedRouteId;
                 wasStopped = _autoStopped;
                 sameQueue = SameQueue(position, pinned.Waypoints.Select(point => point.Id));
-                if (!sameQueue) _writingSince = Now;
+                if (!sameQueue) BeginWaypointWrite();
             }
 
             using var timeout = new CancellationTokenSource(WriteBudget, _owner._time);
@@ -563,7 +564,7 @@ public sealed partial class RouteFeature
             }
             finally
             {
-                lock (_routeGate) _writingSince = null;
+                lock (_routeGate) EndWaypointWrite();
                 _waypointWrites.Release();
                 await alerts.FinishAsync();
             }
@@ -832,8 +833,8 @@ public sealed partial class RouteFeature
             var grant = write.Position.Who!.GrantId;
             using var timeout = new CancellationTokenSource(WriteBudget, _owner._time);
             using var batch = CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
-            var started = Now;
-            lock (_routeGate) _writingSince = started;
+            DateTime started;
+            lock (_routeGate) started = BeginWaypointWrite();
             var failure = await ReplaceWaypointsAsync(pilotId, write.Detour.Waypoints, grant, Validate, batch.Token, ValidateFirst);
             var sameGrant = failure is null && HasGrant(pilotId, grant);
             lock (_routeGate)

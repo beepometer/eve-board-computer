@@ -14,7 +14,23 @@ public sealed partial class RouteFeature
         private RouteNotice? _restoredWarning;
 
         private sealed record SavedRoute(Guid Id, long PilotId, string? Destination, RouteWatch.State Watch,
-            List<RouteService.Destination>? Waypoints, bool Stopped, RouteNotice? AvoidedCamp);
+            List<RouteService.Destination>? Waypoints, bool Stopped, RouteNotice? AvoidedCamp, Guid? WaypointGrant);
+
+        private DateTime BeginWaypointWrite()
+        {
+            var started = Now;
+            _writingSince = started;
+            // A crash during a batch can leave EVE with only part of the queue.
+            if (_managedGrant is not null) SaveRoute(_pilotId);
+            return started;
+        }
+
+        private void EndWaypointWrite()
+        {
+            if (_writingSince is null) return;
+            _writingSince = null;
+            if (_managedGrant is not null) SaveRoute(_pilotId);
+        }
 
         private void SaveRoute(long? pilotId, bool requireSuccess = false)
         {
@@ -30,7 +46,8 @@ public sealed partial class RouteFeature
                 }
 
                 var routeId = _managedRouteId ?? watch.TripId;
-                var saved = new SavedRoute(routeId, id, _destination, watch, _waypoints, _autoStopped, _avoidedCamp);
+                var grant = _writingSince is null ? _managedGrant : null;
+                var saved = new SavedRoute(routeId, id, _destination, watch, _waypoints, _autoStopped, _avoidedCamp, grant);
                 Directory.CreateDirectory(_owner._routeFolder);
                 File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(saved));
                 File.Move(path + ".tmp", path, overwrite: true);
@@ -88,8 +105,6 @@ public sealed partial class RouteFeature
                 _watchOnly = route.WatchOnly;
                 Watch.Restore(route);
                 _managedRouteId = route.WatchOnly ? null : saved.Id;
-                // ESI cannot read the current waypoint queue. A restored watch has no write authority.
-                _managedGrant = null;
                 _autoStopped = _stopSaved = saved.Stopped;
                 _avoidedCamp = saved.AvoidedCamp is { } camp && camp.PilotId == pilot.CharacterId && camp.Expires > now ? camp : null;
                 _waypoints = waypoints;
@@ -100,6 +115,13 @@ public sealed partial class RouteFeature
                     if (change is RouteWatch.Change.Left or RouteWatch.Change.Arrived)
                         _ended = change == RouteWatch.Change.Left ? "off_route" : "arrived";
                 }
+                // Resume authority from a confirmed write under this login. Restoring the watch itself sends no POST.
+                if (_managedRouteId is not null && saved.WaypointGrant == pilot.GrantId
+                    && pilot.Scopes.Contains(CharacterDataService.WaypointScope)
+                    && Watch.Current is { Following: true } current && QueueMatches(current, _waypoints)
+                    && RouteService.WaypointsForcePath(sde, current.Systems.Skip(current.Index).ToList(),
+                        current.Destinations, fix.ZarzakhLock?.ExitSystem))
+                    _managedGrant = pilot.GrantId;
                 SaveRoute(pilot.CharacterId);
                 if (_autoStopped) _restoredWarning = _avoidedCamp;
             }

@@ -129,7 +129,8 @@ const bannerStyles = new Map([
   ["Detour set", "detour"], ["No charges", "charges"], ["Not watching", "unavailable"]
 ]);
 const routeState = {
-  off_route: "Off route", paused: "Route watch paused", pending: "Awaiting position", unavailable: "Route unavailable"
+  off_route: "Off route", paused: "Route watch paused", pending: "Awaiting position",
+  approaching: "Approaching destination", unavailable: "Route unavailable"
 };
 const marks = {
   docked: [["path", { d: "M6 5v16c0 8 6 12 12 14 6-2 12-6 12-14V5M13 5v15c0 4 2 6 5 7 3-1 5-3 5-7V5" }]],
@@ -261,7 +262,7 @@ function routePanel(route, pilot) {
         route.JumpsLeft == null ? null : h("div", { class: "count" }, route.JumpsLeft,
           h("span", { class: "unit" }, route.JumpsLeft === 1 ? "jump left" : "jumps left"))),
       h("p", { class: "route-note" }, routeState[route.State]),
-      route.AutopilotOff ? h("p", { class: "route-note" }, "Autopilot off. Re-engage.") : null),
+      route.AutopilotOff ? h("p", { class: "route-note" }, route.WaypointStop ?? "Autopilot off. Re-engage.") : null),
     route.Gates.length ? routeStrip(route.Gates, route.Passed ?? 0) : null,
     ...route.Gates.filter(gate => gate.State === "camp" || gate.State === "kill").map(gateRow)
   ];

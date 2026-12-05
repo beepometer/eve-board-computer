@@ -143,6 +143,7 @@ public sealed partial class RouteFeature : IBoardFeature
         internal string? SetBy { get; init; }
         internal int Passed { get; init; }
         internal string? DestinationSystem { get; init; }
+        internal string? WaypointStop { get; init; }
         internal string Title => DestinationSystem ?? Destination;
         internal bool[] Checked { get; init; } = [];
         internal bool CoverageMissing => State == "watching" && Checked.Take(3).Any(covered => !covered);
@@ -151,6 +152,7 @@ public sealed partial class RouteFeature : IBoardFeature
     internal const string NotWatching = "Not watching";
     internal const string NoCoverage = "No coverage";
     internal const string CoverageLost = "route.coverage_lost";
+    private static readonly TimeSpan CoverageVoiceDelay = TimeSpan.FromSeconds(10);
 
     internal sealed record GateCrossing(string System, string State, bool Checked = false, GateReport? Report = null);
 
@@ -209,7 +211,7 @@ public sealed partial class RouteFeature : IBoardFeature
         private Guid WatchId => Watch.Current?.TripId ?? _unwatchedId;
         private string? _failure;
         private string? _ended;
-        private (Guid Trip, string Incident)? _coverageWarning;
+        private (Guid Trip, DateTime MissingSince, string? Incident)? _coverageWarning;
 
         internal RouteWatch Watch { get; } = new();
         private SdeLite? _watchMap;
@@ -322,7 +324,17 @@ public sealed partial class RouteFeature : IBoardFeature
             if (route.Systems.Count == 0 || fix.SystemId == 0 || fix.Sde is null) return "pending";
             if (!route.Following) return "off_route";
             if (route.Here != fix.SystemId) return Watch.PositionPending(fix.SystemId) ? "pending" : "off_route";
-            return route.JumpsLeft == 0 ? route.WaypointLocations is null ? "arrived" : "pending" : "watching";
+            if (route.JumpsLeft > 0) return "watching";
+            return route.WaypointLocations is { Count: > 0 } locations && locations[0] != route.Here
+                ? "approaching" : "arrived";
+        }
+
+        private void FollowMovesForRead(DateTime now, PilotFix fix)
+        {
+            var route = Watch.Current;
+            if (!ReferenceEquals(_watchMap, fix.Sde) || fix.SystemId != 0 &&
+                (route is null ? _restorePending : route.Systems.Count > 0 && route.Here != fix.SystemId))
+                FollowMoves(now, fix);
         }
 
         /// <summary>The remembered route for the tools.</summary>
@@ -332,8 +344,7 @@ public sealed partial class RouteFeature : IBoardFeature
             {
                 var now = Now;
                 var fix = Fix;
-                if ((_restorePending && Watch.Current is null) || !ReferenceEquals(_watchMap, fix.Sde))
-                    FollowMoves(now, fix);
+                FollowMovesForRead(now, fix);
                 string Sys(long id) => SystemName(fix, id);
                 var s = Watch.Current;
                 var state = State(fix, s);
@@ -387,8 +398,8 @@ public sealed partial class RouteFeature : IBoardFeature
             lock (_routeGate)
             {
                 var now = Now;
-                if (!ReferenceEquals(_watchMap, fix.Sde)) FollowMoves(now, fix);
-                if (!fix.HasPositionEvidence(now)) fix = fix with { SystemId = 0 };
+                FollowMovesForRead(now, fix);
+                if (!fix.HasPhonePosition(now)) fix = fix with { SystemId = 0 };
                 int? crossing = null;
                 string? system = null;
                 if (match is not null && Watch.Current is { } route)
@@ -426,7 +437,8 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             lock (_routeGate)
             {
-                if (!ReferenceEquals(_watchMap, fix.Sde)) FollowMoves(Now, fix);
+                var now = Now;
+                FollowMovesForRead(now, fix);
                 var route = Watch.Current;
                 var state = State(fix, route);
                 if (route is null)
@@ -438,7 +450,6 @@ public sealed partial class RouteFeature : IBoardFeature
                         };
                 var sde = fix.Sde;
                 var watching = state == "watching" && sde is not null;
-                var now = Now;
                 var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : 3;
                 return new(WatchedDestination(fix, route), state,
                     watching ? route.JumpsLeft : null,
@@ -449,6 +460,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 {
                     WatchId = route.TripId,
                     DestinationSystem = sde?.Systems.GetValueOrDefault(route.Destinations[^1])?.Name,
+                    WaypointStop = WaypointStopNote(fix, route, now),
                     Stops = Stops(route),
                     AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
                     SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
@@ -549,11 +561,15 @@ public sealed partial class RouteFeature : IBoardFeature
                 _coverageWarning = null;
                 return null;
             }
-            if (_coverageWarning?.Trip == route.TripId || fix.Who is not { } pilot || !fix.HasCurrentPosition(now)
+            // Give a late feed or route-history poll time to finish before speaking.
+            if (_coverageWarning is not { } warning || warning.Trip != route.TripId)
+                _coverageWarning = warning = (route.TripId, now, null);
+            if (warning.Incident is not null || now - warning.MissingSince < CoverageVoiceDelay
+                || fix.Who is not { } pilot || !fix.HasCurrentPosition(now)
                 || fix.ConfirmedDocked(now) || !_owner._settings.Current.Voice)
                 return null;
             var incident = $"route-coverage:{Guid.NewGuid():N}";
-            _coverageWarning = (route.TripId, incident);
+            _coverageWarning = (route.TripId, warning.MissingSince, incident);
             return new(incident, 1, NotWatching, pilot.CharacterId, pilot.Name, fix.SystemName, now, now.AddSeconds(15), now.AddSeconds(15),
                 FromSystem: route.Here, NextSystem: route.Systems[route.Index + 1]);
         }
@@ -563,7 +579,8 @@ public sealed partial class RouteFeature : IBoardFeature
             lock (_routeGate)
             {
                 var now = Now;
-                return Watch.Current is { } route && _coverageWarning == (route.TripId, delivery.Incident)
+                return Watch.Current is { } route && _coverageWarning is { } warning
+                    && warning.Trip == route.TripId && warning.Incident == delivery.Incident
                     && State(fix, route) == "watching" && fix.HasCurrentPosition(now) && !fix.ConfirmedDocked(now)
                     && CheckedCrossings(route, 3, now).Any(covered => !covered);
             }
@@ -615,6 +632,7 @@ public sealed partial class RouteFeature : IBoardFeature
             {
                 _managedGrant = null;
                 _routeChange = null;
+                SaveRoute(_pilotId);
             }
             var original = Watch.Current;
             var saved = _managedRouteId is not null || original is { WatchOnly: true };

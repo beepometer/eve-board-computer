@@ -97,7 +97,7 @@ public sealed class ThreatTests
         var alert = Assert.Single(replay.Alerts.All, a => a.RuleId == "threat.gang");
         Assert.Equal(2, alert.Priority);
         Assert.Equal(overlaps, alert.Payload!.Value.GetProperty("closing").GetBoolean());
-        Assert.Equal(overlaps ? 3 : 2, alert.Payload.Value.GetProperty("pilots").GetInt32());
+        Assert.Equal(2, alert.Payload.Value.GetProperty("pilots").GetInt32());
     }
 
     [Fact]
@@ -112,9 +112,52 @@ public sealed class ThreatTests
         Assert.Equal(3, g.Pilots);
         Assert.Equal(45, g.SecondsPerJump);                    // destroyers and frigates
         int? JumpsTo(long s) => s switch { Next => 1, Further => 2, Far => 3, _ => 0 };
-        var ap = ThreatField.Approach(g, JumpsTo, T0.AddMinutes(5))!.Value;
+        var ap = ThreatField.Approach(g, JumpsTo)!.Value;
         Assert.Equal((1, true), (ap.Jumps, ap.Closing));
-        Assert.Equal(TimeSpan.FromSeconds(45), ap.Earliest);
+        Assert.Equal(TimeSpan.FromSeconds(45), ap.Travel);
+    }
+
+    [Fact]
+    public void HeydielesAlertUsesTravelTimeAndShipsFromTheLatestSighting()
+    {
+        var received = new DateTime(2026, 12, 5, 19, 30, 26, DateTimeKind.Utc);
+        using var replay = new ReplayEngine(received, new ComputerConfig());
+        var map = ReplayEngine.Sde();
+        const long heydieles = 30004979, earlier = 30004980;
+        map.Systems[heydieles] = new("Heydieles", 0.3, 1, 1);
+        map.Systems[earlier] = new("Fliet", 0.3, 1, 1);
+        map.Gates[ReplayEngine.Sujarento].Add(heydieles);
+        map.Gates[heydieles] = [ReplayEngine.Sujarento, earlier];
+        map.Gates[earlier] = [heydieles];
+        map.Types[626] = map.Types[626] with { Name = "Osprey Navy Issue" };
+        map.Types[16240] = map.Types[16240] with { Name = "Hecate" };
+        map.Types[608] = map.Types[608] with { Name = "Wolf" };
+        replay.Pilot.SetSde(map);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.SetOnline(true);
+
+        // The capture records the alert and hulls. Reconstruct a delayed kill and a ship change.
+        replay.Killfeed.ProcessKill(Kill(1, earlier, received.AddMinutes(-5), 608));
+        replay.Killfeed.ProcessKill(Kill(2, heydieles, received.AddSeconds(-210), 626));
+
+        var alert = Assert.Single(replay.Alerts.All, a => a.RuleId == "threat.gang");
+        Assert.Equal("2-pilot gang (Osprey Navy Issue, Hecate) seen in Heydieles, 4 jumps out. About 4 minutes of travel.",
+            alert.Text);
+        Assert.Equal(4, alert.Payload!.Value.GetProperty("travel_min").GetDouble());
+
+        static LiveKill Kill(long id, long system, DateTime at, long hull) => new()
+        {
+            KillmailId = id,
+            Esi = new()
+            {
+                KillmailTime = at, SolarSystemId = system,
+                Attackers =
+                [
+                    new() { CharacterId = 1, AllianceId = 99011952, ShipTypeId = hull },
+                    new() { CharacterId = 2, AllianceId = 99011952, ShipTypeId = 16240 }
+                ]
+            }
+        };
     }
 
     [Fact]
@@ -170,7 +213,7 @@ public sealed class ThreatTests
 
         var now = replay.Time.GetUtcNow().UtcDateTime;
         var gang = Assert.Single(replay.Killfeed.Threats.Gangs(now));
-        var approach = ThreatField.Approach(gang, replay.Pilot.JumpsTo, now)!.Value;
+        var approach = ThreatField.Approach(gang, replay.Pilot.JumpsTo)!.Value;
         Assert.Equal((4, closing), (approach.Jumps, approach.Closing));
         Assert.Equal(closing, replay.Alerts.All.Any(a => a is { RuleId: "threat.gang", SystemId: lastSystem }));
     }
