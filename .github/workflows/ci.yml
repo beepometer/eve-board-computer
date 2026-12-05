@@ -132,16 +132,7 @@ jobs:
       - name: Test with pinned fixtures
         env:
           EVEBC_FIXTURES_DIR: ${{ runner.temp }}/evebc-fixtures
-          EVEBC_TEST_KEYCHAIN: '1'
-        run: |
-          keychain="$RUNNER_TEMP/evebc-tests.keychain-db"
-          password=$(openssl rand -hex 16)
-          security create-keychain -p "$password" "$keychain"
-          trap 'security delete-keychain "$keychain"' EXIT
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security default-keychain -s "$keychain"
-          bash .github/scripts/Get-TestData.sh dotnet test EveBoardComputer.sln --no-build --configuration Release --filter 'Platform!=Windows'
+        run: bash .github/scripts/Get-TestData.sh dotnet test EveBoardComputer.sln --no-build --configuration Release --filter 'Platform!=Windows'
 
   fitting-reference:
     runs-on: windows-latest

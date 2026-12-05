@@ -58,7 +58,7 @@ The board lives in the system tray (the menu bar on a Mac) and keeps running whe
 
 To check a download, compare its SHA-256 with the `.sha256` file next to it on the release page.
 
-**Update:** download the new version and replace the old one. Your settings and logins live elsewhere and stay.<br>
+**Update:** download the new version and replace the old one. Your settings and saved logins live in the data folder.<br>
 **Remove:** quit from the tray icon and delete the app and its data folder ([where it is](docs/configuration.md#where-the-files-are)). To withdraw the app's access at CCP, use the [third-party applications page](https://community.eveonline.com/support/third-party-applications/).
 
 ## Route & gates
@@ -185,7 +185,7 @@ The board works without any AI. If you use Claude, Codex or another MCP client, 
 ## Privacy
 
 - Your data stays on your computer. No account, no telemetry.
-- Logins are EVE SSO refresh tokens, encrypted for your Windows user or kept in the macOS Keychain. On Linux they are a file only you can read. Remove a character in **Settings → Characters**.
+- EVE SSO refresh tokens live in the data folder. Windows encrypts `tokens.bin` for your Windows user with DPAPI. macOS and Linux use an unencrypted `tokens.json` protected by owner-only file (`0600`) and folder (`0700`) permissions. Remove a character in **Settings → Characters**. [Data folders](docs/configuration.md#where-the-files-are)
 - The app talks to CCP, to public kill and market services, and to nothing else. [Every outgoing connection](SECURITY.md#outgoing-connections)
 - An assistant receives what it asks the board for, including chat lines from your logs. Where that goes next is up to the assistant you chose.
 - Paired phones can be revoked in **Settings → Phone**. On the LAN the phone board uses plain HTTP, so use it on a network you trust.

@@ -16,15 +16,7 @@ internal static class BoardSignIn
 
     internal static Task<StoredCharacter?> ConnectAsync(BoardData data, TopLevel? owner,
         Action<string?> feedback, CancellationToken stop)
-    {
-        if (!data.Demo && data.Roster.Current is { SecretUnavailable: true } unavailable)
-        {
-            stop.ThrowIfCancellationRequested();
-            feedback(unavailable.Recovery);
-            return Task.FromResult<StoredCharacter?>(null);
-        }
-        return SignInAsync(data, owner, null, Scopes, feedback, stop);
-    }
+        => SignInAsync(data, owner, null, Scopes, feedback, stop);
 
     internal static async Task<StoredCharacter?> GrantAsync(BoardData data, TopLevel? owner, StoredCharacter pilot, IEnumerable<string> scopes,
         Action<string?> feedback, CancellationToken stop)
@@ -77,7 +69,7 @@ internal static class BoardSignIn
             feedback(null);
             return result.Character;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or HttpListenerException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or HttpListenerException)
         {
             if (!stop.IsCancellationRequested) feedback(ex.Message);
             return null;

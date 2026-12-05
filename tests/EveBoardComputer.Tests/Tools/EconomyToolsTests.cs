@@ -20,7 +20,7 @@ public sealed class EconomyToolsTests
         var market = new MarketService(esi);
         var opts = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var auth = new EveSsoService(opts, new TokenStore(opts, null), http, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(opts, new TokenStore(opts), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
         object Bid(double price) => new { price, location_id = 60003760, volume_remain = 200, is_buy_order = true };
         handler.QueueJsonResponse(new[] { Bid(10) }).QueueJsonResponse(new[] { Bid(12) });
@@ -52,7 +52,7 @@ public sealed class EconomyToolsTests
         var market = new MarketService(esi);
         var opts = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var auth = new EveSsoService(opts, new TokenStore(opts, null), http, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(opts, new TokenStore(opts), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
         handler.QueueJsonResponse(new[] { new { price = 1_000, location_id = 60003760, volume_remain = 200, is_buy_order = true } })
             .QueueJsonResponse(Array.Empty<object>());
@@ -153,7 +153,7 @@ public sealed class EconomyToolsTests
         var market = new MarketService(esi);
         var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
         using var http = new HttpClient();
-        var auth = new EveSsoService(options, new TokenStore(options, null), http, NullLogger<EveSsoService>.Instance);
+        var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
         using var rejected = JsonDocument.Parse(await EconomyTools.Reprocess(data.Service, market, me, "Tritanium,Veldsapr", view: EconomyTools.ReprocessView.OreRank));
         Assert.Empty(rejected.RootElement.GetProperty("ores").EnumerateArray());

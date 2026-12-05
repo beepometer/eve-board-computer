@@ -104,7 +104,6 @@ public static class AuthTools
         => ToolRunner.RunAsync<object>(() =>
         {
             var logins = sso.ReadLogins();
-            if (logins.SecretUnavailable) throw new SsoException(logins.Recovery!);
             var c = logins.Characters.FirstOrDefault(x => x.Name.Equals(character.Trim(), StringComparison.OrdinalIgnoreCase)
                                                        || x.CharacterId.ToString() == character.Trim())
                     ?? throw new NotLoggedInException($"'{character}' is not logged in.");

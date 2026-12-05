@@ -8,6 +8,8 @@ Double-click **EVE Board Computer** in Finder. If macOS says it can’t check th
 
 Finder opens the Ship page. On first launch, its Setup card links to character sign-in, phone pairing and assistant setup. Closing the window keeps the board running in the menu bar. Open the app again or choose **Open** from the status icon to show the same window. The menu also offers **Analyze clipboard**, **Fights**, **Mute 30 min**, **Pair phone** and **Quit**. The icon changes while muted. Choose **Resume alerts** to unmute or **Quit** to stop the board and its engine.
 
+If the display is asleep at launch, the engine starts and waits for a display before opening the window and menu-bar icon. If the display becomes unavailable during window setup, the engine keeps running in the background and records the failure in `app.log`.
+
 ## Notifications, login and speech
 
 - Enable desktop alerts in **Settings → Alerts** and allow **EVE Board Computer** under **System Settings → Notifications**. Expand a reroute notification and choose **Stop** to turn off further reroutes for that route. Alerts leave the current app focused. Unbundled builds and denied notification permission use a banner with **Stop** inside the board window.
@@ -19,7 +21,7 @@ Finder opens the Ship page. On first launch, its Setup card links to character s
 
 App settings, caches, and board data are in `~/Library/Application Support/EVE Board Computer`. The app reads EVE logs from `~/Documents/EVE/logs` by default. Check **Settings → Diagnostics** if logs are missing. `EVEBC_DATA` and `EveLogs__Path` override the app data and log locations for command-line launches. [Configuration](configuration.md)
 
-Use **Settings → Characters → Connect EVE** to sign in with CCP in your browser. Refresh tokens are stored in your default Keychain under `com.eve-board-computer.eve-logins`. If the Keychain is locked, unlock it and choose **Retry Keychain** in Characters. Use the same installed executable for the board and MCP so both can access the Keychain item.
+Use **Settings → Characters → Connect EVE** to sign in with CCP in your browser. On macOS the board and MCP share `~/Library/Application Support/EVE Board Computer/tokens.json`. macOS and Linux use an unencrypted `tokens.json` with owner-only `0600` permissions in a `0700` data folder. The default Linux folder is `~/.local/share/EVE Board Computer`. Windows uses `tokens.bin` in `%LOCALAPPDATA%\EVE Board Computer`, encrypted for your Windows user with DPAPI.
 
 ## Assistant and terminal modes
 

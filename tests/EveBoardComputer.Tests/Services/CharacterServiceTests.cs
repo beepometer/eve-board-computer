@@ -24,7 +24,7 @@ public class CharacterServiceTests
         var (esi, handler) = TestEsiClientFactory.Create();
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
         var pilot = new StoredCharacter(90000001, "Demo Pilot", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
-        var tokens = new TokenStore(options, null);
+        var tokens = new TokenStore(options);
         tokens.Upsert(pilot);
         using var http = new HttpClient();
         var sso = new EveSsoService(options, tokens, http, NullLogger<EveSsoService>.Instance);

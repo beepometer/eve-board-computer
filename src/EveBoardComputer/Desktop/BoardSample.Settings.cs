@@ -8,7 +8,7 @@ internal static partial class BoardSample
 {
     internal static readonly DateTime SettingsTime = new(2026, 12, 4, 8, 19, 11, DateTimeKind.Utc);
 
-    internal static bool SettingsSignedOut(string? sample) => sample is "settings-characters-signed-out" or "settings-characters-keychain"
+    internal static bool SettingsSignedOut(string? sample) => sample is "settings-characters-signed-out"
         or "settings-diagnostics-no-logs" or "settings-diagnostics-downloading" or "settings-diagnostics-retry" or "settings-diagnostics-ready";
 
     internal static StoredCharacter[] SettingsCharacters(string? sample, DateTime now) =>

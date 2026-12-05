@@ -14,7 +14,7 @@ public sealed class FakeSde : IDisposable
 
     public FakeSde(double tamaSecurity = 0.3)
     {
-        Directory.CreateDirectory(Folder);
+        DataPathOptions.CreatePrivateDirectory(Folder);
         var zipPath = Path.Combine(Folder, "sde.zip");
         using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
             foreach (var (table, rows) in Data(tamaSecurity))

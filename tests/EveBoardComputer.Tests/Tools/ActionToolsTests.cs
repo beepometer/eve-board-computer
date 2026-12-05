@@ -31,11 +31,11 @@ public sealed class ActionToolsTests : IDisposable
 
     private ActionToolsTests(List<string> scopes)
     {
-        Directory.CreateDirectory(_dir);
+        DataPathOptions.CreatePrivateDirectory(_dir);
         var (client, handler) = TestEsiClientFactory.Create();
         _handler = handler;
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        _tokens = new TokenStore(options, null);
+        _tokens = new TokenStore(options);
         _tokens.Upsert(new StoredCharacter(90000001, "Test Pilot", "refresh", scopes, DateTimeOffset.UtcNow));
         _sso = new EveSsoService(options, _tokens, new HttpClient(), NullLogger<EveSsoService>.Instance);
         _sso.SeedAccessToken(90000001, "access-token", TimeSpan.FromMinutes(20));
@@ -1954,11 +1954,11 @@ public sealed class ActionToolsTests : IDisposable
 
         public ReadOnlyFixture()
         {
-            Directory.CreateDirectory(_dir);
+            DataPathOptions.CreatePrivateDirectory(_dir);
             var (client, handler) = TestEsiClientFactory.Create();
             Handler = handler;
             var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(_dir, "tokens.bin") };
-            var store = new TokenStore(options, null);
+            var store = new TokenStore(options);
             store.Upsert(new StoredCharacter(1, "Reader", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow));
             Sso = new EveSsoService(options, store, new HttpClient(), NullLogger<EveSsoService>.Instance);
             Sso.SeedAccessToken(1, "t", TimeSpan.FromMinutes(20));

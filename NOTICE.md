@@ -7,6 +7,8 @@ EVE Board Computer's source code is MIT-licensed (see [LICENSE](LICENSE)). Its b
 - **pfh59/eve-mcp-server** — MIT, Copyright (c) 2026 pfh59. The original public ESI MCP tool layer this project started from.
 - **ModelContextProtocol C# SDK**, **Microsoft.Data.Sqlite**, **Microsoft.Extensions.\***, **System.Speech**, **System.Security.Cryptography.ProtectedData** — MIT, Microsoft / .NET Foundation.
 
+On Windows, DPAPI encrypts saved EVE logins for the current user in `%LOCALAPPDATA%\EVE Board Computer\tokens.bin`. On macOS and Linux, filesystem permissions protect the unencrypted `tokens.json` (`0600`) in the data folder (`0700`). The default folders are `~/Library/Application Support/EVE Board Computer` on macOS and `~/.local/share/EVE Board Computer` on Linux.
+
 ## Data downloaded at runtime
 
 - **EVE Online static data export (SDE), ESI and SSO** — CCP hf. Used under CCP's developer terms; not redistributed with this software.
