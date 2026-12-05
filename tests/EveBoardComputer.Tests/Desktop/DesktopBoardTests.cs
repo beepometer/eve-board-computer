@@ -27,7 +27,7 @@ public sealed class DesktopBoardTests
     {
         var state = ShipProjection.Build(Now, null, BoardSample.Camp(Now), "In space", "Vexor", "Amamake", 0.4, true,
             BoardSample.ShipRoute(true, Now), null, new(), BoardSample.Deadlines(Now), BoardSample.TradingChecks(Now), null);
-        Assert.Equal("Likely gate camp", state.Warning);
+        Assert.Equal("Camp ahead", state.Warning);
         Assert.Contains("3 observed losses", state.Evidence);
         Assert.Equal("Amamake · 0.4", state.Location);
         Assert.Equal(["War starts", "Extractor expires", "Courier due"], state.Cards.Single(c => c.Name == "Deadlines").Lines.Select(l => l.Text));

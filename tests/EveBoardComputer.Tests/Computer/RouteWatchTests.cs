@@ -868,7 +868,7 @@ public sealed class RouteWatchTests
         route.Step();
         route.Step();                                                  // the cooldown holds the repeat back
         var camp = Assert.Single(replay.Alerts.All, a => a.RuleId == "route.camp_ahead");
-        Assert.Equal("Camp likely on the Bravo gate in Charlie, two jumps ahead.", camp.Speech);
+        Assert.Equal("Camp ahead on the Bravo gate in Charlie, two jumps ahead.", camp.Speech);
         Assert.StartsWith("Camp likely on the Bravo gate in Charlie, two jumps ahead on your route", camp.Text);
         Assert.Equal((2, Charlie, "the Bravo gate"), (camp.Priority, camp.SystemId!.Value, camp.Subject));
         Assert.True(camp.Confidence >= 0.7);
@@ -883,7 +883,7 @@ public sealed class RouteWatchTests
         route.Step();
         route.Step();
         var live = Assert.Single(replay.Alerts.All, a => a.Delivery is not null);
-        Assert.Equal((Bravo, Charlie, "Likely gate camp"), (live.Delivery!.FromSystem, live.Delivery.NextSystem, live.Delivery.Title));
+        Assert.Equal((Bravo, Charlie, "Camp ahead"), (live.Delivery!.FromSystem, live.Delivery.NextSystem, live.Delivery.Title));
         Assert.True(live.Spoken);
         Assert.Single(replay.Speech.All);
 

@@ -241,9 +241,10 @@ public sealed partial class GameLogFeature
             if (c.Cue is { } cue && pilot is not null && started is { } fight)
             {
                 var incident = $"fight:{pilot.CharacterId}:{system}:{fight.Ticks}:{cue.Kind}:{cue.At.Ticks}";
-                delivery = new(incident, cue.Stage, cue.Title, pilot.CharacterId, pilot.Name, place,
+                var countdown = cue.Kind is "hull" or "cap";
+                delivery = new(incident, cue.Stage, countdown ? "Under fire" : cue.Title, pilot.CharacterId, pilot.Name, place,
                     cue.At, cue.Expires, cue.Expires, cue.Kind is "scram" or "point" ? AwayAlerts.Tackle : AwayAlerts.None,
-                    FromSystem: system, Source: cue.Source);
+                    FromSystem: system, Source: countdown ? cue.Title : cue.Source);
             }
             var alt = pilot is not null && pilot.CharacterId != _pilot.Now.Who?.CharacterId;
             _alerts.Raise(c.Priority, "combat", c.Text, alt ? $"{pilot!.Name}. {c.Speech}" : c.Speech,
@@ -273,9 +274,9 @@ public sealed partial class GameLogFeature
 
     internal static AlertDelivery UndockChargeDelivery(long pilot, string name, DateTime at, IEnumerable<string> modules)
         => new($"undock:{pilot}:{at.Ticks}", 1,
-            "No charges · " + string.Join(", ", modules.GroupBy(m => m)
-                .Select(g => g.Count() == 1 ? g.Key : $"{g.Count()}× {g.Key}")), pilot, name,
-            null, at, at.AddMinutes(2), at.AddMinutes(2));
+            "No charges", pilot, name, null, at, at.AddMinutes(2), at.AddMinutes(2),
+            Source: string.Join(", ", modules.GroupBy(m => m)
+                .Select(g => g.Count() == 1 ? g.Key : $"{g.Count()}× {g.Key}")));
 
     internal static FitCharges.MissingCharge[] UndockMissingCharges(FitEngine engine, FitParser.ParsedFit fit,
         PilotSession.Snapshot? session, DateTime undockedAt, DateTime now)
@@ -320,7 +321,7 @@ public sealed partial class GameLogFeature
                 if (missing.Length > 0)
                 {
                     var delivery = UndockChargeDelivery(who.CharacterId, who.Name, at, missing.Select(m => m.Module));
-                    _alerts.Raise(2, "briefing", delivery.Title, facts: new AlertFacts(UndockChargeWarning,
+                    _alerts.Raise(2, "briefing", $"{delivery.Title} · {delivery.Source}", speech: $"No charges. {delivery.Source}.", facts: new AlertFacts(UndockChargeWarning,
                         CharacterId: who.CharacterId), delivery: delivery);
                 }
             }

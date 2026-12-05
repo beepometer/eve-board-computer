@@ -27,7 +27,7 @@ public sealed class ClipCacheTests : IDisposable
     [Fact]
     public void Phrases_CoverTheFightCalls()
     {
-        foreach (var s in new[] { "Hull 8 seconds.", "Scrambled.", "Pointed.", "Under fire.", "Cap 7 seconds." })
+        foreach (var s in new[] { "Hull gone in 8 seconds.", "Tackled.", "Capacitor empty.", "Under fire.", "Capacitor empty in 7 seconds." })
             Assert.True(ClipCache.IsKnown(s), s);
         foreach (var s in new[] { "Scram attempt.", "Warp disruption attempt.", "Player.", "Tank thinning.", "Tank fading.",
                      "Neut on you.", "Hits are grazing.", "Contact.", "New wave.", "Likely in falloff.", "Missing a lot." })
@@ -46,18 +46,18 @@ public sealed class ClipCacheTests : IDisposable
 
         var missing = cache.Missing(voice);
         Assert.DoesNotContain(missing, text => char.IsAsciiDigit(text[0]));
-        Assert.Contains("Scrambled.", missing);
-        Assert.Contains("Pointed.", missing);
+        Assert.Contains("Tackled.", missing);
+        Assert.Contains("Capacitor empty.", missing);
         Assert.Contains("Under fire.", missing);
-        Assert.Contains("Cap 12 seconds.", missing);
+        Assert.Contains("Capacitor empty in 12 seconds.", missing);
     }
 
     [Fact]
     public void Plan_SplicesCachedSentencesWithTheVariableParts()
     {
-        Assert.Equal("+Hull 8 seconds.", Show("Hull 8 seconds."));
-        Assert.Equal("-Demo Pilot.|+Scrambled.", Show("Demo Pilot. Scrambled."));
-        Assert.Equal("+Cap 9 seconds.", Show("Cap 9 seconds."));
+        Assert.Equal("+Hull gone in 8 seconds.", Show("Hull gone in 8 seconds."));
+        Assert.Equal("-Demo Pilot.|+Tackled.", Show("Demo Pilot. Tackled."));
+        Assert.Equal("+Capacitor empty in 9 seconds.", Show("Capacitor empty in 9 seconds."));
     }
 
     [Fact]
@@ -79,18 +79,18 @@ public sealed class ClipCacheTests : IDisposable
         cache.Use(key);
         short[] pcm = [1, -2, 300, short.MaxValue, short.MinValue];
 
-        cache.Put(key, "Hull 8 seconds.", pcm);
+        cache.Put(key, "Hull gone in 8 seconds.", pcm);
         cache.Put(key, "Hostile Pilot.", pcm); // not a known phrase: not stored
 
-        Assert.Equal(pcm, cache.Get(key, "Hull 8 seconds."));
+        Assert.Equal(pcm, cache.Get(key, "Hull gone in 8 seconds."));
         Assert.Null(cache.Get(key, "Hostile Pilot."));
-        Assert.DoesNotContain("Hull 8 seconds.", cache.Missing(key));
-        Assert.Contains("Scrambled.", cache.Missing(key));
+        Assert.DoesNotContain("Hull gone in 8 seconds.", cache.Missing(key));
+        Assert.Contains("Tackled.", cache.Missing(key));
 
         // A fresh instance (next start) loads it from disk
         var again = new ClipCache(_root);
         again.Use(key);
-        Assert.Equal(pcm, again.Get(key, "Hull 8 seconds."));
+        Assert.Equal(pcm, again.Get(key, "Hull gone in 8 seconds."));
     }
 
     [Fact]
@@ -100,16 +100,16 @@ public sealed class ClipCacheTests : IDisposable
         var george = ClipCache.Key("Microsoft George");
         var cache = new ClipCache(_root);
         cache.Use(hazel);
-        cache.Put(hazel, "Scrambled.", [5, 6, 7]);
+        cache.Put(hazel, "Tackled.", [5, 6, 7]);
 
         Assert.True(cache.Use(george));
         Assert.False(cache.Use(george)); // already current
         Assert.Equal(george, cache.Current);
-        Assert.Null(cache.Get(george, "Scrambled."));
+        Assert.Null(cache.Get(george, "Tackled."));
         Assert.Equal(ClipCache.Phrases.Count, cache.Missing(george).Count);
 
         cache.Use(hazel); // switching back finds the old clips again
-        Assert.Equal(new short[] { 5, 6, 7 }, cache.Get(hazel, "Scrambled."));
+        Assert.Equal(new short[] { 5, 6, 7 }, cache.Get(hazel, "Tackled."));
     }
 
     [Fact]

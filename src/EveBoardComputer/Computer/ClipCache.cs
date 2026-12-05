@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// Pre-rendered speech for the fixed urgent phrases ("Hull 8 seconds.", "Scrambled.", "Cap 12 seconds."),
+/// Pre-rendered speech for the fixed urgent phrases ("Hull gone in 8 seconds.", "Tackled.", "Capacitor empty in 12 seconds."),
 /// one folder per engine and voice, so the lines that matter most start playing
 /// without waiting for a synthesizer. Clips are sentence-sized: a line is split into sentences,
 /// known ones come from the cache, the rest (names, ships) are synthesized and spliced in.
@@ -20,9 +20,9 @@ public sealed partial class ClipCache
     internal const int Format = 2;
 
     /// <summary>Fixed combat phrases and countdowns, in render order.</summary>
-    public static readonly IReadOnlyList<string> Phrases = new[] { "Scrambled.", "Pointed.", "Under fire." }
-        .Concat(Enumerable.Range(0, 31).Select(n => $"Hull {n} seconds."))
-        .Concat(Enumerable.Range(0, 46).Select(n => $"Cap {n} seconds."))
+    public static readonly IReadOnlyList<string> Phrases = new[] { "Tackled.", "Under fire.", "Capacitor empty." }
+        .Concat(Enumerable.Range(0, 31).Select(n => $"Hull gone in {n} seconds."))
+        .Concat(Enumerable.Range(1, 45).Select(n => $"Capacitor empty in {n} seconds."))
         .ToArray();
 
     private static readonly HashSet<string> Known = new(Phrases, StringComparer.Ordinal);

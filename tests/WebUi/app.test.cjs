@@ -115,7 +115,7 @@ test("a linked event survives offline startup and can retry a failed fetch on re
   const ui = board(503, 503, event);
   await settled();
   assert.deepEqual(ui.requests, ["/api/status"]);
-  assert.match(ui.element("#flight").textContent, /PC offline/);
+  assert.match(ui.element("#flight").textContent, /Not watchingComputer unreachable/);
   ui.status(flight);
   await settled();
   assert.match(ui.element("#event").textContent, /Event unavailable/);
@@ -125,20 +125,19 @@ test("a linked event survives offline startup and can retry a failed fetch on re
   assert.match(ui.element("#event").textContent, /Demo event/);
 });
 
-test("combat and the separate hull cue remain visible above event detail and after Close", async () => {
+test("combat and its hull countdown remain visible above event detail and after Close", async () => {
   const ui = board(flight, event);
   await settled();
   assert.equal(ui.element("#flight").hidden, true);
-  ui.status({ ...flight, Cue: { Tone: "scram", Title: "Scrambled" },
-    OtherCues: [{ Tone: "hull", Title: "Hull 8 s" }] });
+  ui.status({ ...flight, Cue: { Title: "Tackled", Text: "Scram · Hostile Pilot · Svipul", HullSeconds: 8 } });
   assert.equal(ui.element("#flight").hidden, false);
   assert.equal(ui.element("#event").hidden, false);
-  assert.match(ui.element("#flight").textContent, /Scrambled.*Hull 8 s/);
+  assert.match(ui.element("#flight").textContent, /Tackled.*Hull gone in 8 s/);
   ui.click("Close");
   assert.equal(ui.element("#board").hidden, false);
   assert.equal(ui.element("#event").hidden, true);
   assert.equal(ui.element("#flight").hidden, false);
-  assert.match(ui.element("#flight").textContent, /Scrambled.*Hull 8 s/);
+  assert.match(ui.element("#flight").textContent, /Tackled.*Hull gone in 8 s/);
 });
 
 test("a closed live stream reconnects after backoff and accepts fresh updates", async () => {
@@ -155,73 +154,82 @@ test("a closed live stream reconnects after backoff and accepts fresh updates", 
   assert.equal(ui.connections(), 2);
   ui.advance(1);
   assert.equal(ui.connections(), 3);
-  ui.status({ ...flight, Cue: { Tone: "scram", Title: "Scrambled" } });
-  assert.match(ui.element("#flight").textContent, /Scrambled/);
+  ui.status({ ...flight, Cue: { Title: "Tackled", Text: "Scram · Hostile Pilot" } });
+  assert.match(ui.element("#flight").textContent, /Tackled/);
 });
 
-test("mute expiry is visible alongside an armed watch and clears when the mute ends", async () => {
+test("mute expiry is visible and clears without a headline", async () => {
   const ui = board(flight, event);
   await settled();
   ui.click("Close");
-  ui.status({ ...flight, Watch: { Actor: "Codex", MaxJumps: 2 }, MutedUntil: "2026-11-30T12:00:05Z" });
+  ui.status({ ...flight, MutedUntil: "2026-11-30T12:00:05Z" });
   assert.equal(ui.element("#alert-mute").textContent, "Muted until 12:00 UTC");
-  assert.match(ui.element("#watch").textContent, /ARMED/);
+  assert.equal(ui.element("#flight").hidden, true);
   ui.advance(5000);
   assert.equal(ui.element("#alert-mute").hidden, true);
-  assert.match(ui.element("#watch").textContent, /ARMED/);
 });
 
-test("STOP stays with live combat on an open event and keeps retry state across status updates", async () => {
+test("the detour action stays under combat and retries without undoing the waypoints", async () => {
   const routeId = "16700000-0000-0000-0000-000000000011";
+  const route = { Destination: "Kedama", JumpsLeft: 1, Gates: [] };
   const combat = {
-    ...flight, CharacterId: 1, Character: "Demo Pilot", Cue: { Tone: "scram", Title: "Scrambled" },
-    Route: { Destination: "Kedama", JumpsLeft: 1, Gates: [] },
-    RouteControl: { PilotId: 1, Pilot: "Demo Pilot", Destination: "Kedama", StopRouteId: routeId, ExtraJumps: 2 }
+    ...flight, CharacterId: 1, Character: "Demo Pilot", Cue: { Title: "Tackled", Text: "Scram · Hostile" },
+    OtherCues: [{ Title: "Detour set", Text: "Around Tama, +2 jumps." }],
+    Route: route,
+    RouteControl: { PilotId: 1, Pilot: "Demo Pilot", Destination: "Kedama", StopRouteId: routeId }
   };
-  const stopped = { ...combat, RouteControl: { ...combat.RouteControl, StopRouteId: null, Stopped: true } };
+  const stopped = { ...combat, OtherCues: [], RouteControl: { ...combat.RouteControl, StopRouteId: null, Stopped: true } };
   const ui = board(flight, event, 503, stopped);
   await settled();
   ui.status(combat);
   assert.equal(ui.element("#board").hidden, true);
-  assert.match(ui.element("#flight").textContent, /Scrambled.*STOP/);
-  await ui.click("STOP", "#flight");
+  assert.match(ui.element("#flight").textContent, /Tackled.*Detour set.*Stop reroutes/);
+  await ui.click("Stop reroutes", "#flight");
   ui.status(combat);
-  assert.ok(ui.find("#flight", node => node.attributes["aria-label"] === "Retry stop · Demo Pilot · Kedama"));
-  await ui.click("STOP", "#flight");
+  assert.ok(ui.find("#flight", node => node.attributes["aria-label"] === "Retry stopping reroutes · Demo Pilot · Kedama"));
+  await ui.click("Retry stop", "#flight");
   assert.deepEqual(ui.posts, [{ pilotId: 1, routeId }, { pilotId: 1, routeId }]);
-  assert.doesNotMatch(ui.element("#flight").textContent, /STOP/);
+  assert.equal(ui.element("#flight").textContent, "TackledScram · Hostile");
   assert.match(ui.element("#event").textContent, /Demo event/);
   ui.click("Close");
-  assert.match(ui.element("#route").textContent, /Auto reroute off/);
+  assert.match(ui.element("#route").textContent, /Kedama1jump left/);
 });
 
-test("the combat route shows STOP and REPORTED, with gate-kill evidence on the strip", async () => {
+test("only problem gates have rows and kill details expand between the strip and rows", async () => {
   const ui = board(flight, event);
   await settled();
   ui.click("Close");
   ui.status({
-    ...flight, CharacterId: 1, Character: "Demo Pilot", Cue: { Tone: "scram", Title: "Scrambled" },
-    RouteControl: { PilotId: 1, Pilot: "Demo Pilot", Destination: "Kedama", StopRouteId: id },
-    Route: { Destination: "Kedama", JumpsLeft: 3, Gates: [
+    ...flight, Cue: { Title: "Tackled", Text: "Scram · Hostile Pilot" },
+    Route: { Destination: "Kedama", JumpsLeft: 4, Gates: [
       { System: "Nisuwa", State: "camp",
         Evidence: { Kind: "intel_report", Source: "Demo Intel", Side: "arrival", At: at } },
       { System: "Nourvukaiken", State: "no_kills", Checked: true },
+      { System: "Onatoh", State: "unreported" },
       { System: "Kedama", State: "kill",
         Evidence: { Kind: "gate_kill", System: "Kedama", Gate: "the Tama gate", Side: "departure", At: at } }
     ]}
   });
-  assert.match(ui.element("#flight").textContent, /Scrambled/);
-  assert.match(ui.element("#route").textContent, /STOP.*REPORTED.*Demo Intel/);
-  const button = ui.find("#route", node => node.attributes["aria-label"] === "Jump 3, gate kill");
+  const route = ui.element("#route");
+  assert.match(route.textContent, /NisuwaReported in Demo Intel/);
+  assert.doesNotMatch(route.textContent, /Nourvukaiken|Onatoh|REPORTED|NO KILLS/);
+  const strip = ui.find("#route", node => node.attributes.role === "group");
+  assert.equal(strip.attributes["aria-label"],
+    "0 jumps completed, 4 remaining, 1 checked, 1 camp or hostile warnings, 1 crossings with gate kills");
+  const button = ui.find("#route", node => node.attributes["aria-label"] === "Jump 4, gate kill");
   const popover = ui.find("#route", node => node.id === "gate-popover");
   assert.equal(button.attributes["aria-expanded"], "false");
   button.listeners.click();
   assert.equal(button.attributes["aria-expanded"], "true");
   assert.equal(popover.hidden, false);
-  assert.match(popover.textContent, /Kedama · the Tama gate.*Before jump/);
+  assert.match(popover.textContent, /Kedama · the Tama gate.*this side of the gate/);
+  assert.equal(route.children[1].children[1], popover);
+  assert.equal(route.children[2].attributes.class, "gate");
+  button.listeners.click();
+  assert.equal(popover.hidden, true);
 });
 
-test("an unreported gate suppresses the NO KILLS flight cue while covered rows keep their labels", async () => {
+test("clear and unchecked routes have no headline, even when autopilot needs re-engaging", async () => {
   const ui = board(flight, event);
   await settled();
   ui.click("Close");
@@ -233,29 +241,49 @@ test("an unreported gate suppresses the NO KILLS flight cue while covered rows k
   ui.status({ ...flight, Route: route });
   const strip = ui.find("#route", node => node.attributes.role === "group");
   assert.deepEqual(strip.children.map(cell => cell.attributes.class.trim()), ["checked here", "checked", "unreported"]);
-  assert.match(ui.element("#route").textContent, /NisuwaNO KILLS.*NourvukaikenNO KILLS/);
-  assert.match(ui.element("#flight").textContent, /^In space/);
+  assert.equal(ui.element("#route").textContent, "Kedama3jumps left");
+  assert.equal(ui.element("#flight").hidden, true);
+  ui.status({ ...flight, Route: { ...route, AutopilotOff: true,
+    Gates: route.Gates.map(gate => ({ ...gate, State: "no_kills", Checked: true })) } });
+  assert.equal(ui.element("#flight").hidden, true);
+  assert.equal(ui.element("#route").textContent, "Kedama3jumps leftAutopilot off. Re-engage.");
+
+  ui.status({ ...flight, Position: "docked" });
+  assert.equal(ui.element("#flight").hidden, true);
+  assert.equal(ui.element("#position").textContent, "DockedTama");
+  ui.status(flight);
+  assert.equal(ui.element("#position").textContent, "UndockedTama");
 });
 
-test("a nonempty route with every gate checked and clear shows the NO KILLS glyph in space", async () => {
+test("all six headings render in server priority order, with alt pilot names in the second line", async () => {
   const ui = board(flight, event);
   await settled();
   ui.click("Close");
-  const route = { Destination: "Kedama", JumpsLeft: 2, Gates: [
-    { System: "Nisuwa", State: "no_kills", Checked: true },
-    { System: "Kedama", State: "no_kills", Checked: true }
-  ] };
-  ui.status({ ...flight, Route: route });
-  assert.equal(ui.element("#flight").textContent, "NO KILLSTama · In space");
-  const glyph = ui.find("#flight", node => node.tag === "svg");
-  assert.deepEqual(glyph.children.map(shape => shape.tag), ["circle", "path"]);
+  const cues = [
+    { Title: "Tackled", Text: "Point · Hostile Pilot", Pilot: "Demo Hauler", PilotId: 2, CapSeconds: 36 },
+    { Title: "Under fire", Text: "Other Hostile", HullSeconds: 8 },
+    { Title: "Camp ahead", Text: "Kronsur, next gate", Instruction: "Autopilot stopped. Hold." },
+    { Title: "Detour set", Text: "Around Amamake, +2 jumps.", Pilot: "Demo Scout", PilotId: 3 },
+    { Title: "No charges", Text: "Small Capacitor Booster II" }
+  ];
+  ui.status({ ...flight, Cue: cues[0], OtherCues: cues.slice(1), Character: "Demo Pilot",
+    Route: { Destination: "Kedama", JumpsLeft: 1, Gates: [] } });
+  assert.deepEqual(ui.element("#flight").children.map(cue => cue.children[0].textContent), cues.map(cue => cue.Title));
+  assert.match(ui.element("#flight").textContent, /TackledDemo Hauler · Point · Hostile PilotCap empty in 36 s/);
+  assert.match(ui.element("#flight").textContent, /Under fireDemo Pilot · Other HostileHull gone in 8 s/);
+  assert.match(ui.element("#flight").textContent, /Detour setDemo Scout · Around Amamake/);
+  assert.match(ui.element("#route").textContent, /^Demo Pilot/);
 
-  ui.status({ ...flight, Position: "docked", Route: route });
-  assert.match(ui.element("#flight").textContent, /^Docked/);
-  ui.status({ ...flight, Route: { ...route, Gates: [route.Gates[0], { System: "Kedama", State: "kill" }] } });
-  assert.match(ui.element("#flight").textContent, /^In space/);
-  ui.status({ ...flight, Route: { ...route, Gates: [] } });
-  assert.match(ui.element("#flight").textContent, /^In space/);
+  ui.status({ ...flight, Cue: cues[0], Enabled: false });
+  assert.equal(ui.element("#flight").textContent, "Not watchingBoard paused");
+  ui.status({ ...flight, Cue: cues[0], Active: false });
+  assert.equal(ui.element("#flight").textContent, "Not watchingComputer unreachable");
+  for (const [position, text] of [["offline", "Pilot offline"], ["unknown", "Position unknown"], ["no_pilot", "No pilot"]]) {
+    ui.status({ ...flight, Position: position, Cue: { Title: "Not watching", Text: text } });
+    assert.equal(ui.element("#flight").textContent, "Not watching" + text);
+  }
+  ui.status({ ...flight, Cue: { Title: "In space" } });
+  assert.equal(ui.element("#flight").hidden, true);
 });
 
 test("an HTTPS phone opts in and out explicitly and restores the confirmed subscription", async () => {

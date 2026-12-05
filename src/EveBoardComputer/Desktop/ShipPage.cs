@@ -94,14 +94,14 @@ internal sealed class ShipPage(BoardData data, Action<string> navigate, Action<A
         }
         foreach (var n in notices)
         {
-            var card = Column(Row(Label(n.Title, Subtitle, n.StopRouteId is null ? Warn : Cyan), Caption(n.Pilot)));
+            var card = Column(Row(Label(RouteFeature.NoticeTitle(n), Subtitle, n.StopRouteId is null ? Warn : Cyan), Caption(n.Pilot)));
             if (n.Place is { } place)
             {
                 var location = Spaced(Caption(place));
                 if (n.Attribution is { } source) ToolTip.SetTip(location, source.Credit);
                 card.Children.Add(location);
             }
-            foreach (var value in new[] { n.Reason, n.Detail }.OfType<string>()) card.Children.Add(Spaced(Caption(value)));
+            if (n.Detail is { } detail) card.Children.Add(Spaced(Caption(detail)));
             if (n.StopRouteId is { } id)
             {
                 var button = BoardControls.Action("Stop", () => run(() =>

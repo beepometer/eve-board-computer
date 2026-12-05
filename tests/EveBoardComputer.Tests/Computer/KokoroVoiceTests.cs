@@ -18,9 +18,9 @@ public sealed class KokoroVoiceTests : IDisposable
         var systemCalls = 0;
         bool SystemSpeech() { systemCalls++; return true; }
 
-        Assert.True(await output.SpeakAsync("Scrambled.", "George", _ => throw new InvalidOperationException(), SystemSpeech, () => false));
+        Assert.True(await output.SpeakAsync("Tackled.", "George", _ => throw new InvalidOperationException(), SystemSpeech, () => false));
         kokoro.Prepared.SetResult(false);
-        Assert.True(await output.SpeakAsync("Scrambled.", "George", _ => throw new InvalidOperationException(), SystemSpeech, () => false));
+        Assert.True(await output.SpeakAsync("Tackled.", "George", _ => throw new InvalidOperationException(), SystemSpeech, () => false));
         Assert.Equal(2, systemCalls);
         Assert.True(kokoro.PrepareCalls > 0);
         Assert.Empty(kokoro.Calls);
@@ -33,7 +33,7 @@ public sealed class KokoroVoiceTests : IDisposable
         var kokoro = new FakeSynthesizer { IsReady = true };
         using var output = new VoiceOutput(NullLogger.Instance, _folder.FullName, kokoro);
 
-        Assert.True(await output.SpeakAsync("Scrambled.", "System", _ => throw new InvalidOperationException(), () => true, () => false));
+        Assert.True(await output.SpeakAsync("Tackled.", "System", _ => throw new InvalidOperationException(), () => true, () => false));
         Assert.Equal(0, kokoro.PrepareCalls);
         Assert.Empty(kokoro.Calls);
     }
@@ -43,7 +43,7 @@ public sealed class KokoroVoiceTests : IDisposable
     {
         var kokoro = new FakeSynthesizer { IsReady = true };
         using var output = new VoiceOutput(NullLogger.Instance, _folder.FullName, kokoro);
-        const string line = "Scrambled. Hostile in Tama.";
+        const string line = "Tackled. Hostile in Tama.";
         var systemCalls = 0;
         bool SystemSpeech() { systemCalls++; return true; }
         async Task<short[]> Render(string voice)
@@ -59,7 +59,7 @@ public sealed class KokoroVoiceTests : IDisposable
         Assert.Equal(4 + ClipCache.Rate / 4, repeated.Length);
         Assert.All(repeated[2..^2], sample => Assert.Equal(0, sample));
         Assert.Equal(new short[] { 26, 26 }, repeated[^2..]);
-        Assert.Equal(new[] { "Scrambled.", "Hostile in Tama.", "Hostile in Tama." },
+        Assert.Equal(new[] { "Tackled.", "Hostile in Tama.", "Hostile in Tama." },
             kokoro.Calls.Where(c => c.Voice == KokoroVoice.George).Select(c => c.Text));
         Assert.Equal(0, systemCalls);
     }
@@ -92,8 +92,8 @@ public sealed class KokoroVoiceTests : IDisposable
         var fallbackCalls = 0;
         bool SystemSpeech() { fallbackCalls++; return true; }
 
-        Assert.True(await output.SpeakAsync("Scrambled.", "George", _ => false, SystemSpeech, () => false));
-        Assert.False(await output.SpeakAsync("Scrambled.", "George", _ => false, SystemSpeech, () => true));
+        Assert.True(await output.SpeakAsync("Tackled.", "George", _ => false, SystemSpeech, () => false));
+        Assert.False(await output.SpeakAsync("Tackled.", "George", _ => false, SystemSpeech, () => true));
         Assert.Equal(1, fallbackCalls);
         Assert.Single(kokoro.Calls);
     }
@@ -106,7 +106,7 @@ public sealed class KokoroVoiceTests : IDisposable
         var kokoro = new FakeSynthesizer { IsReady = true };
         using var output = new VoiceOutput(NullLogger.Instance, _folder.FullName, kokoro);
         var fallbackCalls = 0;
-        Assert.True(await output.SpeakAsync("Scrambled. Hostile in Tama.", "George", _ =>
+        Assert.True(await output.SpeakAsync("Tackled. Hostile in Tama.", "George", _ =>
         {
             if (throws) throw new IOException("No space left on device");
             return false;

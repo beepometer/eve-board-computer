@@ -9,12 +9,12 @@ namespace EveBoardComputer.Desktop;
 internal sealed record BoardNotice(string Title, string Detail, string? Button = null,
     RouteFeature.RouteNotice? Route = null, Alert? Event = null)
 {
-    internal static BoardNotice From(RouteFeature.RouteNotice cue) => new(cue.Title,
-        string.Join(" · ", new[] { cue.Title == RouteFeature.NotRerouted ? cue.Place : null, cue.Pilot, cue.Detail }.OfType<string>()),
+    internal static BoardNotice From(RouteFeature.RouteNotice cue) => new(RouteFeature.NoticeTitle(cue),
+        string.Join(" · ", new[] { cue.Reason is not null ? cue.Place : null, cue.Pilot, cue.Detail }.OfType<string>()),
         cue.StopRouteId is null ? null : "Stop", cue);
 
+    private string? Place => Route?.Reason is null ? Route?.Place : null;
     internal string NativeBody => string.Join("\n", new[] { Route?.Reason, Place, Detail }.OfType<string>());
-    private string? Place => Title == RouteFeature.NotRerouted ? null : Route?.Place;
 
     internal Border Card(Action invoke, Action dismiss)
     {
@@ -30,7 +30,7 @@ internal sealed record BoardNotice(string Title, string Detail, string? Button =
         var body = Column(row);
         if (Route?.Reason is { } reason) body.Children.Add(Label(reason, Body, Warn));
         if (Place is { } place) body.Children.Add(Label(place));
-        body.Children.Add(Label(Detail, Title == RouteFeature.NotRerouted ? Small : Body, Dim));
+        body.Children.Add(Label(Detail, Route?.Reason is null ? Body : Small, Dim));
         if (Button is { } label)
         {
             var button = BoardControls.Action(label, invoke, height: 33);

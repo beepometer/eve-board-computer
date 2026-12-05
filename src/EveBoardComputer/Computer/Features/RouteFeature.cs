@@ -169,7 +169,8 @@ public sealed partial class RouteFeature : IBoardFeature
         }).ToArray();
     }
 
-    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, int? WatchCrossing, RouteControl? Control);
+    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, int? WatchCrossing, string? WatchSystem, RouteControl? Control,
+        bool AutopilotOff, bool ResumeAutopilot);
     internal sealed record RouteControl(long PilotId, string Pilot, string Destination, Guid? StopRouteId, bool Stopped,
         int? ExtraJumps = null);
 
@@ -380,6 +381,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 if (!ReferenceEquals(_watchMap, fix.Sde)) FollowMoves(now, fix);
                 if (!fix.HasPositionEvidence(now)) fix = fix with { SystemId = 0 };
                 int? crossing = null;
+                string? system = null;
                 if (match is not null && Watch.Current is { } route)
                     for (var i = route.Index; i < route.Systems.Count - 1; i++)
                     {
@@ -387,9 +389,15 @@ public sealed partial class RouteFeature : IBoardFeature
                         var to = route.Systems[i + 1];
                         if ((from, to) != (match.System, match.Other) && (from, to) != (match.Other, match.System)) continue;
                         crossing = i - route.Index + 1;
+                        system = SystemName(fix, to);
                         break;
                     }
-                return new(View(fix, phoneHorizon: Math.Max(4, crossing ?? 0)), RerouteViewLocked(fix), crossing, PhoneRouteControl(fix));
+                var current = Watch.Current;
+                var autopilotOff = !fix.ConfirmedDocked(now) && AutopilotIs(fix, engaged: false);
+                var brakeCleared = _campBrake is { Succeeded: true, Cleared: true, Resumed: false } brake
+                    && brake.OnApproach(fix, current);
+                return new(View(fix, phoneHorizon: Math.Max(4, crossing ?? 0)), RerouteViewLocked(fix), crossing, system,
+                    PhoneRouteControl(fix), autopilotOff, StopOnRoute(fix, current) || brakeCleared);
             }
         }
 
@@ -677,8 +685,9 @@ public sealed partial class RouteFeature : IBoardFeature
             var place = $"{_owner._killfeed.GateName(camp.GateId)} · {sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString()}";
             var expires = now.AddSeconds(30);
             return new($"gate:{pilot.CharacterId}:{camp.GateId}", smartbombs ? 2 : 1,
-                smartbombs ? "Smartbombs at gate" : "Likely gate camp", pilot.CharacterId, pilot.Name, place,
-                camp.LastKill, end < expires ? end : expires, end, AwayAlerts.Gate, FromSystem: fix.SystemId, NextSystem: next);
+                CampAhead, pilot.CharacterId, pilot.Name, place,
+                camp.LastKill, end < expires ? end : expires, end, AwayAlerts.Gate, FromSystem: fix.SystemId, NextSystem: next,
+                Source: smartbombs ? "Smartbomb kills" : null);
         }
 
         private bool WarnCamp(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde, PilotFix fix, RouteWatch.State route)
@@ -690,10 +699,10 @@ public sealed partial class RouteFeature : IBoardFeature
             var side = leg.Side(sde, camp.GateId);
             var ahead = leg.Jumps switch { 0 => "before the jump", 1 => "one jump ahead", 2 => "two jumps ahead", _ => "three jumps ahead" };
             var stage = leg.Jumps <= 1 ? "next" : "ahead";
-            var warning = delivery?.Stage == 2 ? "Smartbombs" : camp.Probability >= 0.7 ? "Camp likely" : "Possible camp";
+            var warning = camp.Probability >= 0.7 ? CampAhead : "Possible camp";
             var alert = _owner._alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
                 $"Camp {(camp.Probability >= 0.7 ? "likely" : "possible")} on {gate} in {system}, {ahead} on your route (your {side} gate): {camp.Reasons}.",
-                $"{warning} on {gate} in {system}, {ahead}.",
+                $"{warning} on {gate} in {system}, {ahead}." + (delivery?.Stage == 2 ? " Smartbomb kills." : ""),
                 key: $"route-camp:{camp.GateId}:{stage}:{camp.Probability >= 0.7}", cooldown: TimeSpan.FromMinutes(20),
                 facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
                     new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,

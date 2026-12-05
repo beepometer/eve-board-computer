@@ -78,7 +78,7 @@ public sealed class FightCallTests
         var at = T0.AddSeconds(2);
         const string line = "Small Armor Repairer II requires 40.0 units of charge. The capacitor has only 35.1 units.";
         var alert = Assert.Single(f.Feed($"[ {at:yyyy.MM.dd HH:mm:ss} ] (notify) {line}", at));
-        Assert.Equal(("Cap 0 s", "Cap 0 seconds.", "Insufficient capacitor logged."), (alert.Text, alert.Speech, alert.Why));
+        Assert.Equal(("Capacitor empty", "Capacitor empty.", "Insufficient capacitor logged."), (alert.Text, alert.Speech, alert.Why));
         Assert.Empty(f.Feed($"[ {at:yyyy.MM.dd HH:mm:ss} ] (notify) {line}", at));
     }
 

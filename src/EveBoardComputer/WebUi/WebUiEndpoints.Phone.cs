@@ -7,18 +7,17 @@ namespace EveBoardComputer.WebUi;
 
 internal static partial class WebUiEndpoints
 {
-    internal sealed record Cue(string Tone, string Title, string? Place = null, string? Source = null,
-        int? ExtraJumps = null, string? Detail = null, int? Crossing = null, string? Pilot = null, long? PilotId = null,
-        DateTime? At = null, CynoAttribution? Attribution = null);
+    internal sealed record Cue(string Title, string Text, string? Instruction = null,
+        int? HullSeconds = null, int? CapSeconds = null, string? Pilot = null, long? PilotId = null,
+        CynoAttribution? Attribution = null);
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record GateEvidence(string Kind, string? Source, string Gate, string System, DateTime? At,
         string Side, int? Kills = null, int? SpanMinutes = null, CynoAttribution? Attribution = null);
     internal sealed record Gate(string System, string State, bool Checked = false, GateEvidence? Evidence = null);
     internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
-        int Passed = 0, string? SetBy = null, int? WatchCrossing = null, bool WatchOnly = false, string? Issue = null, IReadOnlyList<string>? Stops = null);
-    internal sealed record PhoneWatchRule(int MaxJumps, string Actor);
+        int Passed = 0, bool AutopilotOff = false);
     internal sealed record PhoneStatus(bool Active, bool Enabled, DateTime At, long? CharacterId, string? Character,
-        string? System, string Position, Cue? Cue, Route? Route, PhoneWatchRule? Watch, IReadOnlyList<Cue>? OtherCues = null,
+        string? System, string Position, Cue? Cue, Route? Route, IReadOnlyList<Cue>? OtherCues = null,
         RouteFeature.RouteControl? RouteControl = null, IReadOnlyList<RouteFeature.RouteControl>? OtherRouteControls = null,
         DateTime? MutedUntil = null);
 
@@ -29,112 +28,159 @@ internal static partial class WebUiEndpoints
     {
         var now = computer.UtcNow;
         var active = computer.Summary.Active;
-        var config = computer.Config;
-        var position = fix.Who is null ? "no_pilot" : !fix.HasOnlineEvidence(now) ? "unknown" : !fix.Online ? "offline"
-            : !fix.HasPositionEvidence(now) ? "unknown" : fix.Docked switch
+        var enabled = computer.Config.Enabled;
+        var position = Position(fix, now);
+        var routes = computer.Feature<RouteFeature>();
+        var match = active && enabled ? WatchAlert(computer, fix) : null;
+        var watched = routes?.PhoneRoute(fix, match);
+        var route = PhoneRoute(watched);
+        var others = active && enabled
+            ? computer.PilotFixes().Where(other => other.Who?.CharacterId != fix.Who?.CharacterId).ToArray() : [];
+        var live = active && enabled ? PilotCues(computer, fix, route, watched?.Reroute, routes, others, watched) : [];
+        var unavailable = Unavailable(active, enabled, position);
+        var cues = live.Length == 0 && unavailable is not null ? [new Cue("Not watching", unavailable)] : live;
+        var controls = others.Select(other => routes?.PhoneRouteControl(other)).OfType<RouteFeature.RouteControl>().ToArray();
+
+        if (route is not null && unavailable is not null)
+            route = route with { JumpsLeft = null, Gates = [], AutopilotOff = false };
+        else if (route is not null && cues.Any(cue => cue.PilotId is null && cue.Title is RouteFeature.CampAhead or RouteFeature.DetourSet))
+            route = route with { AutopilotOff = false };
+
+        return new(active, enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
+            fix.HasPositionEvidence(now) ? fix.SystemName : null, position, cues.FirstOrDefault(), route,
+            cues.Length > 1 ? cues[1..] : null, active && enabled ? watched?.Control : null,
+            controls.Length > 0 ? controls : null, computer.AlertsMutedUntil);
+    }
+
+    internal static string? Unavailable(bool active, bool enabled, string position) => (active, enabled, position) switch
+    {
+        (false, _, _) => "Computer unreachable",
+        (_, false, _) => "Board paused",
+        (_, _, "no_pilot") => "No pilot",
+        (_, _, "offline") => "Pilot offline",
+        (_, _, "unknown") => "Position unknown",
+        _ => null
+    };
+
+    private static string Position(PilotFix fix, DateTime now) =>
+        fix.Who is null ? "no_pilot" : !fix.HasOnlineEvidence(now) ? "unknown" : !fix.Online ? "offline"
+        : !fix.HasPositionEvidence(now) ? "unknown" : fix.Docked switch
         {
             true when fix.ConfirmedDocked(now) => "docked",
             false => "space",
+            null => "located",
             _ => "unknown"
         };
 
-        var tripWatches = active && fix.Who is not null ? computer.Feature<AssistantWatches>() : null;
-        var mutedUntil = computer.AlertsMutedUntil;
-        var match = mutedUntil is null ? tripWatches?.CurrentAlert(fix.Who!.CharacterId, phone: true) : null;
-        var watch = match ?? tripWatches?.Views(fix.Who!.CharacterId).FirstOrDefault(rule => rule.Phone && rule.State == "armed");
-        var routes = computer.Feature<RouteFeature>();
-        var watched = routes?.PhoneRoute(fix, match?.LastMatch);
-        var reroute = active ? watched?.Reroute : null;
-        var warning = reroute?.Warning is { Crossing: not null, Reason: not null } decision ? decision : null;
-        var route = watched?.View is { State: not "arrived" } view
-            ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view, warning), view.Passed, view.SetBy,
-                watched.WatchCrossing, view.WatchOnly, view.Issue, view.Stops)
-            : null;
-        var others = active ? computer.PilotFixes().Where(other => other.Who?.CharacterId != fix.Who?.CharacterId).ToArray() : [];
-        var cues = active ? PilotCues(computer, fix, route, reroute, routes, others, match) : [];
-        var controls = others.Select(other => routes?.PhoneRouteControl(other)).OfType<RouteFeature.RouteControl>().ToArray();
-        var cue = cues.FirstOrDefault();
-        return new(active, config.Enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
-            fix.HasPositionEvidence(now) ? fix.SystemName : null, position, cue, route,
-            watch is null ? null : new(watch.MaxJumps, watch.Actor), cues.Length > 1 ? cues[1..] : null,
-            active ? watched?.Control : null, controls.Length > 0 ? controls : null, mutedUntil);
-    }
+    private static WatchMatch? WatchAlert(BoardComputer computer, PilotFix fix)
+        => fix.Who is { } pilot && computer.AlertsMutedUntil is null
+            ? computer.Feature<AssistantWatches>()?.CurrentAlert(pilot.CharacterId, phone: true)?.LastMatch : null;
+
+    private static Route? PhoneRoute(RouteFeature.PhoneWatch? watched)
+        => watched?.View is { State: not "arrived" } view
+            ? new(view.Destination, view.State, view.JumpsLeft, NextGates(view,
+                watched.Reroute?.Warning is { Crossing: not null, Reason: not null } warning ? warning : null),
+                view.Passed, watched.ResumeAutopilot) : null;
 
     internal static Cue[] PilotCues(BoardComputer computer, PilotFix followed, Route? route,
-        RouteFeature.RerouteState? reroute, RouteFeature? routes, IReadOnlyList<PilotFix> others, WatchRuleView? match = null)
+        RouteFeature.RerouteState? reroute, RouteFeature? routes, IReadOnlyList<PilotFix> others,
+        RouteFeature.PhoneWatch? watched = null)
     {
+        if (!computer.Config.Enabled) return [];
+
         var cues = new List<Cue>();
-        AddCombatCues(followed, showPilot: false);
-        if ((cues.Count == 0 || reroute?.Warning?.Braked == true) && RouteCue(reroute, route) is { } travel)
-            cues.Add(travel);
-
-        if (computer.LiveAlert is { RuleId: GameLogFeature.UndockChargeWarning, Delivery: { } undock }
-            && undock.PilotId == followed.Who?.CharacterId)
-            cues.Add(new("fit-warning", undock.Title));
-
-        foreach (var alert in computer.LiveAlerts.Where(alert => alert.RuleId is RouteFeature.AutopilotStopped or RouteFeature.CampBrakeClear))
-        {
-            var cue = alert.Delivery!;
-            var alt = cue.PilotId != followed.Who?.CharacterId;
-            cues.Add(new("waypoint-warning", alert.Text, Pilot: alt ? cue.Pilot : null, PilotId: cue.PilotId));
-        }
-
-        AddWatchCue(match, followed: true);
-        var watches = computer.AlertsMutedUntil is null ? computer.Feature<AssistantWatches>() : null;
+        var charge = computer.LiveAlerts.FirstOrDefault(alert => alert.RuleId == GameLogFeature.UndockChargeWarning)?.Delivery;
+        AddPilotCues(followed, route, reroute, watched, showPilot: false);
         foreach (var fix in others)
         {
-            if (fix.Who is not { } pilot) continue;
-            AddCombatCues(fix, showPilot: true);
-            var state = routes?.RerouteView(fix);
-            if (state is not null && RouteCue(state, null) is { } change)
-                cues.Add(change with { Pilot = pilot.Name, PilotId = pilot.CharacterId });
-            AddWatchCue(watches?.CurrentAlert(pilot.CharacterId, phone: true), followed: false);
+            var hit = WatchAlert(computer, fix);
+            var alt = routes?.PhoneRoute(fix, hit);
+            AddPilotCues(fix, PhoneRoute(alt), alt?.Reroute, alt, showPilot: true);
         }
 
-        // Keep the followed pilot first among equally urgent cues.
-        return cues.OrderByDescending(cue => cue.Tone switch
-        {
-            "scram" => 6, "point" => 5, "fire" => 4, "hull" => 3, "cap" or "waypoint-warning" => 2, "reroute" => 1, _ => 0
-        }).ToArray();
+        return OrderCues(cues);
 
-        void AddCombatCues(PilotFix fix, bool showPilot)
+        void AddPilotCues(PilotFix fix, Route? path, RouteFeature.RerouteState? state,
+            RouteFeature.PhoneWatch? watch, bool showPilot)
         {
-            foreach (var call in computer.CombatCues(fix))
-                cues.Add(new(call.Kind, call.Title, Source: call.Source,
-                    Pilot: showPilot ? fix.Who?.Name : null, PilotId: showPilot ? fix.Who?.CharacterId : null));
-        }
+            if (fix.Who is not { } pilot) return;
+            var position = Position(fix, computer.UtcNow);
+            if (position != "offline") Add(CombatBanner(computer.CombatCues(fix)));
+            if (Unavailable(true, true, position) is not null) return;
 
-        void AddWatchCue(WatchRuleView? watch, bool followed)
-        {
-            if (watch?.LastMatch is not { } hit) return;
-            cues.Add(new("watch-warning", hit.Title, hit.Place, hit.Source, Crossing: hit.Jumps,
-                Pilot: followed ? null : watch.Pilot, PilotId: followed ? null : watch.PilotId, At: hit.EvidenceAt));
+            var camp = RouteCue(state, path, watch?.WatchCrossing, watch?.WatchSystem, watch?.ResumeAutopilot == true);
+            Add(camp);
+            if (path?.State == "watching")
+                Add(DetourCue(state, camp is null && watch is { } autopilot && (autopilot.AutopilotOff || autopilot.ResumeAutopilot)));
+            if (charge?.PilotId == pilot.CharacterId)
+                Add(new("No charges", charge.Source ?? charge.Title));
+
+            void Add(Cue? cue)
+            {
+                if (cue is not null)
+                    cues.Add(showPilot ? cue with { Pilot = pilot.Name, PilotId = pilot.CharacterId } : cue);
+            }
         }
     }
 
-    internal static Cue? RouteCue(RouteFeature.RerouteState? reroute, Route? route)
+    // Stable ordering keeps the followed pilot first among equally urgent cues.
+    internal static Cue[] OrderCues(IEnumerable<Cue> cues) => cues.OrderBy(cue => cue.Title switch
+    {
+        "Tackled" => 0, "Under fire" => 1, RouteFeature.CampAhead => 2, RouteFeature.DetourSet => 3,
+        "No charges" => 4, _ => 5
+    }).ToArray();
+
+    internal static Cue? CombatBanner(IReadOnlyList<FightState.CombatCue> calls)
+    {
+        if (calls.Count == 0) return null;
+        var pressure = calls.FirstOrDefault(call => call.Kind is "scram" or "point" or "fire");
+        var tackle = pressure?.Kind switch { "scram" => "Scram", "point" => "Point", _ => null };
+        var source = pressure?.Source ?? calls.FirstOrDefault(call => call.Source is not null)?.Source;
+        var text = string.Join(" · ", new[] { tackle, source }.OfType<string>());
+        return new(tackle is null ? "Under fire" : "Tackled", text,
+            HullSeconds: calls.FirstOrDefault(call => call.Kind == "hull")?.Seconds,
+            CapSeconds: calls.FirstOrDefault(call => call.Kind == "cap")?.Seconds);
+    }
+
+    internal static Cue? RouteCue(RouteFeature.RerouteState? reroute, Route? route, int? matchCrossing = null,
+        string? matchSystem = null, bool autopilotStopped = false)
     {
         if (reroute?.Warning is { Braked: true } brake)
-            return new("waypoint-warning", brake.Title, brake.Place, Crossing: brake.Crossing, Attribution: brake.Attribution);
+            return Camp(brake.CampSystem, brake.Crossing, "Autopilot stopped. Hold.", brake.Attribution);
         if (reroute?.Change is { Title: "Reroute failed" } failure)
+            return Camp(failure.CampSystem, failure.Crossing, failure.Detail == "Waypoints restored"
+                ? "Route change failed. Previous route kept." : "Route change failed. Check your route in EVE.", failure.Attribution);
+
+        var gates = route?.Gates ?? [];
+        for (var i = 0; i < gates.Count; i++)
         {
-            var failureCrossing = GateAt(route, failure.Crossing) is { State: "camp" } gate && gate.System == failure.CampSystem
-                ? failure.Crossing : null;
-            return new("waypoint-warning", failure.Detail ?? RouteFeature.NotRerouted, failure.Place,
-                Detail: failure.Reason, Crossing: failureCrossing, Attribution: failure.Attribution);
+            if (gates[i].State != "camp" && i + 1 != matchCrossing) continue;
+            var warning = reroute?.Warning?.Crossing == i + 1 ? reroute.Warning : null;
+            var instruction = (i, autopilotStopped, warning?.Reason) switch
+            {
+                (0, true, _) => "Autopilot stopped. Hold.",
+                (> 0, _, RouteFeature.NoSaferRoute) => "No way around.",
+                _ => "Hold before jumping."
+            };
+            return Camp(gates[i].System, i + 1, instruction, warning?.Attribution ?? gates[i].Evidence?.Attribution);
         }
-        if (reroute?.Warning is { Crossing: { } crossing, Reason: { } reason }
-            && GateAt(route, crossing) is { State: "camp" } warnedGate)
-            return new("warning", reroute.Warning.Title, warnedGate.System, Detail: reason, Crossing: crossing,
-                Attribution: reroute.Warning.Attribution);
-        if (reroute?.Change is { Title: "Rerouted" } change)
-            return new("reroute", change.Title, change.CampSystem, ExtraJumps: change.ExtraJumps,
-                Detail: change.Crossing is { } avoided ? $"{avoided} ahead" : null, Attribution: change.Attribution);
-        return null;
+        return matchSystem is null ? null : Camp(matchSystem, matchCrossing, "Hold before jumping.");
+
+        static Cue Camp(string? place, int? crossing, string instruction, CynoAttribution? attribution = null)
+        {
+            var distance = crossing switch { 1 => "next gate", > 1 => $"{crossing} jumps", _ => null };
+            return new(RouteFeature.CampAhead, string.Join(", ", new[] { place, distance }.OfType<string>()),
+                instruction, Attribution: attribution);
+        }
     }
 
-    private static Gate? GateAt(Route? route, int? crossing) =>
-        crossing is > 0 && route is not null && crossing.Value <= route.Gates.Count ? route.Gates[crossing.Value - 1] : null;
+    internal static Cue? DetourCue(RouteFeature.RerouteState? reroute, bool autopilotOff)
+    {
+        if (reroute?.Change is not { Title: "Rerouted" } change) return null;
+        var jumps = change.ExtraJumps is { } n ? $", {n:+0;-0;0} {(Math.Abs(n) == 1 ? "jump" : "jumps")}" : "";
+        return new(RouteFeature.DetourSet, $"Around {change.CampSystem}{jumps}.",
+            autopilotOff ? "Re-engage autopilot." : null, Attribution: change.Attribution);
+    }
 
     internal static Gate[] NextGates(RouteFeature.WatchedRoute route, RouteFeature.RouteNotice? warning = null)
     {

@@ -475,13 +475,16 @@ public sealed partial class FightState
 
     /// <summary>Seconds until shield and armor are gone at the current rate, pessimistic (null: holding).</summary>
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
-    public double? TimeToHull(DateTime now)
+    public double? TimeToHull(DateTime now) => TimeToDeplete(now, includeHull: false);
+
+    private double? TimeToDeplete(DateTime now, bool includeHull)
     {
         if (Ship is not { } s || _anchorTime is null) return null;
         var reps = s.ArmorRepPerSecond + s.ShieldRepPerSecond;
         var net = IncomingDps(now) - reps;
         if (net <= 1) return null;
-        return Estimate(now).TankLow / net;
+        var hp = Estimate(now);
+        return (hp.TankLow + (includeHull ? hp.HullLow : 0)) / net;
     }
 
     /// <summary>Align + reaction + a margin: how long getting out actually takes.</summary>

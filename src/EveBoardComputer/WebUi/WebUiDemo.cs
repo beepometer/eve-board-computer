@@ -36,31 +36,39 @@ internal static class WebUiDemo
 
     internal static readonly Shot[] Shots =
     [
+        new("web-route"),
         new("web-docked", "docked"),
-        new("web-position-unknown", "position-unknown"),
-        new("web-flight"),
-        new("web-muted", "muted"),
-        new("web-undock-no-charges", "undock-no-charges"),
-        new("web-reroute", "reroute"),
-        new("web-reroute-tackle", "reroute-tackle"),
-        new("web-camp", "camp"),
-        new("web-reported", "reported"),
-        new("web-tackle", "tackle"),
-        new("web-tackle-gate-kill", "tackle-gate-kill"),
-        new("web-alt-tackle", "alt-tackle"),
-        new("web-alt-reroute", "alt-reroute"),
-        new("web-alt-watch", "alt-watch"),
-        new("web-pointed", "pointed"),
-        new("web-scrambled-hull", "scrambled-hull"),
-        new("web-hull", "hull"),
+        new("web-undocked", "undocked"),
+        new("web-route-autopilot-off", "route-autopilot-off"),
+        new("web-route-off-route", "route-off-route"),
+        new("web-route-unavailable", "route-unavailable"),
+        new("web-tackled", "tackled"),
+        new("web-tackled-point", "tackled-point"),
+        new("web-tackled-gate-kill", "tackled-gate-kill"),
+        new("web-tackled-alt", "tackled-alt"),
         new("web-under-fire", "under-fire"),
-        new("web-cap", "cap"),
-        new("web-reroute-failed", "failed"),
-        new("web-reroute-restored", "restored"),
-        new("web-reroute-stopped", "reroute-stopped"),
+        new("web-under-fire-hull", "under-fire-hull"),
+        new("web-under-fire-capacitor", "under-fire-capacitor"),
+        new("web-under-fire-capacitor-empty", "under-fire-capacitor-empty"),
+        new("web-camp-ahead", "camp-ahead"),
+        new("web-camp-ahead-autopilot-stopped", "camp-ahead-autopilot-stopped"),
+        new("web-camp-ahead-no-way-around", "camp-ahead-no-way-around"),
+        new("web-camp-ahead-route-unconfirmed", "camp-ahead-route-unconfirmed"),
+        new("web-camp-ahead-previous-route-kept", "camp-ahead-previous-route-kept"),
+        new("web-camp-ahead-alt", "camp-ahead-alt"),
+        new("web-detour-set", "detour-set"),
+        new("web-detour-set-autopilot-on", "detour-set-autopilot-on"),
+        new("web-detour-set-alt", "detour-set-alt"),
+        new("web-detour-set-retry", "detour-set-retry"),
+        new("web-no-charges", "no-charges"),
+        new("web-not-watching-paused", "not-watching-paused"),
+        new("web-not-watching-offline", "not-watching-offline"),
+        new("web-not-watching-no-pilot", "not-watching-no-pilot"),
+        new("web-not-watching-position-unknown", "not-watching-position-unknown"),
+        new("web-not-watching-unreachable", "not-watching-unreachable"),
+        new("web-muted", "muted"),
         new("web-event", "event"),
-        new("web-event-tackle", "event-tackle"),
-        new("web-offline", "offline"),
+        new("web-event-tackled", "event-tackled"),
         new("web-push-off", "push-off"),
         new("web-push-on", "push-on"),
         new("web-push-blocked", "push-blocked"),
@@ -94,38 +102,24 @@ internal static class WebUiDemo
         {
             var sample = demo["phone"]!.DeepClone();
             var states = demo["phone-states"]!.AsObject();
-            var reported = scenario == "reported";
-            var gateKill = scenario is "tackle" or "tackle-gate-kill";
-            if (scenario == "reroute-stopped") scenario = "reroute";
-            if (scenario == "muted") sample["MutedUntil"] = "@900";
-            if (reported) scenario = "camp";
-            if (scenario == "tackle-gate-kill") scenario = "tackle";
-            if (scenario == "event-tackle") scenario = "reroute-tackle";
-            if (scenario == "reroute-tackle") Overlay(states["reroute"]!.AsObject());
-            if (scenario is not null && states[scenario] is JsonObject changes)
-                Overlay(changes);
-            else if (scenario is not null && demo["phone-combat-cues"]?[scenario] is JsonObject cue)
-            {
-                Overlay(states["tackle"]!.AsObject());
-                Overlay(cue);
-            }
+            if (scenario == "event-tackled") scenario = "tackled";
+            if (scenario is not null && states[scenario] is JsonObject changes) Overlay(changes);
             if (stopped) Overlay(states["stopped"]!.AsObject());
-            if (reported) sample["Route"]!["Gates"]![1] = demo["phone-reported-gate"]!.DeepClone();
-            if (gateKill) sample["Route"]!["Gates"]![3] = demo["phone-kill-gate"]!.DeepClone();
             ResolveTimes(sample, sample["At"]!.GetValue<DateTime>());
             return Results.Json(sample.Deserialize<WebUiEndpoints.PhoneStatus>(WebUiEndpoints.Json), WebUiEndpoints.Json);
 
             void Overlay(JsonObject fields)
             {
                 foreach (var (key, value) in fields)
-                    sample[key] = value?.DeepClone();
+                    sample[key] = key == "Route" && value is JsonValue name
+                        ? demo["phone-routes"]![name.GetValue<string>()]!.DeepClone() : value?.DeepClone();
             }
         }
 
         app.MapGet("/api/status", (string? scenario) => scenario switch
         {
             "pair" => Results.Unauthorized(),
-            "offline" => Results.StatusCode(503),
+            "not-watching-unreachable" => Results.StatusCode(503),
             _ => Demo(scenario)
         });
         app.MapGet("/api/event/{id:guid}", IResult (Guid id) =>
@@ -133,7 +127,8 @@ internal static class WebUiDemo
                 WebUiEndpoints.Json) : Results.NotFound());
         app.MapPost("/api/route/stop", IResult (WebUiEndpoints.RouteStop request) => request.PilotId switch
         {
-            1 when request.RouteId == Guid.Parse("16700000-0000-0000-0000-000000000011") => Demo("reroute", stopped: true),
+            1 when request.RouteId == Guid.Parse("16700000-0000-0000-0000-000000000011") => Demo("detour-set", stopped: true),
+            1 when request.RouteId == Guid.Parse("16700000-0000-0000-0000-000000000015") => Results.StatusCode(503),
             2 when request.RouteId == Guid.Parse("16700000-0000-0000-0000-000000000012") => Demo(null),
             _ => Results.Conflict()
         });
@@ -153,8 +148,8 @@ internal static class WebUiDemo
                 html = html.Replace("id=\"push-bell\"", $"id=\"push-bell\" data-preview=\"{bell}\"");
             var revealSelector = scenario switch
             {
-                "reroute-stopped" => ".stop",
-                "tackle-gate-kill" => ".strip .kill",
+                "detour-set-retry" => ".stop",
+                "tackled-gate-kill" => ".strip .kill",
                 _ => null
             };
             if (revealSelector is not null)
@@ -183,7 +178,7 @@ internal static class WebUiDemo
         });
         app.MapGet("/demo-frame", (string? scenario) => Results.Content(
             "<!doctype html><html><body style=\"margin:0;background:#000\">" +
-            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}{(scenario is "event" or "event-tackle" ? $"#event={DemoEventId:N}" : "")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
+            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}{(scenario is "event" or "event-tackled" ? $"#event={DemoEventId:N}" : "")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
             "</body></html>", "text/html; charset=utf-8"));
         WebUiServer.MapPage(app);
     }
@@ -226,7 +221,7 @@ internal static class WebUiDemo
     internal static int Serve(int minutes)
     {
         var app = Start();
-        Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive&scenario=tackle");
+        Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive&scenario=tackled");
         Console.Out.Flush();
         Thread.Sleep(TimeSpan.FromMinutes(Math.Clamp(minutes, 1, 240)));
         app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();

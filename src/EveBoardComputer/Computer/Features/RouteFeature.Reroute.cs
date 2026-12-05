@@ -95,6 +95,11 @@ public sealed partial class RouteFeature
     internal Task CheckRerouteAsync(CancellationToken ct)
         => Task.WhenAll(ActiveRoutes().Select(route => route.CheckRerouteAsync(ct)));
 
+    internal const string CampAhead = "Camp ahead";
+    internal const string DetourSet = "Detour set";
+    internal static string NoticeTitle(RouteNotice notice)
+        => notice.Title switch { "Rerouted" or "Camp avoided" => DetourSet, "Auto reroute stopped" => notice.Title, _ => CampAhead };
+
     internal const string NotRerouted = "Not rerouted";
     internal const string NextGate = "NEXT GATE";
     internal const string NoSaferRoute = "NO SAFER ROUTE";
@@ -730,10 +735,10 @@ public sealed partial class RouteFeature
                 var text = HoldText(warning, Fix);
                 var now = Now;
                 var until = now.AddSeconds(30);
-                var delivery = new AlertDelivery($"hold:{route.TripId}:{route.Here}:{warning.CampSystem}", 1, decision.Title,
+                var delivery = new AlertDelivery($"hold:{route.TripId}:{route.Here}:{warning.CampSystem}", 1, CampAhead,
                     warning.PilotId, warning.Pilot, warning.Place, now, until < expiry ? until : expiry, expiry,
                     AwayAlerts.Gate, FromSystem: route.Here, NextSystem: route.Systems[route.Index + 1], Source: text);
-                alerts.Add(() => _owner._alerts.Raise(2, "route", text,
+                alerts.Add(() => _owner._alerts.Raise(2, "route", $"{text} {reason}.", speech: text,
                     facts: new(HoldBeforeJump, Payload: warning.Attribution, CharacterId: warning.PilotId), delivery: delivery));
                 return;
             }
@@ -839,7 +844,7 @@ public sealed partial class RouteFeature
                 {
                     SetPinnedWatch(write.Detour.Path, write.Detour.Waypoints, write.Route.SetBy,
                         write.Route.AttributionSource, write.Route.TripId);
-                    WroteWaypoints(started, $"Rerouted around {SystemName(write.Position, write.Signal.System)}.");
+                    WroteWaypoints(started, $"{DetourSet} around {write.Warning.CampSystem}.");
                     _pendingFork = null;
                     write.Incident.Attempted = true;
                     _avoidedCamp = write.Warning with { Title = "Camp avoided", Detail = null };
@@ -1043,7 +1048,7 @@ public sealed partial class RouteFeature
 
         private void Announce(RouteNotice notice, string rule)
         {
-            var text = string.Join(" · ", new[] { notice.Title, notice.Pilot, notice.Place, notice.Reason, notice.Detail }.OfType<string>());
+            var text = string.Join(" · ", new[] { NoticeTitle(notice), notice.Pilot, notice.Place, notice.Reason, notice.Detail }.OfType<string>());
             _owner._alerts.Raise(2, "route", text, facts: new AlertFacts(rule, Subject: notice.Place,
                 Payload: notice, CharacterId: notice.PilotId));
         }
