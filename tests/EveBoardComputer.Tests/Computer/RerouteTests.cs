@@ -2235,7 +2235,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                     "Autopilot disabled - Waypoint reached");
                 test.Route.Step();
                 var stop = Assert.Single(test.Stops());
-                Assert.Contains("Board waypoint", stop.Text);
+                Assert.Contains("board waypoint", stop.Text);
                 Assert.Contains("Disable Autopilot at each Waypoint", stop.Text);
                 Assert.Equal(stop.Text, WebUiEndpoints.StatusForPage(board).Route?.WaypointStop);
                 Assert.Equal(stop.Text, test.Route.View(test.Engine.Pilot.Now)?.WaypointStop);

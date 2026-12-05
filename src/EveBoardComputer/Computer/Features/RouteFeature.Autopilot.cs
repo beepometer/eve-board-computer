@@ -11,7 +11,7 @@ public sealed partial class RouteFeature
     internal const string CampBrakeClear = "route.camp_brake_clear";
 
     internal static string WaypointStopText(string system)
-        => $"Autopilot off at {system}. Board waypoint. Re-engage. Uncheck Disable Autopilot at each Waypoint in EVE.";
+        => "Stopped at a board waypoint. In EVE, turn off Disable Autopilot at each Waypoint.";
 
     internal bool ObserveAutopilot(long pilotId, bool engaged, bool waypointReached, DateTime at)
         => RouteFor(pilotId).ObserveAutopilot(engaged, waypointReached, at);

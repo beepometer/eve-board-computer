@@ -44,7 +44,7 @@
         "JumpsLeft": 4,
         "Passed": 3,
         "AutopilotOff": true,
-        "WaypointStop": "Autopilot off at Tierijev. Board waypoint. Re-engage. Uncheck Disable Autopilot at each Waypoint in EVE.",
+        "WaypointStop": "Stopped at a board waypoint. In EVE, turn off Disable Autopilot at each Waypoint.",
         "Gates": [
           {"System": "Chantrousse", "State": "no_kills", "Checked": true},
           {"System": "Ourapheh", "State": "no_kills", "Checked": true},
