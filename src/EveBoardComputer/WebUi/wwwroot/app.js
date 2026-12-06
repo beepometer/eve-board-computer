@@ -126,7 +126,7 @@ function connectEvents() {
 
 const bannerStyles = new Map([
   ["Tackled", "tackle"], ["Under fire", "fire"], ["Camp ahead", "camp"],
-  ["Detour set", "detour"], ["No charges", "charges"], ["Not watching", "unavailable"]
+  ["Detour set", "detour"], ["Arrived", "detour"], ["No charges", "charges"], ["Not watching", "unavailable"]
 ]);
 const routeState = {
   off_route: "Off route", paused: "Route watch paused", pending: "Awaiting position",
@@ -247,7 +247,8 @@ function banner(cue, stop, compact, followed) {
   const line = join(pilot, cue.Text);
   const style = bannerStyles.get(cue.Title);
   return h("section", { class: "cue " + style + (compact ? " compact-cue" : "") },
-    h("div", { class: "cue-head" }, compact ? null : mark(style), h(compact ? "h2" : "h1", {}, cue.Title)),
+    h("div", { class: "cue-head" }, compact ? null : mark(cue.Title === "Arrived" ? "space" : style),
+      h(compact ? "h2" : "h1", {}, cue.Title)),
     line ? h("p", { class: "cue-text" }, line) : null,
     cue.Instruction ? h("p", {}, cue.Instruction) : null,
     cue.HullSeconds != null ? h("p", { class: "countdown" }, `Hull gone in ${cue.HullSeconds} s`) : null,

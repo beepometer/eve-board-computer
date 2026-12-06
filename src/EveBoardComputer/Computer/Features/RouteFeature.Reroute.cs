@@ -115,6 +115,8 @@ public sealed partial class RouteFeature
     internal const string PilotOffline = "PILOT OFFLINE";
     internal const string PositionUnknown = "POSITION UNKNOWN";
     internal const string WaypointAccess = "WAYPOINT ACCESS";
+    internal const string StaleCamp = "CAMP EVIDENCE OLD";
+    internal const string UnconfirmedCamp = "CAMP UNCONFIRMED";
 
     private async Task<EsiPage<List<SystemKills>>?> ReadHourlyKillsAsync(CancellationToken ct)
     {
@@ -153,6 +155,8 @@ public sealed partial class RouteFeature
         private RouteNotice? _routeChange;
         private DateTime _changeUntil;
         private Evaluation? _evaluation;
+        private Evaluation? _advisoryEvaluation;
+        private (RouteWatch.State Route, bool FreeToReroute, RouteNotice Notice)? _detourAdvisory;
         private (Guid Trip, long Camp, long Other, long Fork)? _pendingFork;
 #if DEBUG
         private (Guid TripId, Signal Evidence)? _debugCamp;
@@ -167,7 +171,8 @@ public sealed partial class RouteFeature
             _autoStopped = _stopSaved = false;
             _routeWarning = _routeChange = _avoidedCamp = _restoredWarning = null;
             _warningRoute = null;
-            _evaluation = null;
+            _evaluation = _advisoryEvaluation = null;
+            _detourAdvisory = null;
 #if DEBUG
             _debugCamp = null;
 #endif
@@ -610,17 +615,15 @@ public sealed partial class RouteFeature
             _pendingFork = null;
             _routeWarning = null;
             _warningRoute = null;
+            _detourAdvisory = null;
             var now = Now;
             FollowMoves(now, fix);
             if (fix.Who is not { } pilot || Watch.Current is not { } route
                 || State(fix, route) != "watching" || fix.Sde is not { } sde || !MapMatchesArchive(sde)) return default;
 
-            var legs = RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft);
+            var legs = RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft).ToArray();
             var historyRevision = _owner._killfeed.RouteHistoryRevision;
-            var signals = _owner._killfeed.RouteCamps(legs, sde, now, forActions: true)
-                .Where(camp => sde.GateDestinations.ContainsKey(camp.GateId))
-                .Select(camp => new Signal(camp.SystemId, sde.GateDestinations[camp.GateId], RouteService.CampRank(camp),
-                    camp.LastKill, camp.Received, camp.Cyno, camp.CynoOnly, camp.Established)).ToList();
+            var signals = RouteSignals(legs, sde, now, forActions: true);
 #if DEBUG
             ReadDebugCamp(pilot.CharacterId, route, now);
             var simulated = _debugCamp is { } injected && injected.TripId == route.TripId && now - injected.Evidence.At < CampFreshness
@@ -685,18 +688,12 @@ public sealed partial class RouteFeature
                         reason = AlreadyRerouted;
                     else if (incident.Failures >= MaxWriteFailures || now < incident.RetryAt)
                         reason = WaypointAccess;
-                    else if (PlanDiversion(route, sde, path, [.. signals],
-                        chat, crossing, lockedExit, atFork || FreeToReroute(fix, now) || crossing == 1 || beforeLowSec, maxExtraJumps)
+                    else if (PlanDiversion(route, sde, path, [.. signals], chat, crossing, lockedExit,
+                        atFork || FreeToReroute(fix, now) || crossing == 1 || beforeLowSec, maxExtraJumps, ref _evaluation)
                         is not { Detour: { } detour } plan)
                         reason = NoSaferRoute;
-                    else if (SameQueue(fix, detour.Waypoints.Select(point => point.Id)))
-                        reason = NoSaferRoute;
-                    else if (!detour.WithinSecurityLimit)
-                    {
-                        reason = AddsLowSec;
-                        var detail = WithSecurity($"Detour {detour.ExtraJumps:+0;-0;+0}", detour.Security);
-                        warning = warning with { Detail = $"{warning.Detail} · {detail}" };
-                    }
+                    else if (DetourBlocker(fix, detour, ref warning) is { } blocked)
+                        reason = blocked;
                     else
                     {
                         var covered = false;
@@ -754,7 +751,66 @@ public sealed partial class RouteFeature
                     MarkNotRerouted(warning, incident, reason, alerts);
                 if (crossing == 1 || !incident.Attempted) break;
             }
+            if (_owner._settings.Current.AutoReroute)
+                AssessDetourAdvisory(fix, route, sde, legs, path, signals, bySide, chat, now, maxExtraJumps, beforeLowSec);
             return default;
+        }
+
+        private List<Signal> RouteSignals(RouteWatch.Leg[] legs, SdeLite sde, DateTime now, bool forActions)
+            => _owner._killfeed.RouteCamps(legs, sde, now, forActions)
+                .Where(camp => sde.GateDestinations.ContainsKey(camp.GateId))
+                .Select(camp => new Signal(camp.SystemId, sde.GateDestinations[camp.GateId], RouteService.CampRank(camp),
+                    camp.LastKill, camp.Received, camp.Cyno, camp.CynoOnly, camp.Established)).ToList();
+
+        // Displayed evidence can outlast the action window. Explain the planner's constraints
+        // for that crossing without admitting the evidence to waypoint writes or braking.
+        private void AssessDetourAdvisory(PilotFix fix, RouteWatch.State route, SdeLite sde, RouteWatch.Leg[] legs,
+            List<long> path, List<Signal> signals, ILookup<(long, long), Signal> actionable,
+            List<ChatIntelFeature.GateIntel> chat, DateTime now, int limit, bool beforeLowSec)
+        {
+            var displayed = RouteSignals(legs, sde, now, forActions: false).Where(signal => signal.Rank >= 2)
+                .ToLookup(signal => (signal.System, signal.Other));
+            for (var crossing = 1; crossing < path.Count; crossing++)
+            {
+                var from = path[crossing - 1];
+                var to = path[crossing];
+                if (displayed[(from, to)].Concat(displayed[(to, from)])
+                    .MaxBy(signal => (signal.Rank, signal.At)) is not { } camp) continue;
+                if (actionable[(from, to)].Any() || actionable[(to, from)].Any()) return;
+
+                var free = FreeToReroute(fix, now);
+                var pilot = fix.Who!;
+                var notice = new RouteNotice(pilot.CharacterId, pilot.Name, NotRerouted, Crossing: crossing,
+                    CampSystem: SystemName(fix, to), EvidenceAt: camp.At);
+                var reason = Blocker(fix, route, crossing, now);
+                if (reason is null)
+                {
+                    var plan = PlanDiversion(route, sde, path, [.. signals, camp], chat, crossing, fix.ZarzakhLock?.ExitSystem,
+                        free || crossing == 1 || beforeLowSec, limit, ref _advisoryEvaluation);
+                    reason = DetourBlocker(fix, plan.Detour, ref notice);
+                    if (reason is null && plan.Detour is { } detour && detour.ExtraJumps > limit)
+                    {
+                        reason = DetourLimit;
+                        notice = notice with { ExtraJumps = detour.ExtraJumps };
+                    }
+                }
+                _detourAdvisory = (route, free, notice with { Reason = reason
+                    ?? (camp.Rank == 3 && Expiry(camp) <= now ? StaleCamp : UnconfirmedCamp) });
+                return;
+            }
+        }
+
+        private RouteNotice? DetourAdvisory(RouteWatch.State? route, PilotFix fix)
+            => _owner._settings.Current.AutoReroute && _detourAdvisory is { } advisory && advisory.Route == route
+                && advisory.FreeToReroute == FreeToReroute(fix, Now) ? advisory.Notice : null;
+
+        private string? DetourBlocker(PilotFix fix, RouteService.Diversion? detour, ref RouteNotice warning)
+        {
+            if (detour is null || SameQueue(fix, detour.Waypoints.Select(point => point.Id))) return NoSaferRoute;
+            if (detour.WithinSecurityLimit) return null;
+            var detail = WithSecurity($"Detour {detour.ExtraJumps:+0;-0;+0}", detour.Security);
+            warning = warning with { Detail = $"{warning.Detail} · {detail}" };
+            return AddsLowSec;
         }
 
         private static DateTime Expiry(Signal signal)
@@ -897,17 +953,18 @@ public sealed partial class RouteFeature
         }
 
         private Evaluation PlanDiversion(RouteWatch.State route, SdeLite sde, List<long> path,
-            List<Signal> signals, List<ChatIntelFeature.GateIntel> chat, int crossing, long? lockedExit, bool allowNextGate, int maxExtraJumps)
+            List<Signal> signals, List<ChatIntelFeature.GateIntel> chat, int crossing, long? lockedExit, bool allowNextGate,
+            int maxExtraJumps, ref Evaluation? cached)
         {
             signals.AddRange(chat.Select(report => new Signal(report.System, report.Other, 3, report.At, report.Observed)));
-            if (_evaluation is { } previous && previous.Route == route && previous.Map == sde
+            if (cached is { } previous && previous.Route == route && previous.Map == sde
                 && previous.Crossing == crossing && previous.LockedExit == lockedExit && previous.AllowNextGate == allowNextGate
                 && previous.MaxExtraJumps == maxExtraJumps && previous.Evidence.SequenceEqual(signals)) return previous;
             var gates = signals.GroupBy(s => (s.System, s.Other)).ToDictionary(g => g.Key, g => g.Max(s => s.Rank));
             var candidateSystems = new HashSet<long>();
             var detour = RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit, candidateSystems,
                 allowNextGate: allowNextGate, maxExtraJumps: maxExtraJumps);
-            return _evaluation = new(route, sde, signals, crossing, lockedExit, allowNextGate, maxExtraJumps, detour, candidateSystems, gates);
+            return cached = new(route, sde, signals, crossing, lockedExit, allowNextGate, maxExtraJumps, detour, candidateSystems, gates);
         }
 
         private RouteService.Diversion? FindCoveredDiversion(Evaluation plan, List<long> path, Func<IEnumerable<long>, bool> covers)
@@ -1048,6 +1105,7 @@ public sealed partial class RouteFeature
             _watchOnly = false;
             _ended = _endedReason = null;
             _announceWatchEnd = false;
+            _arrival = null;
             _failure = null;
             LeadTime?.Reset();
 

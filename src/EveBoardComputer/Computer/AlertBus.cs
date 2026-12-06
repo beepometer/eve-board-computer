@@ -134,7 +134,7 @@ public sealed class AlertBus
                 Deliver("journal", kind, () => _journal.Append(alert));
                 if (delivery is not null)
                     _incidents[delivery.Incident] = (alert, delivery.IncidentUntil);
-                if (interrupt && delivery is { } live
+                if (interrupt && delivery is { VoiceOnly: false } live
                     && (_live.GetValueOrDefault(live.PilotId)?.Delivery is not { NextSystem: null } combat || !combat.Fresh(now)
                         || live.NextSystem is null && live.Stage >= combat.Stage))
                     _live[live.PilotId] = alert;
@@ -150,12 +150,12 @@ public sealed class AlertBus
             Deliver("speech", kind, () => _speech.Enqueue(new SpeechArbiter.Item(alert.Speech ?? text, 2, kind, alert.Delivery!.Observed)
             {
                 Expires = alert.Delivery.Expires,
-                IsCurrent = (alert.Delivery.NextSystem is not null || alert.RuleId == RouteFeature.AutopilotStopped)
+                IsCurrent = (alert.Delivery.VoiceOnly || alert.Delivery.NextSystem is not null || alert.RuleId == RouteFeature.AutopilotStopped)
                     && CanDispatchAlert is { } check ? () => check(alert) : null,
                 IsCurrentAtPlayback = kind == "combat" && CanDispatchAlert is { } checkCombat ? () => checkCombat(alert) : null
             }));
         Publish(Raised, alert);
-        if (interrupt) Publish(Interrupt, alert);
+        if (interrupt && alert.Delivery is { VoiceOnly: false }) Publish(Interrupt, alert);
         if (alert.Delivery is { Away: not AwayAlerts.None } && !_speech.AlertsMuted)
             Publish(OfferPush, alert);
         return alert;
