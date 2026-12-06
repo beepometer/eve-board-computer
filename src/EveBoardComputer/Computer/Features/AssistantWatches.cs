@@ -187,11 +187,17 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
 
     private IEnumerable<Signal> Signals(PilotFix fix, DateTime now)
     {
-        if (settings.Current.Killfeed)
-            foreach (var camp in killfeed.Threats.Camps(now))
-                if (RouteService.CampRank(camp) == 3 && Fresh(camp.LastKill, now)
-                    && fix.Sde!.GateDestinations.TryGetValue(camp.GateId, out var other))
-                    yield return new(camp.SystemId, other, "Likely camp", "Killmails", camp.LastKill, camp.Probability);
+        if (settings.Current.Killfeed && fix.Sde is { } map)
+        {
+            var legs = routes.WatchFor(fix).Current is { } route
+                ? RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft) : [];
+            foreach (var verdict in killfeed.RouteCamps(legs, map, now))
+            {
+                var camp = verdict.Evidence;
+                if (verdict.Actionable && Fresh(camp.LastKill, now) && map.GateDestinations.TryGetValue(camp.GateId, out var other))
+                    yield return new(camp.SystemId, other, "Likely camp", GateReport.CampSource(camp), camp.LastKill, camp.Probability);
+            }
+        }
         foreach (var report in chat.Gates(fix.Who!.CharacterId, now))
             if (report.Hostile && Fresh(report.At, now))
                 yield return new(report.System, report.Other, "Hostiles reported", report.Channel, report.At);

@@ -28,7 +28,7 @@ public sealed record PilotFix(StoredCharacter? Who, long SystemId, bool Online, 
     internal bool HasCurrentPosition(DateTime now) => Online && HasOnlineEvidence(now) && HasPositionEvidence(now, maxAgeSeconds: 45);
 
     // The location poll runs every 10 seconds and defers to a log jump for 30 seconds.
-    internal bool HasPhonePosition(DateTime now) => HasPositionEvidence(now)
+    internal bool HasTravelPosition(DateTime now) => HasPositionEvidence(now)
         || PositionFromLog && Docked == false && HasCurrentPosition(now);
 
     internal bool ConfirmedDocked(DateTime now) => Online && HasOnlineEvidence(now) && HasPositionEvidence(now) && Docked == true

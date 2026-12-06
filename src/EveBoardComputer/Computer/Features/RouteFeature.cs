@@ -65,10 +65,10 @@ public sealed partial class RouteFeature : IBoardFeature
             var fix = _pilot.FixFor(report.Pilot);
             if (fix.Who?.CharacterId == report.Pilot) RouteFor(fix).RecordChatWarning(report, alert, fix);
         };
-        killfeed.WarnRouteCamp = (camp, id) =>
+        killfeed.WarnRouteCamp = (system, gate, id) =>
         {
             var fix = _pilot.FixFor(id);
-            return fix.Who?.CharacterId == id && RouteFor(fix).WarnCampOnRoute(camp, fix);
+            return fix.Who?.CharacterId == id && RouteFor(fix).WarnCampOnRoute(system, gate, fix);
         };
         killfeed.BackfillRouteSystems = () => ActiveRoutes().SelectMany(route => route.BackfillRouteSystems()).ToArray();
         killfeed.DetourCoverageSystems = () => ActiveRoutes().SelectMany(route => route.DetourCoverageSystems()).ToArray();
@@ -108,7 +108,8 @@ public sealed partial class RouteFeature : IBoardFeature
         => RouteFor(fix).View(fix, wholeRoute ? int.MaxValue : ImmediateCoverageCrossings);
     internal PhoneWatch PhoneRoute(PilotFix fix, WatchMatch? match = null) => RouteFor(fix).PhoneRoute(fix, match);
     internal bool IsCoverageWarningCurrent(PilotFix fix, AlertDelivery delivery) => RouteFor(fix).IsCoverageWarningCurrent(fix, delivery);
-    internal bool IsFarCampCurrent(PilotFix fix, AlertDelivery delivery) => RouteFor(fix).IsFarCampCurrent(fix, delivery);
+    internal bool IsCampWarningCurrent(PilotFix fix, AlertDelivery delivery, bool hold)
+        => RouteFor(fix).IsCampWarningCurrent(fix, delivery, hold);
     internal bool IsArrivalCurrent(PilotFix fix, AlertDelivery delivery) => RouteFor(fix).IsArrivalCurrent(fix, delivery);
 
     public async Task RunAsync(CancellationToken stop)
@@ -176,13 +177,15 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             var reports = byCrossing[index + 1];
             var camp = reports.Where(report => report.IndicatesCamp)
-                .OrderByDescending(report => warning?.Crossing == index + 1 && report.Side == warning.CampSide)
-                .ThenByDescending(report => report.Kind == "likely_camp")
+                .OrderByDescending(report => report.ActionableCamp)
+                .ThenByDescending(report => warning?.Crossing == index + 1 && report.Side == warning.CampSide)
                 .ThenByDescending(report => report.At).FirstOrDefault();
-            if (camp is not null)
+            if (camp is { ActionableCamp: true })
                 return new GateCrossing(system, "camp", Report: camp);
             if (warning?.Crossing == index + 1 && warning.CampSide is not null)
                 return new GateCrossing(system, "camp");
+            if (camp is not null)
+                return new GateCrossing(system, "camp", Report: camp);
             if (reports.Where(report => report.Kind == "gate_kill").MaxBy(report => report.At) is { } kill)
                 return new GateCrossing(system, "kill", Report: kill);
             var covered = index < route.Checked.Length && route.Checked[index];
@@ -191,7 +194,7 @@ public sealed partial class RouteFeature : IBoardFeature
     }
 
     internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, int? WatchCrossing, string? WatchSystem, RouteControl? Control,
-        bool AutopilotOff, bool ResumeAutopilot, bool ArrivedInSpace, RouteNotice? DetourAdvisory);
+        bool AutopilotOff, bool ResumeAutopilot, bool ArrivedInSpace, RouteNotice? DetourAdvisory, CampBrakeStatus BrakeStatus);
     internal sealed record RouteControl(long PilotId, string Pilot, string Destination, Guid? StopRouteId, bool Stopped,
         int? ExtraJumps = null);
 
@@ -423,7 +426,7 @@ public sealed partial class RouteFeature : IBoardFeature
             {
                 var now = Now;
                 FollowMovesForRead(now, fix);
-                if (!fix.HasPhonePosition(now)) fix = fix with { SystemId = 0 };
+                if (!fix.HasTravelPosition(now)) fix = fix with { SystemId = 0 };
                 int? crossing = null;
                 string? system = null;
                 if (match is not null && Watch.Current is { } route)
@@ -440,10 +443,11 @@ public sealed partial class RouteFeature : IBoardFeature
                 var autopilotOff = !fix.ConfirmedDocked(now) && AutopilotIs(fix, engaged: false);
                 var brakeCleared = _campBrake is { Succeeded: true, Cleared: true, Resumed: false } brake
                     && brake.OnApproach(fix, current) && HasBrakeCoverage(brake, now);
-                var reroute = RerouteViewLocked(fix);
-                return new(View(fix, int.MaxValue, phone: true), reroute, crossing, system,
+                var view = View(fix, int.MaxValue, phone: true);
+                var reroute = RerouteViewLocked(fix, view?.Reports);
+                return new(view, reroute, crossing, system,
                     PhoneRouteControl(fix), autopilotOff, StopOnRoute(fix, current) || brakeCleared,
-                    CurrentArrival(fix, now) is not null, DetourAdvisory(current, fix));
+                    CurrentArrival(fix, now) is not null, DetourAdvisory(current, fix), NextGateBrakeStatus(fix, current, reroute?.Warning, now));
             }
         }
 
@@ -627,13 +631,13 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             var threats = _owner._killfeed.Threats;
             var legs = RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft).ToList();
-            var camps = _owner._killfeed.RouteCamps(legs, sde, now).ToLookup(camp => camp.SystemId);
+            var camps = _owner._killfeed.RouteCamps(legs, sde, now).ToLookup(camp => camp.Evidence.SystemId);
             var kills = threats.Recent(now - TimeSpan.FromMinutes(20));
             foreach (var leg in legs)
             {
                 bool OnPath(long gate) => leg.Side(sde, gate) is not null;
                 var nearby = leg.Jumps <= ImmediateCoverageCrossings;
-                var legCamps = camps[leg.System].Where(c => c.Probability >= 0.5 && OnPath(c.GateId)).ToList();
+                var legCamps = camps[leg.System].Where(c => c.IsCamp && OnPath(c.Evidence.GateId)).ToList();
                 foreach (var camp in legCamps)
                     WarnCamp(camp, leg, sde, fix, route);
 
@@ -646,12 +650,12 @@ public sealed partial class RouteFeature : IBoardFeature
                     .GroupBy(k => k.GateId!.Value);
                 foreach (var onGate in gateKills)
                 {
-                    if (legCamps.Any(c => c.GateId == onGate.Key)) continue;
+                    if (legCamps.Any(c => c.Evidence.GateId == onGate.Key)) continue;
                     var last = onGate.Last();
                     var gate = _owner._killfeed.GateName(last.GateId!.Value);
                     var side = leg.Side(sde, onGate.Key);
                     var minutes = Math.Max(0, (int)Math.Round((now - last.Time).TotalMinutes));
-                    var p = camps[leg.System].FirstOrDefault(c => c.GateId == last.GateId)?.Probability;
+                    var p = camps[leg.System].FirstOrDefault(c => c.Evidence.GateId == last.GateId)?.Evidence.Probability;
                     var alert = _owner._alerts.Raise(1, "intel",
                         $"Gate kill on {gate} in {system}, {ahead} ahead on your route: {last.Victim} {minutes} minutes ago by {last.Attackers.Count} pilots (your {side} gate).",
                         $"Gate kill on {gate} in {system}, {ahead} ahead.",
@@ -737,7 +741,7 @@ public sealed partial class RouteFeature : IBoardFeature
 
         private Arrival? CurrentArrival(PilotFix fix, DateTime now)
             => _arrival is { } arrival && fix.Who?.GrantId == arrival.Grant && fix.SystemId == arrival.System
-                && fix.Docked == false && fix.Online && fix.HasOnlineEvidence(now) && fix.HasPhonePosition(now)
+                && fix.Docked == false && fix.Online && fix.HasOnlineEvidence(now) && fix.HasTravelPosition(now)
                 && now >= arrival.At && now - arrival.At < ArrivalLifetime
                 && _owner._settings.Current is { Enabled: true, Killfeed: true } ? arrival : null;
 
@@ -789,7 +793,7 @@ public sealed partial class RouteFeature : IBoardFeature
             if (route.Pinned || route.WatchOnly) SaveRoute(fix.Who?.CharacterId);
         }
 
-        internal bool WarnCampOnRoute(ThreatField.Camp camp, PilotFix fix)
+        internal bool WarnCampOnRoute(long system, long gate, PilotFix fix)
         {
             RouteWatch.State? route;
             lock (_routeGate)
@@ -799,16 +803,19 @@ public sealed partial class RouteFeature : IBoardFeature
                 if (route is null || State(fix, route) != "watching") return false;
             }
             if (fix.Sde is not { } sde) return false;
-            var leg = RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft)
-                .FirstOrDefault(l => l.System == camp.SystemId && l.Side(sde, camp.GateId) is not null);
-            return leg is not null && WarnCamp(camp, leg, sde, fix, route);
+            var legs = RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft).ToArray();
+            var leg = legs.FirstOrDefault(l => l.System == system && l.Side(sde, gate) is not null);
+            if (leg is null) return false;
+            var camp = _owner._killfeed.RouteCamps(legs, sde, Now)
+                .FirstOrDefault(camp => camp.Evidence.GateId == gate && camp.Evidence.SystemId == leg.System && camp.IsCamp);
+            return camp is not null && WarnCamp(camp, leg, sde, fix, route);
         }
 
-        private AlertDelivery? NextGateDelivery(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde, PilotFix fix, RouteWatch.State route)
+        private AlertDelivery? NextGateDelivery(RouteCamp verdict, RouteWatch.Leg leg, SdeLite sde, PilotFix fix, RouteWatch.State route)
         {
             var now = Now;
-            var end = camp.LastKill.AddMinutes(5);
-            if (camp.Probability < 0.7 || camp.LastKill > now || end <= now || !fix.HasCurrentPosition(now)
+            var camp = verdict.Evidence;
+            if (!verdict.Actionable || !fix.HasCurrentPosition(now)
                 || fix.Who is not { } pilot || route.JumpsLeft == 0)
                 return null;
 
@@ -818,19 +825,19 @@ public sealed partial class RouteFeature : IBoardFeature
                 || leg.Jumps == 1 && leg.System == next && leg.Prev == fix.SystemId && side == "arrival"))
                 return null;
 
-            var smartbombs = camp.Smartbombs && _owner._killfeed.Threats.Recent(now.AddMinutes(-5)).Any(k =>
-                k.GateId == camp.GateId && k.Time <= now && k.Attackers.Any(a => a.Smartbomb));
+            var smartbombs = camp.Smartbombs;
             var place = $"{_owner._killfeed.GateName(camp.GateId)} · {sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString()}";
             var expires = now.AddSeconds(30);
             return new($"gate:{pilot.CharacterId}:{camp.GateId}", smartbombs ? 2 : 1,
                 CampAhead, pilot.CharacterId, pilot.Name, place,
-                camp.LastKill, end < expires ? end : expires, end, AwayAlerts.Gate, FromSystem: fix.SystemId, NextSystem: next,
+                camp.LastKill, verdict.Until < expires ? verdict.Until : expires, verdict.Until, AwayAlerts.Gate, FromSystem: fix.SystemId, NextSystem: next,
                 Source: smartbombs ? "Smartbomb kills" : null);
         }
 
-        private bool WarnCamp(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde, PilotFix fix, RouteWatch.State route)
+        private bool WarnCamp(RouteCamp verdict, RouteWatch.Leg leg, SdeLite sde, PilotFix fix, RouteWatch.State route)
         {
-            var delivery = NextGateDelivery(camp, leg, sde, fix, route);
+            var camp = verdict.Evidence;
+            var delivery = NextGateDelivery(verdict, leg, sde, fix, route);
             if (leg.Jumps == 0 && delivery is null) return false;
             var gate = _owner._killfeed.GateName(camp.GateId);
             var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
@@ -839,19 +846,19 @@ public sealed partial class RouteFeature : IBoardFeature
             var ahead = crossing switch { 1 when leg.Jumps == 0 => "before the jump", 1 => "one jump ahead",
                 2 => "two jumps ahead", 3 => "three jumps ahead", _ => $"{crossing} jumps ahead" };
             var stage = crossing == 1 ? "next" : "ahead";
-            var warning = camp.Probability >= 0.7 ? CampAhead : "Possible camp";
+            var warning = verdict.Actionable ? CampAhead : "Possible camp";
             if (crossing > 1 && fix.HasCurrentPosition(Now) && fix.Who is { } pilot)
             {
                 var now = Now;
                 delivery = new($"route-camp:{route.TripId:N}:{camp.GateId}", 1, CampAhead,
-                    pilot.CharacterId, pilot.Name, $"{gate} · {system}", now, now.AddSeconds(15), now.AddMinutes(45),
+                    pilot.CharacterId, pilot.Name, $"{gate} · {system}", now, now.AddSeconds(15), verdict.Until,
                     FromSystem: route.Systems[route.Index + crossing - 1], NextSystem: route.Systems[route.Index + crossing])
                     { VoiceOnly = true };
             }
-            var alert = _owner._alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
-                $"Camp {(camp.Probability >= 0.7 ? "likely" : "possible")} on {gate} in {system}, {ahead} on your route (your {side} gate): {camp.Reasons}.",
+            var alert = _owner._alerts.Raise(verdict.Actionable && leg.Jumps <= 2 ? 2 : 1, "intel",
+                $"Camp {(verdict.Actionable ? "likely" : "possible")} on {gate} in {system}, {ahead} on your route (your {side} gate): {camp.Reasons}.",
                 $"{warning} on {gate} in {system}, {ahead}." + (delivery?.Stage == 2 ? " Smartbomb kills." : ""),
-                key: $"route-camp:{camp.GateId}:{stage}:{camp.Probability >= 0.7}", cooldown: TimeSpan.FromMinutes(20),
+                key: $"route-camp:{camp.GateId}:{stage}:{verdict.Actionable}", cooldown: TimeSpan.FromMinutes(20),
                 facts: new AlertFacts(CampWarning, camp.Probability, leg.System, gate,
                     new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
                         last_kill = camp.LastKill, smartbombs = camp.Smartbombs, route = route.Source,
@@ -860,16 +867,31 @@ public sealed partial class RouteFeature : IBoardFeature
             return alert is not null;
         }
 
-        internal bool IsFarCampCurrent(PilotFix fix, AlertDelivery delivery)
+        internal bool IsCampWarningCurrent(PilotFix fix, AlertDelivery delivery, bool hold)
         {
             lock (_routeGate)
             {
                 var now = Now;
                 FollowMovesForRead(now, fix);
-                return Watch.Current is { } route && State(fix, route) == "watching" && fix.HasCurrentPosition(now)
-                    && delivery.Incident.StartsWith($"route-camp:{route.TripId:N}:", StringComparison.Ordinal)
-                    && route.Systems.Skip(route.Index + 1).Zip(route.Systems.Skip(route.Index + 2))
-                        .Any(edge => edge.First == delivery.FromSystem && edge.Second == delivery.NextSystem);
+                if (Watch.Current is not { } route || State(fix, route) != "watching" || !fix.HasCurrentPosition(now)
+                    || fix.Sde is not { } sde) return false;
+                var index = route.Index + (delivery.VoiceOnly ? 1 : 0);
+                for (; index < route.Systems.Count - 1; index++)
+                {
+                    if (route.Systems[index] == delivery.FromSystem && route.Systems[index + 1] == delivery.NextSystem)
+                    {
+                        if (hold) return HasActionableCamp(fix, route, 1, now);
+                        var legs = RouteWatch.TravelLegs(route.Systems, index, 1).ToArray();
+                        return _owner._killfeed.RouteCamps(legs, sde, now).Any(verdict =>
+                            (delivery.VoiceOnly ? verdict.IsCamp : verdict.Actionable)
+                            && legs.Any(leg => leg.System == verdict.Evidence.SystemId && leg.Side(sde, verdict.Evidence.GateId) is not null)
+                            && delivery.Incident == (delivery.VoiceOnly
+                                ? $"route-camp:{route.TripId:N}:{verdict.Evidence.GateId}"
+                                : $"gate:{delivery.PilotId}:{verdict.Evidence.GateId}"));
+                    }
+                    if (!delivery.VoiceOnly) return false;
+                }
+                return false;
             }
         }
     }

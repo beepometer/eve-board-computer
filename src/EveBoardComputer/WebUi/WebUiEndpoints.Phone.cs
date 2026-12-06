@@ -49,7 +49,7 @@ internal static partial class WebUiEndpoints
             route = route with { AutopilotOff = false };
 
         return new(active, enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
-            fix.HasPhonePosition(now) ? fix.SystemName : null, position, cues.FirstOrDefault(), route,
+            fix.HasTravelPosition(now) ? fix.SystemName : null, position, cues.FirstOrDefault(), route,
             cues.Length > 1 ? cues[1..] : null, active && enabled ? watched?.Control : null,
             controls.Length > 0 ? controls : null, computer.AlertsMutedUntil);
     }
@@ -66,7 +66,7 @@ internal static partial class WebUiEndpoints
 
     private static string Position(PilotFix fix, DateTime now) =>
         fix.Who is null ? "no_pilot" : !fix.HasOnlineEvidence(now) ? "unknown" : !fix.Online ? "offline"
-        : !fix.HasPhonePosition(now) ? "unknown" : fix.Docked switch
+        : !fix.HasTravelPosition(now) ? "unknown" : fix.Docked switch
         {
             true when fix.ConfirmedDocked(now) => "docked",
             false => "space",
@@ -113,7 +113,8 @@ internal static partial class WebUiEndpoints
             if (Unavailable(true, true, position) is not null) return;
 
             var camp = RouteCue(state, path, watch?.WatchCrossing, watch?.WatchSystem, watch?.ResumeAutopilot == true,
-                computer.Config.AutoReroute, watch?.DetourAdvisory, watch?.View?.WatchOnly == true);
+                computer.Config.AutoReroute, watch?.DetourAdvisory, watch?.View?.WatchOnly == true,
+                watch?.BrakeStatus ?? RouteFeature.CampBrakeStatus.Manual);
             Add(camp);
             if (path?.State == "watching")
                 Add(DetourCue(state, camp is null && path.WaypointStop is null
@@ -158,15 +159,21 @@ internal static partial class WebUiEndpoints
 
     internal static Cue? RouteCue(RouteFeature.RerouteState? reroute, Route? route, int? matchCrossing = null,
         string? matchSystem = null, bool autopilotStopped = false, bool autoReroute = false,
-        RouteFeature.RouteNotice? advisory = null, bool watchOnly = false)
+        RouteFeature.RouteNotice? advisory = null, bool watchOnly = false,
+        RouteFeature.CampBrakeStatus brakeStatus = RouteFeature.CampBrakeStatus.Manual)
     {
         if (reroute?.Warning is { AutopilotOn: true } resumed)
             return Camp(resumed.CampSystem, resumed.Crossing, Hold("Autopilot on. Hold.", resumed), resumed.Attribution);
         if (reroute?.Warning is { Braked: true } brake)
             return Camp(brake.CampSystem, brake.Crossing, Hold("Autopilot stopped. Hold.", brake), brake.Attribution);
         if (reroute?.Change is { Title: "Reroute failed" } failure)
-            return Camp(failure.CampSystem, failure.Crossing, failure.Detail == "Waypoints restored"
-                ? "Route change failed. Previous route kept." : "Route change failed. Check your route in EVE.", failure.Attribution);
+        {
+            var instruction = failure.Detail == "Waypoints restored"
+                ? "Route change failed. Previous route kept." : "Route change failed. Check your route in EVE.";
+            if (failure.Crossing == 1 && brakeStatus != RouteFeature.CampBrakeStatus.Manual)
+                instruction = $"Stop autopilot. {instruction}";
+            return Camp(failure.CampSystem, failure.Crossing, instruction, failure.Attribution);
+        }
 
         var gates = route?.Gates ?? [];
         for (var i = 0; i < gates.Count; i++)
@@ -184,10 +191,17 @@ internal static partial class WebUiEndpoints
         {
             var reason = Reason(warning);
             if (reason is null && autoReroute && warning?.Reason != RouteFeature.NextGate)
-                reason = watchOnly ? "Watch only." : kind == "likely_camp" || warning is not null
+                reason = watchOnly ? "Watch only." : GateReport.IsActionable(kind) || warning is not null
                     ? "Checking detour." : "Camp unconfirmed.";
-            if (crossing != 1) return reason;
-            var hold = autopilotStopped ? "Autopilot stopped. Hold." : "Hold before jumping.";
+            if (crossing != 1 || !GateReport.IsActionable(kind)) return reason;
+            var hold = brakeStatus switch
+            {
+                RouteFeature.CampBrakeStatus.Pending => "Checking camp response.",
+                RouteFeature.CampBrakeStatus.Applying => "Applying camp brake.",
+                RouteFeature.CampBrakeStatus.Unconfirmed => "Camp brake unconfirmed. Stop autopilot.",
+                RouteFeature.CampBrakeStatus.AutopilotOn => "Stop autopilot before jumping.",
+                _ => autopilotStopped ? "Autopilot stopped. Hold." : "Hold before jumping."
+            };
             return Join(hold, autoReroute ? reason : DetourReason(warning));
         }
 
@@ -215,8 +229,8 @@ internal static partial class WebUiEndpoints
             RouteFeature.DetourCoverage => "Detour coverage missing.",
             RouteFeature.DetourLimit when warning.ExtraJumps is { } extra => $"Detour +{extra} {(extra == 1 ? "jump" : "jumps")}, over limit.",
             RouteFeature.NoSaferRoute => "No safer detour.",
+            RouteFeature.CommittedGate => "Detour requires changing the next gate.",
             RouteFeature.AddsLowSec => "Detour adds low-sec or null-sec.",
-            RouteFeature.StaleCamp => "Camp evidence too old.",
             RouteFeature.UnconfirmedCamp => "Camp unconfirmed.",
             _ => null
         };

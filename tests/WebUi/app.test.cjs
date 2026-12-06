@@ -218,7 +218,7 @@ test("only problem gates have rows and kill details expand between the strip and
       { System: "Nourvukaiken", State: "no_kills", Checked: true },
       { System: "Onatoh", State: "unreported" },
       { System: "Kedama", State: "kill",
-        Evidence: { Kind: "gate_kill", System: "Kedama", Gate: "the Tama gate", Side: "departure", At: at } }
+        Evidence: { Kind: "gate_kill", System: "Kedama", Gate: "the Tama gate", Side: "departure", At: at, Kills: 2, SpanMinutes: 6 } }
     ]}
   });
   const route = ui.element("#route");
@@ -234,6 +234,7 @@ test("only problem gates have rows and kill details expand between the strip and
   assert.equal(button.attributes["aria-expanded"], "true");
   assert.equal(popover.hidden, false);
   assert.match(popover.textContent, /Kedama · the Tama gate.*this side of the gate/);
+  assert.match(popover.textContent, /2 observed kills in 6 min/);
   assert.equal(route.children[1].children[1], popover);
   assert.equal(route.children[2].attributes.class, "gate");
   button.listeners.click();
