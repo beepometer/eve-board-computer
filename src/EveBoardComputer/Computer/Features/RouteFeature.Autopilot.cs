@@ -12,6 +12,8 @@ public sealed partial class RouteFeature
     internal const string CampBrakeResumed = "route.camp_brake_resumed";
     internal const string CampBrakeClear = "route.camp_brake_clear";
 
+    internal enum CampBrakeStatus { Manual, AutopilotOn, Pending, Applying, Unconfirmed }
+
     internal static string WaypointStopText(string system)
         => "Stopped at a board waypoint. In EVE, turn off Disable Autopilot at each Waypoint.";
 
@@ -49,6 +51,7 @@ public sealed partial class RouteFeature
             internal string ResumeText => $"{CampAhead} in {System}. Autopilot on. Hold.";
             internal string ResumeIncident => IncidentId + ":resumed";
             internal DateTime StartedAt;
+            internal bool Finished;
             internal bool Succeeded;
             internal bool Cleared;
             internal bool Resumed;
@@ -135,15 +138,29 @@ public sealed partial class RouteFeature
         private bool AutopilotIs(PilotFix fix, bool engaged)
             => _autopilot is { } state && state.Grant == fix.Who?.GrantId && state.Engaged == engaged;
 
-        private bool CanBrake(PilotFix fix, DateTime now)
+        private bool CanBrake(PilotFix fix, RouteWatch.State route, DateTime now)
         {
             var config = _owner._settings.Current;
-            return config.CampBrake && config.Enabled && config.Killfeed && CanSetRoute(fix, now) && fix.Docked != true
-                && AutopilotIs(fix, engaged: true);
+            return config.CampBrake && config.Enabled && config.Killfeed && AutopilotIs(fix, engaged: true)
+                && CanWriteCampApproach(fix, route, now);
         }
+
+        private bool CanWriteCampApproach(PilotFix fix, RouteWatch.State route, DateTime now)
+            => fix.Online && fix.HasOnlineEvidence(now) && fix.HasTravelPosition(now) && fix.Docked != true
+                && HasWaypointAccess(fix, route) && MapMatchesArchive(fix.Sde);
 
         private bool BrakeAttempted(PilotFix fix, RouteWatch.State route)
             => _campBrake is { } brake && brake.OnApproach(fix, route);
+
+        private CampBrakeStatus NextGateBrakeStatus(PilotFix fix, RouteWatch.State? route, RouteNotice? warning, DateTime now)
+        {
+            if (route is not null && _campBrake is { Succeeded: false } brake && brake.OnApproach(fix, route))
+                return !brake.Finished && _writingSince is not null ? CampBrakeStatus.Applying : CampBrakeStatus.Unconfirmed;
+            if (!AutopilotIs(fix, engaged: true)) return CampBrakeStatus.Manual;
+            return route is not null && CanBrake(fix, route, now) && !BrakeAttempted(fix, route)
+                && warning is not { Crossing: 1, Reason: WaypointAccess }
+                ? CampBrakeStatus.Pending : CampBrakeStatus.AutopilotOn;
+        }
 
         private void LogCampBrakeSkipped(RouteWatch.State route, PilotFix fix, string reason)
         {
@@ -164,15 +181,14 @@ public sealed partial class RouteFeature
             lock (_routeGate)
             {
                 var fix = Fix;
-                if (!SameQueueContext(fix) || brake.Warning.CynoOnly && !_owner._killfeed.CynoFallbackAvailable)
+                if (!SameQueueContext(fix))
                 {
-                    LogCampBrakeSkipped(brake.Route, fix, "route or feed changed before the write");
+                    LogCampBrakeSkipped(brake.Route, fix, "waypoint context changed before the write");
                     return;
                 }
-                if (!CanBrake(fix, Now) || brake.Warning.Expires <= Now)
+                if (!CanBrake(fix, brake.Route, Now) || !HasActionableCamp(fix, brake.Route, 1, Now))
                 {
                     LogCampBrakeSkipped(brake.Route, fix, "autopilot or camp eligibility changed before the write");
-                    MarkNotRerouted(brake.Warning, brake.Camp, brake.Reason, alerts);
                     return;
                 }
                 _campBrake = brake;
@@ -188,6 +204,7 @@ public sealed partial class RouteFeature
             {
                 var fix = Fix;
                 var complete = failure is null && sameGrant && StillCurrent(fix);
+                brake.Finished = true;
                 _owner._logger?.LogInformation(
                     "Camp brake {Outcome} at {System} toward {NextSystem}. EVE acknowledged {Written} of {Total} waypoint writes.",
                     complete ? "confirmed" : "unconfirmed", brake.Route.Here, brake.Next, failure?.Written ?? queue.Count, queue.Count);
@@ -218,8 +235,7 @@ public sealed partial class RouteFeature
             bool StillCurrent(PilotFix fix) => _campBrake == brake && SameQueueContext(fix);
 
             bool SameQueueContext(PilotFix fix) => _managedRouteId == brake.RouteId
-                && Watch.Current == brake.Route && SamePosition(brake.Position, fix) && fix.Docked != true
-                && CanSetRoute(fix, Now) && HasWaypointAccess(fix, brake.Route) && MapMatchesArchive(fix.Sde);
+                && Watch.Current == brake.Route && SamePosition(brake.Position, fix) && CanWriteCampApproach(fix, brake.Route, Now);
 
             void Validate()
             {
@@ -232,8 +248,7 @@ public sealed partial class RouteFeature
                 lock (_routeGate)
                 {
                     var fix = Fix;
-                    if (!StillCurrent(fix) || !CanBrake(fix, Now) || brake.Warning.Expires <= Now
-                        || brake.Warning.CynoOnly && !_owner._killfeed.CynoFallbackAvailable)
+                    if (!StillCurrent(fix) || !CanBrake(fix, brake.Route, Now) || !HasActionableCamp(fix, brake.Route, 1, Now))
                         throw new WaypointContextChangedException();
                 }
             }
@@ -242,10 +257,10 @@ public sealed partial class RouteFeature
         private bool SuppressStop(PilotFix fix, RouteWatch.State? route)
             => _campBrake is { Succeeded: true, Resumed: false } brake && brake.OnApproach(fix, route);
 
-        private void CheckCampBrakeClear(PilotFix fix, RouteWatch.State route, SdeLite sde, DateTime now, RerouteAlerts alerts, bool camped)
+        private void CheckCampBrakeClear(PilotFix fix, RouteWatch.State route, DateTime now, RerouteAlerts alerts, bool camped)
         {
             if (_campBrake is not { Succeeded: true, Resumed: false } brake || !brake.OnApproach(fix, route)) return;
-            if (camped || HasDisplayedCamp(route, sde, now))
+            if (camped)
             {
                 brake.Cleared = false;
                 return;
@@ -276,8 +291,7 @@ public sealed partial class RouteFeature
                                 && fix.Sde is { } sde && !HasDisplayedCamp(route, sde, now)
                                 && !HasHostileGateIntel(HostileGateIntel(delivery.PilotId, now), brake.Position.SystemId, brake.Next)));
 
-                bool CampStillAhead() => _warningRoute == Watch.Current && !(_campBrake?.Cleared ?? true)
-                    && _routeWarning is { Braked: true, Expires: { } expiry } && expiry > now;
+                bool CampStillAhead() => _campBrake is { Cleared: false } && HasActionableCamp(fix, route!, 1, now);
             }
         }
 
@@ -330,7 +344,7 @@ public sealed partial class RouteFeature
 
         private RouteNotice? StopCamp(RouteWatch.State? route, DateTime now)
             => _warningRoute == route && _routeWarning is { Crossing: 1, Title: "Hold before jumping" } warning
-                && warning.Expires > now ? warning : null;
+                && route is not null && HasActionableCamp(Fix, route, 1, now) ? warning : null;
 
         private string? WaypointStopNote(PilotFix fix, RouteWatch.State route, DateTime now)
             => _stop is { AtPin: true } stop && StopOnRoute(fix, route) && StopCamp(route, now) is null

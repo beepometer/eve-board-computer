@@ -28,7 +28,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
         var reports = new List<GateReport>();
         foreach (var leg in legs)
         {
-            foreach (var camp in camps.Where(c => c.SystemId == leg.System && leg.Side(sde, c.GateId) is not null))
+            foreach (var camp in camps.Where(c => c.Evidence.SystemId == leg.System && leg.Side(sde, c.Evidence.GateId) is not null))
             {
                 reports.Add(GateReport.FromCamp(camp, leg, sde));
             }
@@ -71,7 +71,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
     public ThreatField Threats => _threats;
 
     /// <summary>Try to deliver a route warning for a camp.</summary>
-    internal Func<ThreatField.Camp, long?, bool>? WarnRouteCamp { get; set; }
+    internal Func<long, long, long?, bool>? WarnRouteCamp { get; set; }
     /// <summary>Every kill read from the feed, before any filtering (the trust ledger takes its evidence here).</summary>
     public event Action<LiveKill>? KillSeen;
 
@@ -88,14 +88,18 @@ public sealed partial class KillfeedFeature : IBoardFeature
         var sde = fix.Sde;
         int? Jumps(long id) => JumpsTo(fix, id);
         string Sys(long id) => sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
-        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.4 && Jumps(c.SystemId) is <= 10)
-            .Select(c => new
+        var camps = LocalCamps(now).Where(camp => camp.IsCamp && Jumps(camp.Evidence.SystemId) is <= 10)
+            .Select(camp =>
             {
-                system = Sys(c.SystemId), gate = sde?.GateName(c.GateId) ?? "a stargate", jumps = Jumps(c.SystemId), probability = c.Probability,
-                verdict = c.Probability >= 0.7 ? "avoid" : "scout or wait",
-                interceptions = c.Interceptions, kills = c.Kills, pods = c.Pods, pilots = c.Pilots, smartbombs = c.Smartbombs, ships = c.Ships,
-                minutes_ago = Math.Round((now - c.LastKill).TotalMinutes), last_seen = c.LastKill, observed = c.Received, why = c.Reasons,
-                elsewhere = c.Elsewhere is { } id ? Sys(id) : null, elsewhere_at = c.ElsewhereAt
+                var c = camp.Evidence;
+                return new
+                {
+                    system = Sys(c.SystemId), gate = sde?.GateName(c.GateId) ?? "a stargate", jumps = Jumps(c.SystemId), probability = c.Probability,
+                    verdict = camp.Actionable ? "avoid" : "scout or wait",
+                    interceptions = c.Interceptions, kills = c.Kills, pods = c.Pods, pilots = c.Pilots, smartbombs = c.Smartbombs, ships = c.Ships,
+                    minutes_ago = Math.Round((now - c.LastKill).TotalMinutes), last_seen = c.LastKill, observed = c.Received, why = c.Reasons,
+                    elsewhere = c.Elsewhere is { } id ? Sys(id) : null, elsewhere_at = c.ElsewhereAt
+                };
             }).ToList();
         var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2)
             .Select(g => (g, ap: ThreatField.Approach(g, Jumps)))
@@ -117,12 +121,12 @@ public sealed partial class KillfeedFeature : IBoardFeature
         var now = Now;
         var fix = _pilot.Now;
         int? Jumps(long id) => JumpsTo(fix, id);
-        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.7 && Jumps(c.SystemId) is <= 5).ToList();
+        var camp = LocalCamps(now).FirstOrDefault(c => c.Actionable && Jumps(c.Evidence.SystemId) is <= 5)?.Evidence;
         var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2).Select(g => (g, ap: ThreatField.Approach(g, Jumps)))
             .Where(x => x.ap is { Jumps: <= 5 }).OrderBy(x => x.ap!.Value.Jumps).ToList();
-        if (camps.Count == 0 && gangs.Count == 0) return "No camps or gangs within five jumps.";
+        if (camp is null && gangs.Count == 0) return "No camps or gangs within five jumps.";
         var parts = new List<string>();
-        if (camps.FirstOrDefault() is { } c)
+        if (camp is { } c)
             parts.Add($"Camp on {fix.Sde?.GateName(c.GateId)} in {fix.Sde?.Systems.GetValueOrDefault(c.SystemId)?.Name}, {Jumps(c.SystemId)} jumps");
         if (gangs.FirstOrDefault() is { } g)
             parts.Add($"Gang last seen {g.ap!.Value.Jumps} {(g.ap.Value.Jumps == 1 ? "jump" : "jumps")} out");
@@ -144,7 +148,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
         _threats.Add(sighting);
         if (!notify || jumps is not <= 10 || !fix.Online || !Fresh(esi)) return;
         var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? "?";
-        WarnCamp(fix, sighting, jumps.Value);
+        WarnCamp(fix, sighting, sde, jumps.Value, now);
 
         // At three or four jumps, require a closer sighting before alerting.
         foreach (var gang in _threats.Gangs(now).Where(g => g.LastKill.KillmailId == sighting.KillmailId && g.Pilots >= 2))
@@ -165,12 +169,14 @@ public sealed partial class KillfeedFeature : IBoardFeature
         }
     }
 
-    private void WarnCamp(PilotFix fix, ThreatField.Kill sighting, int jumps)
+    private void WarnCamp(PilotFix fix, ThreatField.Kill sighting, SdeLite sde, int jumps, DateTime now)
     {
-        if (sighting.GateId is not long gate || _threats.Camps(Now).FirstOrDefault(c => c.GateId == gate)
-            is not { Probability: >= 0.5 } camp) return;
-        if (WarnRouteCamp?.Invoke(camp, fix.Who?.CharacterId) == true || jumps > 2) return;
-        var likely = camp.Probability >= 0.7;
+        if (sighting.GateId is not long gate || WarnRouteCamp?.Invoke(sighting.SystemId, gate, fix.Who?.CharacterId) == true || jumps > 2
+            || RouteCamps([new(0, null, sighting.SystemId, sde.GateDestinations.GetValueOrDefault(gate))], sde, now)
+                .Where(camp => camp.Evidence.GateId == gate)
+                .FirstOrDefault() is not { IsCamp: true } assessment) return;
+        var camp = assessment.Evidence;
+        var likely = assessment.Actionable;
         var verdict = likely ? "Likely camp" : "Possible camp";
         var where = $"on {GateName(gate)} in {fix.Sde?.Systems.GetValueOrDefault(camp.SystemId)?.Name}";
         var evidence = camp.Interceptions switch
@@ -201,7 +207,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
                 if (fix.Sde is { } sde && _threats.Enrich(kill.KillmailId, GateReport.GateId(sde, kill),
                     kill.Zkb?.Ganked == true, observed) is { } updated && notify && fix.Online
                     && Fresh(kill.Esi!) && JumpsTo(fix, updated.SystemId) is int jumps && jumps <= 10)
-                    WarnCamp(fix, updated, jumps);
+                    WarnCamp(fix, updated, sde, jumps, observed);
                 return;
             }
             PublishKill(kill, kill.Esi!, observed, notify);

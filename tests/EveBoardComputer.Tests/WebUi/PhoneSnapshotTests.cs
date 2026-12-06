@@ -218,7 +218,7 @@ public sealed class PhoneSnapshotTests
         var warning = new RouteFeature.RouteNotice(1, "Pilot", RouteFeature.NotRerouted, Reason: reason,
             Crossing: crossing, CampSystem: "Kronsur", Braked: braked);
         var gates = Enumerable.Repeat(new WebUiEndpoints.Gate("Quiet", "no_kills", true), crossing - 1)
-            .Append(new("Kronsur", "camp")).ToArray();
+            .Append(new("Kronsur", "camp", Evidence: new("likely_camp", null, "Gate", "Kronsur", Now, "arrival"))).ToArray();
         Assert.Equal(new("Camp ahead", place, instruction),
             WebUiEndpoints.RouteCue(new(warning, null), new("Hek", "watching", crossing, gates)));
     }

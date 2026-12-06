@@ -35,7 +35,7 @@ public sealed class GateCampTests
         Assert.InRange(camp.Probability, 0.5, 0.69);
         Assert.Contains("smartbombs on shuttle or pod", camp.Reasons);
         Assert.True(Score(kill with { Attackers = [Pilot(91)] }).Probability < 0.5);
-        Assert.Equal(3, RouteService.CampRank(Score(kill with { Attackers = [Pilot(91, 27, true)] })));
+        Assert.Equal(3, RouteCamp.ConfidenceRank(Score(kill with { Attackers = [Pilot(91, 27, true)] })));
     }
 
     [Theory]
@@ -49,7 +49,7 @@ public sealed class GateCampTests
     {
         var camp = Score(Loss(1, hull, Enumerable.Range(1, destroyers).Select(id => Pilot(id + 90, 420)).ToList(), high)
             with { Ganked = label });
-        Assert.Equal(advisory ? 2 : 1, RouteService.CampRank(camp));
+        Assert.Equal(advisory ? 2 : 1, RouteCamp.ConfidenceRank(camp));
         if (advisory) Assert.Contains(label ? "labelled ganked" : "coordinated gank hulls", camp.Reasons);
     }
 
@@ -64,7 +64,7 @@ public sealed class GateCampTests
     {
         var kill = Loss(1, hull, [Pilot(90, tackle), Pilot(91)], high) with { VictimType = type };
         var camp = Score(kill);
-        Assert.Equal(advisory ? 2 : 1, RouteService.CampRank(camp));
+        Assert.Equal(advisory ? 2 : 1, RouteCamp.ConfidenceRank(camp));
         Assert.Contains("interdictor or HIC", camp.Reasons);
         Assert.True(camp.Probability > Score(kill with { Attackers = [Pilot(90), Pilot(91)] }).Probability);
         Assert.True(Score(kill with { Attackers = [Pilot(90, tackle)] }).Probability < 0.5);
@@ -76,7 +76,7 @@ public sealed class GateCampTests
         var quiet = new ThreatField((_, _) => -1);
         quiet.Add(Loss(1, 513, [Pilot(91, 1201), Pilot(92, 420), Pilot(93, 420)], high: true));
         var camp = Assert.Single(quiet.Camps(Start));
-        Assert.Equal(2, RouteService.CampRank(camp));
+        Assert.Equal(2, RouteCamp.ConfidenceRank(camp));
         Assert.Contains("coordinated gank hulls", camp.Reasons);
         var busy = new ThreatField((_, _) => 1);
         busy.Add(Loss(1, 25, [Pilot(91, 27)]));
@@ -94,14 +94,14 @@ public sealed class GateCampTests
         var second = ship with { VictimId = 2, Time = Start.AddMinutes(3), VictimCorp = 98000456 };
         camp = Score(ship, pod, second);
         Assert.Equal(2, camp.Interceptions);
-        Assert.Equal(3, RouteService.CampRank(camp));
+        Assert.Equal(3, RouteCamp.ConfidenceRank(camp));
         Assert.Contains("repeat traveller interceptions", camp.Reasons);
         Assert.DoesNotContain("same attackers", Score(ship, second with { VictimCorp = ship.VictimCorp }).Reasons);
         Assert.DoesNotContain("same attackers", Score(ship, second with { VictimId = null }).Reasons);
         var field = new ThreatField();
         field.Add(ship);
         field.Add(second with { GateId = Gate + 1 });
-        Assert.All(field.Camps(second.Time), c => Assert.Equal(1, RouteService.CampRank(c)));
+        Assert.All(field.Camps(second.Time), c => Assert.Equal(1, RouteCamp.ConfidenceRank(c)));
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public sealed class GateCampTests
             .Select(id => Pilot(id) with { CorporationId = 98000001 }).ToList() };
         var fight = Score(red, blue);
         Assert.Contains("two-sided fleet fight", fight.Reasons);
-        Assert.Equal(1, RouteService.CampRank(fight));
+        Assert.Equal(1, RouteCamp.ConfidenceRank(fight));
     }
 
     [Fact]

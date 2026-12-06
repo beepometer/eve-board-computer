@@ -1077,12 +1077,14 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.CampAt(Next, ReverseCommittedGate);
         var campAt = engine.Time.GetUtcNow();
         test.Accept(2);
+        Assert.Equal("Checking camp response. Checking detour.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
 
         var (entered, release) = test.HoldResponse(r => r.RequestUri!.Query.Contains("clear_other_waypoints=true"));
         var check = test.Check();
         try
         {
             await entered.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("Applying camp brake. No safer detour.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
             await test.Log("Autopilot disabled");
             test.Route.Step();
             Assert.Empty(test.Stops());
@@ -1129,7 +1131,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             Assert.True(feed.FeedsDown());
             test.Route.Step();
             await test.Check();
-            Assert.Null(test.View()?.Warning);
+            Assert.True(test.View()?.Warning?.Braked);
             Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
 
             engine.EveKill.BackingOff = false;
@@ -2400,7 +2402,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             case "approach":
                 if (action == "clear")
                 {
-                    for (var i = 0; i < 12; i++)
+                    for (var i = 0; i < ThreatField.RouteCampLifetime.TotalSeconds / 30; i++)
                     {
                         test.Engine.Time.Advance(TimeSpan.FromSeconds(30));
                         await test.Engine.Killfeed.StepAsync(default);

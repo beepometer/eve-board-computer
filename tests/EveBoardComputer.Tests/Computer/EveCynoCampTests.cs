@@ -153,14 +153,15 @@ public sealed class EveCynoCampTests
         await feed.StepEveCynoAsync(default);
         Assert.Single(handler.Requests);
         AssertRegionRequest(handler.RequestBodies[0]!, "Lonetrek");
-        var fallback = Assert.Single(feed.RouteCamps(legs, map, Start, forActions: true));
-        Assert.True(fallback.CynoOnly);
-        Assert.Equal("EVE-CYNO reports camp", fallback.Reasons);
-        Assert.Equal(ReplayEngine.TamaNourvukaikenGate, fallback.GateId);
+        var fallback = Assert.Single(feed.RouteCamps(legs, map, Start));
+        Assert.True(fallback.Actionable);
+        Assert.True(fallback.Evidence.CynoOnly);
+        Assert.Equal("EVE-CYNO reports camp", fallback.Evidence.Reasons);
+        Assert.Equal(ReplayEngine.TamaNourvukaikenGate, fallback.Evidence.GateId);
         Assert.Empty(feed.RouteCamps(legs, map, Start.AddMinutes(20)));
         Assert.Empty(feed.RouteCamps([new(0, null, ReplayEngine.Tama, ReplayEngine.Kedama)], map, Start));
         var reverse = Assert.Single(feed.RouteCamps([new(0, null, ReplayEngine.Nourvukaiken, ReplayEngine.Tama)], map, Start));
-        Assert.Equal(reverseGate, reverse.GateId);
+        Assert.Equal(reverseGate, reverse.Evidence.GateId);
         Assert.Single(handler.Requests);
 
         replay.Feed.BackingOff = false;
@@ -173,10 +174,11 @@ public sealed class EveCynoCampTests
                 "Frigate", false, [], Start) { KillmailId = i, VictimId = i });
         var local = Assert.Single(feed.Threats.Camps(Start));
         var corroborated = Assert.Single(feed.RouteCamps(legs, map, Start));
-        Assert.True(corroborated.Probability > local.Probability);
-        Assert.Contains("EVE-CYNO reports camp", corroborated.Reasons);
-        Assert.Equal(local.Probability, Assert.Single(feed.RouteCamps(legs, map, Start, forActions: true)).Probability);
+        Assert.False(corroborated.Actionable);
+        Assert.Equal(local.Probability, corroborated.Evidence.Probability);
+        Assert.Contains("EVE-CYNO reports camp", corroborated.Evidence.Reasons);
         var report = Assert.Single(feed.GateReports(legs, map, Start));
+        Assert.Equal("possible_camp", report.Kind);
         Assert.Equal("Killmails + EVE-CYNO", report.Source);
         Assert.NotNull(report.Attribution);
         replay.Get<SettingsStore>().Update(config => config.EveCynoCamps = false);

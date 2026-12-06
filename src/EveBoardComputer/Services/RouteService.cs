@@ -323,21 +323,22 @@ internal static class RouteService
             }
         }
 
-        List<ThreatField.Camp> Camps(DateTime from, DateTime through)
-            => field.Camps(checks.Values.SelectMany(c => c.Kills).Where(k => k.Time >= from && k.Time <= through), through);
+        List<RouteCamp> Camps(DateTime from, DateTime through)
+            => field.Camps(checks.Values.SelectMany(c => c.Kills).Where(k => k.Time >= from && k.Time <= through), through,
+                retainEstablished: true).Select(camp => RouteCamp.Assess(camp, through)).ToList();
 
-        List<ThreatField.Camp> ObservedCamps() => checks.Where(c => c.Value.Cutoff is not null)
+        List<RouteCamp> ObservedCamps() => checks.Where(c => c.Value.Cutoff is not null)
             .GroupBy(c => c.Value.Cutoff!.Value)
             .SelectMany(group =>
             {
                 var systems = group.Select(c => c.Key).ToHashSet();
-                return Camps(group.Key.AddMinutes(-GateReport.KillWindowMinutes), group.Key).Where(camp => systems.Contains(camp.SystemId));
+                return Camps(group.Key.AddMinutes(-GateReport.KillWindowMinutes), group.Key).Where(camp => systems.Contains(camp.Evidence.SystemId));
             }).ToList();
 
         Dictionary<(long, long), int> KnownGates() => ObservedCamps()
-            .Where(camp => sde.GateDestinations.ContainsKey(camp.GateId))
-            .GroupBy(camp => (camp.SystemId, sde.GateDestinations[camp.GateId]))
-            .ToDictionary(group => group.Key, group => group.Max(CampRank));
+            .Where(camp => sde.GateDestinations.ContainsKey(camp.Evidence.GateId))
+            .GroupBy(camp => (camp.Evidence.SystemId, sde.GateDestinations[camp.Evidence.GateId]))
+            .ToDictionary(group => group.Key, group => group.Max(camp => camp.Rank));
 
         bool Comparable(Option baseline, Option candidate)
         {
@@ -350,7 +351,7 @@ internal static class RouteService
             return Risk(Build(candidate.Path, camps: common).Reports) < Risk(Build(baseline.Path, camps: common).Reports);
         }
 
-        Option Build(List<long> systems, bool checking = false, List<ThreatField.Camp>? camps = null)
+        Option Build(List<long> systems, bool checking = false, List<RouteCamp>? camps = null)
         {
             camps ??= ObservedCamps();
             var reports = new List<GateReport>();
@@ -363,10 +364,10 @@ internal static class RouteService
                 var complete = check.Complete && undated.Count == 0;
                 var system = sde.Systems[leg.System];
                 stops.Add(new(system.Name, system.Security, complete, check.Cutoff, checking && !available));
-                var onLeg = camps.Where(c => c.SystemId == leg.System && leg.Side(sde, c.GateId) is not null).ToList();
+                var onLeg = camps.Where(c => c.Evidence.SystemId == leg.System && leg.Side(sde, c.Evidence.GateId) is not null).ToList();
                 foreach (var camp in onLeg)
                     reports.Add(GateReport.FromCamp(camp, leg, sde) with { Source = "zKillboard" });
-                foreach (var gate in undated.Where(g => onLeg.All(c => c.GateId != g)))
+                foreach (var gate in undated.Where(g => onLeg.All(c => c.Evidence.GateId != g)))
                     reports.Add(new(system.Name, sde.GateName(gate)!, leg.Jumps,
                         leg.Side(sde, gate)!, "gate_kill", null, check.Cutoff, "zKillboard", "Killmail"));
             }
@@ -390,8 +391,6 @@ internal static class RouteService
     }
 
     private static int Rank(string kind) => kind == "likely_camp" ? 3 : kind == "possible_camp" ? 2 : 1;
-
-    internal static int CampRank(ThreatField.Camp camp) => camp.Probability >= 0.7 ? 3 : camp.Probability >= 0.5 ? 2 : 1;
 
     internal static List<long>? Detour(SdeLite sde, IReadOnlyList<long> shortest,
         IReadOnlyDictionary<(long System, long Other), int> gates, long? zarzakhExit,

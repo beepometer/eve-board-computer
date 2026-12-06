@@ -65,7 +65,7 @@ public sealed partial class ThreatField
     }
 
     internal const int CampWindowMinutes = 45;
-    internal static readonly TimeSpan EstablishedCampFreshness = TimeSpan.FromMinutes(35);
+    internal static readonly TimeSpan RouteCampLifetime = TimeSpan.FromMinutes(35);
 
     public List<Camp> Camps(DateTime now, int minutes = CampWindowMinutes)
         => Camps(Recent(now.AddMinutes(-minutes)).Where(k => k.Time <= now), now);
@@ -90,7 +90,7 @@ public sealed partial class ThreatField
             }).OfType<Camp>().OrderByDescending(c => c.Probability).ToList();
 
         bool Retained(Camp? camp) => camp is { Established: true, Probability: >= 0.7 }
-            && now - camp.LastKill < EstablishedCampFreshness;
+            && now - camp.LastKill < RouteCampLifetime;
     }
 
     private Camp ScoreGate(long system, long gate, List<Loss> losses, List<Kill> all, DateTime now, bool retainEstablished)
@@ -134,7 +134,7 @@ public sealed partial class ThreatField
                 && (victims >= 4 || (latestWasTraveller && Traveller(earlier.Kill)
                     && lastAmbush.Kill.Time - earlier.Kill.Time < TimeSpan.FromMinutes(30))));
         // For a sustained camp, measure the repeated interceptions at the time of its latest activity.
-        var recentSince = established && now - lastAmbush.Kill.Time < EstablishedCampFreshness
+        var recentSince = established && now - lastAmbush.Kill.Time < RouteCampLifetime
             ? lastAmbush.Kill.Time : now;
         var recent = interceptions.Where(l => recentSince - l.Kill.Time < TimeSpan.FromMinutes(30)).ToList();
         if (recent.Any(a => recent.Any(b => Independent(a.Kill, b.Kill))))

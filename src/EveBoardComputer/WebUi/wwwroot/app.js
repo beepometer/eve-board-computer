@@ -320,7 +320,7 @@ function gateSentence(gate) {
   if (Kind === "intel_report")
     return [Source ? "Reported in " + Source : "Reported", when ? [" ", when] : null, ", ", side, "."].flat();
   if (Kills > 0) {
-    const count = Kills + (Kills === 1 ? " kill" : " kills");
+    const count = Kills + (Kills === 1 ? " observed kill" : " observed kills");
     const span = SpanMinutes == null ? "" : SpanMinutes === 0 ? " in under 1 min" : ` in ${SpanMinutes} min`;
     return [count + span, when ? [Kills === 1 ? ", " : ", last ", when] : null, ", ", side, "."].flat();
   }

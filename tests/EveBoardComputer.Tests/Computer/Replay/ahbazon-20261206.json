@@ -1,0 +1,86 @@
+[
+  {
+    "Time": "2026-12-06T21:26:24Z",
+    "SystemId": 30005196,
+    "GateId": 50016551,
+    "VictimGroupId": 25,
+    "Victim": "Venture",
+    "Pod": false,
+    "Attackers": [
+      {
+        "CharacterId": 2123874862,
+        "CorporationId": 98833931,
+        "AllianceId": 1900696668,
+        "ShipGroupId": 358,
+        "Ship": "Deimos",
+        "Smartbomb": false
+      }
+    ],
+    "Received": "2026-12-06T21:26:40.712092Z",
+    "KillmailId": 140392390,
+    "VictimId": 1981819984,
+    "VictimCorp": 98681117,
+    "VictimAlliance": null,
+    "VictimType": 32880,
+    "HighSec": false,
+    "KnownCampers": false,
+    "EnrichedAt": "2026-12-06T21:37:47.926337Z",
+    "Ganked": false
+  },
+  {
+    "Time": "2026-12-06T21:32:12Z",
+    "SystemId": 30005196,
+    "GateId": 50016551,
+    "VictimGroupId": 29,
+    "Victim": "Capsule",
+    "Pod": true,
+    "Attackers": [
+      {
+        "CharacterId": 2123874862,
+        "CorporationId": 98833931,
+        "AllianceId": 1900696668,
+        "ShipGroupId": 358,
+        "Ship": "Deimos",
+        "Smartbomb": false
+      }
+    ],
+    "Received": "2026-12-06T21:36:52.018696Z",
+    "KillmailId": 140392482,
+    "VictimId": 2124860809,
+    "VictimCorp": 1000436,
+    "VictimAlliance": null,
+    "VictimType": 670,
+    "HighSec": false,
+    "KnownCampers": false,
+    "EnrichedAt": null,
+    "Ganked": false
+  },
+  {
+    "Time": "2026-12-06T21:49:43Z",
+    "SystemId": 30005196,
+    "GateId": 50016551,
+    "VictimGroupId": 31,
+    "Victim": "Amarr Shuttle",
+    "Pod": false,
+    "Attackers": [
+      {
+        "CharacterId": 2123874862,
+        "CorporationId": 98833931,
+        "AllianceId": 1900696668,
+        "ShipGroupId": 358,
+        "Ship": "Deimos",
+        "Smartbomb": false
+      }
+    ],
+    "Received": "2026-12-06T21:52:09.368075Z",
+    "KillmailId": 140392758,
+    "VictimId": 2117445222,
+    "VictimCorp": 98759382,
+    "VictimAlliance": 99013766,
+    "VictimType": 11134,
+    "HighSec": false,
+    "KnownCampers": false,
+    "EnrichedAt": null,
+    "Ganked": false
+  }
+]

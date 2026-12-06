@@ -43,7 +43,7 @@ public sealed partial class RerouteTests
         var camp = Assert.Single(feed.Threats.Camps(TamaDeparture), c => c.GateId == TamaGate);
         Assert.Equal(6, camp.ObservedKills);
         Assert.Equal(TamaDeparture.AddSeconds(-30), camp.LastKill);
-        Assert.Equal(3, RouteService.CampRank(camp));
+        Assert.Equal(3, RouteCamp.ConfidenceRank(camp));
 
         var candidate = Assert.IsType<RouteService.Diversion>(RouteService.Divert(map, route.Systems,
             [new(Nourvukaiken, Nourvukaiken, "Nourvukaiken")], new Dictionary<(long, long), int> { [(Tama, Nourvukaiken)] = 3 },

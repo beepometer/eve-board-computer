@@ -3,30 +3,53 @@ using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Computer;
 
+internal sealed record RouteCamp(ThreatField.Camp Evidence, int Rank, DateTime Until)
+{
+    internal bool IsCamp => Rank >= 2;
+    internal bool Actionable => Rank == 3;
+    internal string Kind => Rank switch { 3 => "likely_camp", 2 => "possible_camp", _ => "gate_kill" };
+
+    internal static readonly TimeSpan CynoLifetime = TimeSpan.FromMinutes(20);
+
+    internal static RouteCamp Assess(ThreatField.Camp camp, DateTime now)
+    {
+        // The scorer can demote earlier as kills age out or hunters move. This is the outer limit.
+        var until = camp.LastKill + (camp.CynoOnly ? CynoLifetime : ThreatField.RouteCampLifetime);
+        var rank = camp.LastKill <= now && now < until ? ConfidenceRank(camp) : 1;
+        if (camp.Elsewhere is not null) rank = Math.Min(rank, 2);
+        return new(camp, rank, until);
+    }
+
+    internal static int ConfidenceRank(ThreatField.Camp camp) => camp.Probability >= 0.7 ? 3 : camp.Probability >= 0.5 ? 2 : 1;
+}
+
 internal sealed record GateReport(string System, string Gate, int Jumps, string Side, string Kind,
     DateTime? At, DateTime? Observed, string Source, string Evidence,
     string? Elsewhere = null, DateTime? ElsewhereAt = null)
 {
     internal const int KillWindowMinutes = 60;
     internal int Crossing => Jumps + (Side == "departure" ? 1 : 0);
-    internal bool IndicatesCamp => Kind is "likely_camp" or "possible_camp" or "intel_report";
+    internal bool ActionableCamp => IsActionable(Kind);
+    internal bool IndicatesCamp => ActionableCamp || Kind is "possible_camp" or "intel_report";
     internal int? Kills { get; init; }
     internal int? SpanMinutes { get; init; }
     public Services.CynoAttribution? Attribution { get; init; }
 
-    internal static GateReport FromCamp(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde)
-        => new(sde.Systems[leg.System].Name, sde.GateName(camp.GateId)!, leg.Jumps,
-            leg.Side(sde, camp.GateId)!, CampKind(camp),
+    internal static GateReport FromCamp(RouteCamp verdict, RouteWatch.Leg leg, SdeLite sde)
+    {
+        var camp = verdict.Evidence;
+        return new(sde.Systems[leg.System].Name, sde.GateName(camp.GateId)!, leg.Jumps,
+            leg.Side(sde, camp.GateId)!, verdict.Kind,
             camp.LastKill, camp.Received, CampSource(camp), camp.Reasons,
             camp.Elsewhere is { } id ? sde.Systems.GetValueOrDefault(id)?.Name : null, camp.ElsewhereAt)
             { Kills = camp.ObservedKills, SpanMinutes = !camp.CynoOnly && camp.ObservedKills > 1 ? camp.SpanMinutes : null,
                 Attribution = camp.Cyno };
+    }
 
     internal static string CampSource(ThreatField.Camp camp) => camp.CynoOnly ? "EVE-CYNO"
         : camp.Cyno is not null ? "Killmails + EVE-CYNO" : "Killmails";
 
-    internal static string CampKind(ThreatField.Camp camp) => camp.Probability >= 0.7 ? "likely_camp" :
-        camp.Probability >= 0.5 ? "possible_camp" : "gate_kill";
+    internal static bool IsActionable(string? kind) => kind == "likely_camp";
 
     internal static long? GateId(SdeLite sde, LiveKill kill)
     {

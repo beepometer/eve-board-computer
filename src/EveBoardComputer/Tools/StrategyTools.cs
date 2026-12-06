@@ -462,7 +462,8 @@ public static class StrategyTools
             {
                 var last = group.Where(kill => kill.KillmailTime != default && kill.KillmailTime <= now)
                     .Max(kill => (DateTime?)kill.KillmailTime);
-                var kind = camps.TryGetValue((leg.System, group.Key), out var camp) ? GateReport.CampKind(camp) : "gate_kill";
+                var kind = camps.TryGetValue((leg.System, group.Key), out var camp)
+                    ? RouteCamp.Assess(camp, camp.Received ?? now).Kind : "gate_kill";
                 return new RouteGate(group.Key, sde.GateName(group.Key) ?? group.Key.ToString(), leg.Side(sde, group.Key),
                     group.Count(), last, last is { } at ? (int)(now - at).TotalMinutes : null, kind);
             }).OrderByDescending(gate => gate.OnCrossing).ThenByDescending(gate => gate.LastKill).ThenBy(gate => gate.Id).ToArray();

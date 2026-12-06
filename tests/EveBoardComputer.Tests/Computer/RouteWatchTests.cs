@@ -900,7 +900,7 @@ public sealed class RouteWatchTests
     }
 
     [Fact]
-    public void NextJumpUsesBothGateSidesAndEscalatesOnlyOnFreshEvidence()
+    public void NextJumpUsesTheSharedCampVerdictOnBothGateSidesAndEscalatesForSmartbombs()
     {
         using var replay = new ReplayEngine(T0, new ComputerConfig());
         replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
@@ -910,17 +910,19 @@ public sealed class RouteWatchTests
         var route = replay.Get<RouteFeature>();
         route.Apply(new RouteRequest(Delta, Systems: [Charlie, Delta]));
         var threats = replay.Killfeed.Threats;
-        threats.Add(GateKill(T0.AddMinutes(-8), Delta, DeltaToCharlie));
-        threats.Add(GateKill(T0.AddMinutes(-6), Delta, DeltaToCharlie));
+        List<ThreatField.Attacker> arrivalHunters = [new(21, 800, 98, 420, "Catalyst", false)];
+        threats.Add(GateKill(T0.AddMinutes(-8), Delta, DeltaToCharlie) with { Attackers = arrivalHunters });
+        threats.Add(GateKill(T0.AddMinutes(-6), Delta, DeltaToCharlie) with { Attackers = arrivalHunters });
         threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToDelta));
         threats.Add(GateKill(T0.AddMinutes(-2), Charlie, CharlieToDelta));
         route.Step();
         route.Step();
 
-        var warning = Assert.Single(replay.Alerts.All, a => a.Delivery is not null);
-        Assert.Equal("departure", warning.Payload!.Value.GetProperty("side").GetString());
+        var deliveries = replay.Alerts.All.Where(a => a.Delivery is not null).ToArray();
+        Assert.Equal(2, deliveries.Length);
+        var warning = Assert.Single(deliveries, a => a.SystemId == Charlie);
         Assert.Equal(1, warning.Delivery!.Stage);
-        Assert.Contains(replay.Alerts.All, a => a.SystemId == Delta && a.Delivery is null);
+        Assert.Equal(1, Assert.Single(deliveries, a => a.SystemId == Delta).Delivery!.Stage);
 
         replay.Time.Advance(TimeSpan.FromSeconds(5));
         var smartbomb = GateKill(T0.AddSeconds(3), Charlie, CharlieToDelta, pod: true);
