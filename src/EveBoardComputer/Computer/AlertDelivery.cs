@@ -8,6 +8,7 @@ public sealed record AlertDelivery(string Incident, int Stage, string Title, lon
     string? Place, DateTime Observed, DateTime Expires, DateTime IncidentUntil, AwayAlerts Away = AwayAlerts.None,
     DateTime? Deadline = null, long? FromSystem = null, long? NextSystem = null, string? Source = null)
 {
+    internal bool VoiceOnly { get; init; }
     internal bool Live => Deadline is null;
     internal bool Fresh(DateTime now) => Observed <= now && now < Expires;
 }

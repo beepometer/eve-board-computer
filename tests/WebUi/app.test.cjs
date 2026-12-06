@@ -111,6 +111,17 @@ function browserBoard(browser, ...responses) {
 
 const settled = () => new Promise(resolve => setImmediate(resolve));
 
+test("arrival in space uses the calm banner and clears on the next status", async () => {
+  const ui = board(flight, event);
+  await settled();
+  ui.click("Close");
+  ui.status({ ...flight, Cue: { Title: "Arrived", Text: "In space." } });
+  const cue = ui.find("#flight", node => node.attributes.class === "cue detour");
+  assert.equal(cue?.textContent, "ArrivedIn space.");
+  ui.status({ ...flight, Position: "docked" });
+  assert.equal(ui.element("#flight").hidden, true);
+});
+
 test("a linked event survives offline startup and can retry a failed fetch on reconnect", async () => {
   const ui = board(503, 503, event);
   await settled();

@@ -150,6 +150,10 @@ public sealed class BoardComputer : BackgroundService
             return Feature<RouteFeature>()?.IsCampBrakeCurrent(delivery) == true;
         if (alert.RuleId == RouteFeature.CoverageLost)
             return Feature<RouteFeature>()?.IsCoverageWarningCurrent(fix, delivery) == true;
+        if (alert.RuleId == RouteFeature.ArrivedInSpace)
+            return Feature<RouteFeature>()?.IsArrivalCurrent(fix, delivery) == true;
+        if (alert.RuleId == RouteFeature.CampWarning && delivery.VoiceOnly)
+            return Feature<RouteFeature>()?.IsFarCampCurrent(fix, delivery) == true;
         if (delivery.NextSystem is { } next)
             return Config.Killfeed && fix.HasCurrentPosition(Now)
                 && delivery.FromSystem == fix.SystemId && Feature<RouteFeature>()?.WatchFor(fix).Current is { Following: true, JumpsLeft: > 0 } route

@@ -844,13 +844,13 @@ public sealed class RouteWatchTests
     }
 
     [Fact]
-    public async Task OnAutopilot_OnlyTheNextGateCampInterrupts()
+    public async Task OnAutopilot_CampSpeaksAheadAndEscalatesAtTheNextGate()
     {
         using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true });
         replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
         replay.Pilot.SetSde(Sde);
-        replay.Pilot.MoveTo(Alpha, 5);
         replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(Alpha, 5);
         var route = replay.Get<RouteFeature>();
         var view = replay.Get<IBoardComputerView>();
 
@@ -875,17 +875,19 @@ public sealed class RouteWatchTests
         Assert.Equal("arrival", camp.Payload!.Value.GetProperty("side").GetString());
         var kill = Assert.Single(replay.Alerts.All, a => a.RuleId == "route.gate_kill_ahead");
         Assert.StartsWith("Gate kill on the Charlie gate in Delta, three jumps ahead on your route: Rifter 5 minutes ago", kill.Text);
-        Assert.Empty(replay.Speech.All);
+        Assert.True(camp.Delivery!.VoiceOnly);
+        Assert.Equal(camp.Speech, Assert.Single(replay.Speech.All).Text);
+        Assert.Empty(replay.Get<AlertBus>().LiveAlerts());
 
         // One jump on: the last warning before the jump into it
         replay.Time.Advance(TimeSpan.FromMinutes(1));
         replay.Pilot.MoveTo(Bravo, 5);
         route.Step();
         route.Step();
-        var live = Assert.Single(replay.Alerts.All, a => a.Delivery is not null && a.RuleId == "route.camp_ahead");
+        var live = Assert.Single(replay.Alerts.All, a => a.Delivery is { VoiceOnly: false } && a.RuleId == "route.camp_ahead");
         Assert.Equal((Bravo, Charlie, "Camp ahead"), (live.Delivery!.FromSystem, live.Delivery.NextSystem, live.Delivery.Title));
         Assert.True(live.Spoken);
-        Assert.Single(replay.Speech.All, item => item.Kind == "intel");
+        Assert.Equal([camp.Speech, live.Speech], replay.Speech.All.Where(item => item.Kind == "intel").Select(item => item.Text));
 
         // Off the route and not explained by either preference: no warnings until the jumps follow again
         replay.Pilot.MoveTo(Alpha, 5);

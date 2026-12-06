@@ -445,7 +445,7 @@ public sealed class WebUiServerTests : IDisposable
         var phone = JsonSerializer.Deserialize<WebUiEndpoints.PhoneStatus>(await ReadEvent(stream, "status", stop.Token))!;
         Assert.Equal(scout.CharacterId, phone.CharacterId);
         Assert.Null(phone.Route);
-        Assert.Equal(new("Camp ahead", "Okkamon, 2 jumps",
+        Assert.Equal(new("Camp ahead", "Okkamon, 2 jumps", "Watch only.",
             Pilot: hauler.Name, PilotId: hauler.CharacterId), phone.Cue);
 
         replay.Pilot.MoveTo(ReplayEngine.Kedama, () => 5, characterId: hauler.CharacterId);

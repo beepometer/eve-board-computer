@@ -104,9 +104,12 @@ public sealed partial class RouteFeature : IBoardFeature
     public object Apply(RouteRequest request) => RouteFor(_pilot.Now).Apply(request);
     public object Status() => Status(_pilot.Now);
     internal object Status(PilotFix fix) => RouteFor(fix).Status();
-    internal WatchedRoute? View(PilotFix fix) => RouteFor(fix).View(fix);
+    internal WatchedRoute? View(PilotFix fix, bool wholeRoute = false)
+        => RouteFor(fix).View(fix, wholeRoute ? int.MaxValue : ImmediateCoverageCrossings);
     internal PhoneWatch PhoneRoute(PilotFix fix, WatchMatch? match = null) => RouteFor(fix).PhoneRoute(fix, match);
     internal bool IsCoverageWarningCurrent(PilotFix fix, AlertDelivery delivery) => RouteFor(fix).IsCoverageWarningCurrent(fix, delivery);
+    internal bool IsFarCampCurrent(PilotFix fix, AlertDelivery delivery) => RouteFor(fix).IsFarCampCurrent(fix, delivery);
+    internal bool IsArrivalCurrent(PilotFix fix, AlertDelivery delivery) => RouteFor(fix).IsArrivalCurrent(fix, delivery);
 
     public async Task RunAsync(CancellationToken stop)
     {
@@ -154,8 +157,13 @@ public sealed partial class RouteFeature : IBoardFeature
     internal const string NoCoverage = "No coverage";
     internal const string WatchEnded = "route.watch_ended";
     internal const string CoverageLost = "route.coverage_lost";
+    internal const string CampWarning = "route.camp_ahead";
+    internal const string ArrivedInSpace = "route.arrived_in_space";
+    internal const string ArrivalTitle = "Arrived";
+    internal const string ArrivalText = "In space.";
     internal const int ImmediateCoverageCrossings = 3;
     private static readonly TimeSpan CoverageVoiceDelay = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ArrivalLifetime = TimeSpan.FromMinutes(3);
 
     internal sealed record GateCrossing(string System, string State, bool Checked = false, GateReport? Report = null);
 
@@ -183,7 +191,7 @@ public sealed partial class RouteFeature : IBoardFeature
     }
 
     internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, int? WatchCrossing, string? WatchSystem, RouteControl? Control,
-        bool AutopilotOff, bool ResumeAutopilot, int CueHorizon);
+        bool AutopilotOff, bool ResumeAutopilot, bool ArrivedInSpace, RouteNotice? DetourAdvisory);
     internal sealed record RouteControl(long PilotId, string Pilot, string Destination, Guid? StopRouteId, bool Stopped,
         int? ExtraJumps = null);
 
@@ -217,6 +225,13 @@ public sealed partial class RouteFeature : IBoardFeature
         private string? _endedReason;
         private bool _announceWatchEnd;
         private (Guid Trip, DateTime MissingSince, string? Incident)? _coverageWarning;
+        private Arrival? _arrival;
+
+        private sealed record Arrival(Guid Trip, Guid Grant, long System, DateTime At)
+        {
+            internal string Incident => $"arrival:{Trip:N}";
+            internal bool Announced;
+        }
 
         internal RouteWatch Watch { get; } = new();
         private SdeLite? _watchMap;
@@ -240,6 +255,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 _watchOnly = false;
                 _destination = _failure = _ended = _endedReason = null;
                 _announceWatchEnd = false;
+                _arrival = null;
                 _unwatchedDestination = null;
                 ForgetWaypoints();
             }
@@ -311,6 +327,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 _failure = issue;
                 _ended = _endedReason = null;
                 _announceWatchEnd = false;
+                _arrival = null;
             }
         }
 
@@ -339,7 +356,7 @@ public sealed partial class RouteFeature : IBoardFeature
         private void FollowMovesForRead(DateTime now, PilotFix fix)
         {
             var route = Watch.Current;
-            if (!ReferenceEquals(_watchMap, fix.Sde) || fix.SystemId != 0 &&
+            if (_arrival is not null || !ReferenceEquals(_watchMap, fix.Sde) || fix.SystemId != 0 &&
                 (route is null ? _restorePending : route.Systems.Count > 0 && route.Here != fix.SystemId))
                 FollowMoves(now, fix);
         }
@@ -357,7 +374,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 var state = State(fix, s);
                 var destination = s is null ? _destination : WatchedDestination(fix, s);
                 var reroute = RerouteViewLocked(fix);
-                var view = state == "watching" ? View(fix, desktopHorizon: 5) : null;
+                var view = state == "watching" ? View(fix, horizon: 5) : null;
                 var warning = reroute?.Warning is { Crossing: not null, Reason: not null } pending ? pending : null;
                 var crossings = view is null ? [] : NextCrossings(view, warning);
                 return new
@@ -424,10 +441,9 @@ public sealed partial class RouteFeature : IBoardFeature
                 var brakeCleared = _campBrake is { Succeeded: true, Cleared: true, Resumed: false } brake
                     && brake.OnApproach(fix, current) && HasBrakeCoverage(brake, now);
                 var reroute = RerouteViewLocked(fix);
-                var cueHorizon = fix.ConfirmedDocked(now) ? current?.JumpsLeft ?? 0
-                    : Math.Max(4, Math.Max(crossing ?? 0, reroute?.Warning?.Crossing ?? 0));
-                return new(View(fix, phone: true), reroute, crossing, system,
-                    PhoneRouteControl(fix), autopilotOff, StopOnRoute(fix, current) || brakeCleared, cueHorizon);
+                return new(View(fix, int.MaxValue, phone: true), reroute, crossing, system,
+                    PhoneRouteControl(fix), autopilotOff, StopOnRoute(fix, current) || brakeCleared,
+                    CurrentArrival(fix, now) is not null, DetourAdvisory(current, fix));
             }
         }
 
@@ -443,7 +459,7 @@ public sealed partial class RouteFeature : IBoardFeature
             }
         }
 
-        internal WatchedRoute? View(PilotFix fix, bool phone = false, int desktopHorizon = ImmediateCoverageCrossings)
+        internal WatchedRoute? View(PilotFix fix, int horizon, bool phone = false)
         {
             lock (_routeGate)
             {
@@ -460,7 +476,7 @@ public sealed partial class RouteFeature : IBoardFeature
                         };
                 var sde = fix.Sde;
                 var watching = state == "watching" && sde is not null;
-                var horizon = phone ? route.JumpsLeft : desktopHorizon;
+                horizon = Math.Min(route.JumpsLeft, horizon);
                 return new(WatchedDestination(fix, route), state,
                     watching ? route.JumpsLeft : null,
                     watching ? RouteWatch.Ahead(route, horizon)
@@ -544,6 +560,7 @@ public sealed partial class RouteFeature : IBoardFeature
             Action? announceStop;
             RouteNotice? restored;
             AlertDelivery? coverageWarning;
+            AlertDelivery? arrival;
             string? endedReason;
             var now = Now;
             lock (_routeGate)
@@ -556,6 +573,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 route = Watch.Current;
                 if (State(fix, route) != "watching") route = null;
                 coverageWarning = CheckCoverageWarning(fix, route, now);
+                arrival = PrepareArrival(fix, now);
                 endedReason = _announceWatchEnd ? _endedReason : null;
                 _announceWatchEnd = false;
             }
@@ -567,6 +585,9 @@ public sealed partial class RouteFeature : IBoardFeature
             if (coverageWarning is not null)
                 _owner._alerts.Raise(1, "route", "Route watch has no coverage.",
                     facts: new(CoverageLost, CharacterId: coverageWarning.PilotId), delivery: coverageWarning);
+            if (arrival is not null)
+                _owner._alerts.Raise(1, "route", $"{ArrivalTitle}. {ArrivalText}",
+                    facts: new(ArrivedInSpace, SystemId: fix.SystemId, CharacterId: arrival.PilotId), delivery: arrival);
             if (route is not null && fix.Sde is { } sde) CheckGates(fix, route, sde, now);
         }
 
@@ -605,22 +626,22 @@ public sealed partial class RouteFeature : IBoardFeature
         private void CheckGates(PilotFix fix, RouteWatch.State route, SdeLite sde, DateTime now)
         {
             var threats = _owner._killfeed.Threats;
-            var legs = RouteWatch.TravelLegs(route.Systems, route.Index, 3).ToList();
-            var camps = _owner._killfeed.RouteCamps(legs, sde, now);
+            var legs = RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft).ToList();
+            var camps = _owner._killfeed.RouteCamps(legs, sde, now).ToLookup(camp => camp.SystemId);
             var kills = threats.Recent(now - TimeSpan.FromMinutes(20));
             foreach (var leg in legs)
             {
                 bool OnPath(long gate) => leg.Side(sde, gate) is not null;
-                var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
-                var ahead = leg.Jumps switch { 1 => "one jump", 2 => "two jumps", _ => "three jumps" };
-                // Warned once when first seen ahead, and again just before the jump into it
-                var stage = leg.Jumps == 1 ? "next" : "ahead";
-
-                var legCamps = camps.Where(c => c.SystemId == leg.System && c.Probability >= 0.5 && OnPath(c.GateId)).ToList();
+                var nearby = leg.Jumps <= ImmediateCoverageCrossings;
+                var legCamps = camps[leg.System].Where(c => c.Probability >= 0.5 && OnPath(c.GateId)).ToList();
                 foreach (var camp in legCamps)
                     WarnCamp(camp, leg, sde, fix, route);
 
-                if (leg.Jumps == 0) continue;
+                if (!nearby || leg.Jumps == 0) continue;
+                var system = SystemName(fix, leg.System);
+                var ahead = leg.Jumps switch { 1 => "one jump", 2 => "two jumps", _ => "three jumps" };
+                // Warn once when first seen ahead and again at the next gate.
+                var stage = leg.Jumps == 1 ? "next" : "ahead";
                 var gateKills = kills.Where(k => k.SystemId == leg.System && !k.Pod && k.GateId is { } g && OnPath(g))
                     .GroupBy(k => k.GateId!.Value);
                 foreach (var onGate in gateKills)
@@ -630,7 +651,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     var gate = _owner._killfeed.GateName(last.GateId!.Value);
                     var side = leg.Side(sde, onGate.Key);
                     var minutes = Math.Max(0, (int)Math.Round((now - last.Time).TotalMinutes));
-                    var p = camps.FirstOrDefault(c => c.GateId == last.GateId)?.Probability;
+                    var p = camps[leg.System].FirstOrDefault(c => c.GateId == last.GateId)?.Probability;
                     var alert = _owner._alerts.Raise(1, "intel",
                         $"Gate kill on {gate} in {system}, {ahead} ahead on your route: {last.Victim} {minutes} minutes ago by {last.Attackers.Count} pilots (your {side} gate).",
                         $"Gate kill on {gate} in {system}, {ahead} ahead.",
@@ -657,6 +678,7 @@ public sealed partial class RouteFeature : IBoardFeature
             while (Moves.TryDequeue(out var move))
             {
                 if (move.CharacterId != fix.Who?.CharacterId || move.Grant != fix.Who?.GrantId || fix.Sde is null) continue;
+                if (_arrival is { } arrival && move.To != arrival.System) _arrival = null;
                 _campBrake = null;
                 if (move.GateCrossing)
                 {
@@ -684,9 +706,16 @@ public sealed partial class RouteFeature : IBoardFeature
                 {
                     _ended = "arrived";
                     if (previous is { Following: true, JumpsLeft: > 0 } && previous.Systems[^1] == move.To)
+                    {
                         LeadTime?.RouteCompleted(move with { From = previous.Systems[^2] });
+                        if (move.Grant is { } grant && _owner._settings.Current is { Enabled: true, Killfeed: true })
+                            _arrival = new(previous.TripId, grant, move.To, move.At ?? move.Observed);
+                    }
                 }
             }
+            if (_arrival is { } reached && (fix.Who?.GrantId != reached.Grant || fix.Docked == true
+                || fix.SystemId != 0 && fix.SystemId != reached.System || now - reached.At >= ArrivalLifetime))
+                _arrival = null;
             RefreshWatchMap(fix);
             RestoreRoute(fix, now);
             if (fix.HasPositionEvidence(now))
@@ -704,6 +733,32 @@ public sealed partial class RouteFeature : IBoardFeature
                 LeadTime?.Prune(now, Watch.Current);
             }
             if (saved && original != Watch.Current) SaveRoute(fix.Who?.CharacterId);
+        }
+
+        private Arrival? CurrentArrival(PilotFix fix, DateTime now)
+            => _arrival is { } arrival && fix.Who?.GrantId == arrival.Grant && fix.SystemId == arrival.System
+                && fix.Docked == false && fix.Online && fix.HasOnlineEvidence(now) && fix.HasPhonePosition(now)
+                && now >= arrival.At && now - arrival.At < ArrivalLifetime
+                && _owner._settings.Current is { Enabled: true, Killfeed: true } ? arrival : null;
+
+        private AlertDelivery? PrepareArrival(PilotFix fix, DateTime now)
+        {
+            if (CurrentArrival(fix, now) is not { Announced: false } arrival || fix.Who is not { } pilot) return null;
+            arrival.Announced = true;
+            var until = arrival.At + ArrivalLifetime;
+            var expires = now.AddSeconds(20);
+            return new(arrival.Incident, 1, ArrivalTitle, pilot.CharacterId, pilot.Name, fix.SystemName, arrival.At,
+                expires < until ? expires : until, until) { VoiceOnly = true };
+        }
+
+        internal bool IsArrivalCurrent(PilotFix fix, AlertDelivery delivery)
+        {
+            lock (_routeGate)
+            {
+                var now = Now;
+                FollowMovesForRead(now, fix);
+                return CurrentArrival(fix, now)?.Incident == delivery.Incident;
+            }
         }
 
         private void RefreshWatchMap(PilotFix fix)
@@ -744,7 +799,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 if (route is null || State(fix, route) != "watching") return false;
             }
             if (fix.Sde is not { } sde) return false;
-            var leg = RouteWatch.TravelLegs(route.Systems, route.Index, 3)
+            var leg = RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft)
                 .FirstOrDefault(l => l.System == camp.SystemId && l.Side(sde, camp.GateId) is not null);
             return leg is not null && WarnCamp(camp, leg, sde, fix, route);
         }
@@ -780,19 +835,42 @@ public sealed partial class RouteFeature : IBoardFeature
             var gate = _owner._killfeed.GateName(camp.GateId);
             var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
             var side = leg.Side(sde, camp.GateId);
-            var ahead = leg.Jumps switch { 0 => "before the jump", 1 => "one jump ahead", 2 => "two jumps ahead", _ => "three jumps ahead" };
-            var stage = leg.Jumps <= 1 ? "next" : "ahead";
+            var crossing = leg.Jumps + (side == "departure" ? 1 : 0);
+            var ahead = crossing switch { 1 when leg.Jumps == 0 => "before the jump", 1 => "one jump ahead",
+                2 => "two jumps ahead", 3 => "three jumps ahead", _ => $"{crossing} jumps ahead" };
+            var stage = crossing == 1 ? "next" : "ahead";
             var warning = camp.Probability >= 0.7 ? CampAhead : "Possible camp";
+            if (crossing > 1 && fix.HasCurrentPosition(Now) && fix.Who is { } pilot)
+            {
+                var now = Now;
+                delivery = new($"route-camp:{route.TripId:N}:{camp.GateId}", 1, CampAhead,
+                    pilot.CharacterId, pilot.Name, $"{gate} · {system}", now, now.AddSeconds(15), now.AddMinutes(45),
+                    FromSystem: route.Systems[route.Index + crossing - 1], NextSystem: route.Systems[route.Index + crossing])
+                    { VoiceOnly = true };
+            }
             var alert = _owner._alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
                 $"Camp {(camp.Probability >= 0.7 ? "likely" : "possible")} on {gate} in {system}, {ahead} on your route (your {side} gate): {camp.Reasons}.",
                 $"{warning} on {gate} in {system}, {ahead}." + (delivery?.Stage == 2 ? " Smartbomb kills." : ""),
                 key: $"route-camp:{camp.GateId}:{stage}:{camp.Probability >= 0.7}", cooldown: TimeSpan.FromMinutes(20),
-                facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
+                facts: new AlertFacts(CampWarning, camp.Probability, leg.System, gate,
                     new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
                         last_kill = camp.LastKill, smartbombs = camp.Smartbombs, route = route.Source,
                         attribution = camp.Cyno }, fix.Who?.CharacterId), delivery: delivery);
             RecordWarning(fix, route, leg, side!, GateReport.CampSource(camp), camp.LastKill, camp.Received, alert);
             return alert is not null;
+        }
+
+        internal bool IsFarCampCurrent(PilotFix fix, AlertDelivery delivery)
+        {
+            lock (_routeGate)
+            {
+                var now = Now;
+                FollowMovesForRead(now, fix);
+                return Watch.Current is { } route && State(fix, route) == "watching" && fix.HasCurrentPosition(now)
+                    && delivery.Incident.StartsWith($"route-camp:{route.TripId:N}:", StringComparison.Ordinal)
+                    && route.Systems.Skip(route.Index + 1).Zip(route.Systems.Skip(route.Index + 2))
+                        .Any(edge => edge.First == delivery.FromSystem && edge.Second == delivery.NextSystem);
+            }
         }
     }
 }

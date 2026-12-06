@@ -202,7 +202,7 @@ internal sealed partial class RoutePage : IDisposable
             : _sample is not null ? pilotId == 1 ? _sample.Watch
             : pilotId == 3 && _data.Multibox ? BoardSample.ScoutRoute() : null
             : _data.Computer.PilotFixFor(pilotId) is { Who: not null } fix
-                ? _data.Computer.Feature<RouteFeature>()?.View(fix) : null;
+                ? _data.Computer.Feature<RouteFeature>()?.View(fix, wholeRoute: true) : null;
 
     private RouteFeature.RerouteState? Reroute(long pilotId)
         => _sample is not null ? pilotId == 1 && _sample.Reroute is { } state
