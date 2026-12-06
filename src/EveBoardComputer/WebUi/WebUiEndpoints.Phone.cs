@@ -165,9 +165,9 @@ internal static partial class WebUiEndpoints
         string? matchSystem = null, bool autopilotStopped = false)
     {
         if (reroute?.Warning is { AutopilotOn: true } resumed)
-            return Camp(resumed.CampSystem, resumed.Crossing, "Autopilot on. Hold.", resumed.Attribution);
+            return Camp(resumed.CampSystem, resumed.Crossing, Hold("Autopilot on. Hold.", resumed.Reason), resumed.Attribution);
         if (reroute?.Warning is { Braked: true } brake)
-            return Camp(brake.CampSystem, brake.Crossing, "Autopilot stopped. Hold.", brake.Attribution);
+            return Camp(brake.CampSystem, brake.Crossing, Hold("Autopilot stopped. Hold.", brake.Reason), brake.Attribution);
         if (reroute?.Change is { Title: "Reroute failed" } failure)
             return Camp(failure.CampSystem, failure.Crossing, failure.Detail == "Waypoints restored"
                 ? "Route change failed. Previous route kept." : "Route change failed. Check your route in EVE.", failure.Attribution);
@@ -184,14 +184,11 @@ internal static partial class WebUiEndpoints
 
         string? Instruction(int? crossing, string? reason)
         {
-            if (crossing == 1) return autopilotStopped ? "Autopilot stopped. Hold." : "Hold before jumping.";
-            return reason switch
+            if (crossing == 1) return Hold(autopilotStopped ? "Autopilot stopped. Hold." : "Hold before jumping.", reason);
+            return DetourReason(reason) ?? (reason switch
             {
-                RouteFeature.DetourCoverage => "Detour coverage missing.",
                 RouteFeature.AwaitingFork => "Detour planned.",
-                RouteFeature.NoSaferRoute => "No safer detour.",
                 RouteFeature.AlreadyRerouted => "Already rerouted.",
-                RouteFeature.AddsLowSec => "Detour adds low-sec or null-sec.",
                 RouteFeature.AutoOff => "Auto reroute off.",
                 RouteFeature.Stopped => "Auto reroute stopped.",
                 RouteFeature.WatchOnly => "Watch only.",
@@ -199,8 +196,19 @@ internal static partial class WebUiEndpoints
                 RouteFeature.PositionUnknown => "Position unknown.",
                 RouteFeature.WaypointAccess => "Waypoint access unavailable.",
                 _ => null
-            };
+            });
         }
+
+        static string Hold(string instruction, string? reason)
+            => DetourReason(reason) is { } detail ? $"{instruction} {detail}" : instruction;
+
+        static string? DetourReason(string? reason) => reason switch
+        {
+            RouteFeature.DetourCoverage => "Detour coverage missing.",
+            RouteFeature.NoSaferRoute => "No safer detour.",
+            RouteFeature.AddsLowSec => "Detour adds low-sec or null-sec.",
+            _ => null
+        };
 
         static Cue Camp(string? place, int? crossing, string? instruction, CynoAttribution? attribution = null)
         {

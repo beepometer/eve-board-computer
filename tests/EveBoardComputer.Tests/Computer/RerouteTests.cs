@@ -12,6 +12,7 @@ using EveBoardComputer.Tests.Computer.Replay;
 using EveBoardComputer.Tools;
 using EveBoardComputer.WebUi;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SystemKills = EveBoardComputer.Models.SystemKills;
 
@@ -1040,7 +1041,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.True(board.CanInterrupt(brake));
         var stoppedPhone = WebUiEndpoints.StatusForPage(board);
         Assert.Equal("Camp ahead", stoppedPhone.Cue?.Title);
-        Assert.Equal("Autopilot stopped. Hold.", stoppedPhone.Cue?.Instruction);
+        Assert.Equal("Autopilot stopped. Hold. No safer detour.", stoppedPhone.Cue?.Instruction);
         Assert.False(stoppedPhone.Route?.AutopilotOff);
         Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.HoldBeforeJump);
 
@@ -1061,7 +1062,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Empty(test.Stops());
         var stillBrakedPhone = WebUiEndpoints.StatusForPage(board);
         Assert.Equal("Camp ahead", stillBrakedPhone.Cue?.Title);
-        Assert.Equal("Autopilot stopped. Hold.", stillBrakedPhone.Cue?.Instruction);
+        Assert.Equal("Autopilot stopped. Hold. No safer detour.", stillBrakedPhone.Cue?.Instruction);
         Assert.False(stillBrakedPhone.Route?.AutopilotOff);
 
         if (outage)
@@ -1354,7 +1355,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task DockedChecksTheWholeRouteAndDetectsACampBeyondFlightRange()
+    public async Task TheWholeRouteIsAssessedInFlightAndDocked()
     {
         const long far = 18, final = 19, farGate = 50_000_006;
         var map = Map();
@@ -1369,13 +1370,14 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.Set(final, final);
         await test.CampAt(final, farGate);
         await test.Check();
-        Assert.Null(test.View());
+        Assert.Equal(5, test.View()?.Warning?.Crossing);
+        Assert.Equal(RouteFeature.NoSaferRoute, test.View()?.Warning?.Reason);
         var board = test.Engine.Get<BoardComputer>();
         board.UseDemoData();
         var inFlight = WebUiEndpoints.StatusForPage(board);
         Assert.Equal(["no_kills", "no_kills", "no_kills", "no_kills", "camp"], inFlight.Route!.Gates.Select(gate => gate.State));
-        Assert.NotEqual(RouteFeature.CampAhead, inFlight.Cue?.Title);
-        Assert.DoesNotContain(inFlight.OtherCues ?? [], cue => cue.Title == RouteFeature.CampAhead);
+        Assert.Equal(RouteFeature.CampAhead, inFlight.Cue?.Title);
+        Assert.Equal("No safer detour.", inFlight.Cue?.Instruction);
 
         await test.Dock();
         await test.Check();
@@ -2444,7 +2446,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         internal RouteFeature Route { get; }
         internal Flight(bool? auto = null, string? folder = null, DateTime? start = null, long position = Start,
             long pilotId = PilotId, SdeLite? map = null, bool shortest = false, SdeService? sde = null, bool realSpeech = false,
-            IKillHistory? history = null, Guid? grant = null)
+            IKillHistory? history = null, Guid? grant = null, ILogger<RouteFeature>? routeLogger = null)
         {
             Handler = new MockHttpMessageHandler();
             var config = new ComputerConfig();
@@ -2458,6 +2460,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
                 if (folder is not null) b.Services.AddSingleton(new ComputerOptions { DataPath = folder });
                 if (sde is not null) b.Services.AddSingleton(sde);
                 if (history is not null) b.Services.AddSingleton(history);
+                if (routeLogger is not null) b.Services.AddSingleton(routeLogger);
                 if (realSpeech) b.Services.AddSingleton<ISpeechOutput>(sp => sp.GetRequiredService<SpeechService>());
             });
             var pilot = new StoredCharacter(pilotId, "Test Pilot", "refresh", [.. SsoOptions.DefaultScopes, CharacterDataService.WaypointScope], DateTimeOffset.UtcNow);

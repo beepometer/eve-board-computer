@@ -193,13 +193,13 @@ public sealed class ZkillLiveTests
         {
             var requestCount = handler.Requests.Count;
             var pending = zkill.LiveKillAsync(sequence, default);
-            time.Advance(TimeSpan.FromMilliseconds(59));
+            time.Advance(TimeSpan.FromMilliseconds(209));
             Assert.Equal(requestCount, handler.Requests.Count);
             time.Advance(TimeSpan.FromMilliseconds(1));
             Assert.NotNull(await pending.WaitAsync(TimeSpan.FromSeconds(5)));
         }
         Assert.All(handler.Requests.Zip(handler.Requests.Skip(1)),
-            pair => Assert.True(pair.Second.At - pair.First.At >= TimeSpan.FromMilliseconds(100)));
+            pair => Assert.True(pair.Second.At - pair.First.At >= TimeSpan.FromMilliseconds(250)));
     }
 
     [Fact]
@@ -257,16 +257,17 @@ public sealed class ZkillLiveTests
         for (var i = 0; i < 3; i++)
         {
             Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
-            time.Advance(TimeSpan.FromMilliseconds(100));
+            time.Advance(TimeSpan.FromMilliseconds(250));
         }
         Assert.Equal([100L, 101, 102], seen);
         Assert.Equal(["sequence", "sequence", "100", "100", "101", "102"], handler.Requests.Select(r => r.Path));
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AFeedPauseRetainsTheCursorUntilTheSameSequenceIsRead(bool throttled)
+    [InlineData("network")]
+    [InlineData("retry-after")]
+    [InlineData("no-header")]
+    public async Task AFeedPauseRetainsTheCursorUntilTheSameSequenceIsRead(string failure)
     {
         using var replay = new ReplayEngine(Now, new ComputerConfig());
         replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
@@ -280,7 +281,8 @@ public sealed class ZkillLiveTests
             if (file == "sequence") return Json("""{"sequence":100}""");
             if (pause)
             {
-                if (throttled) return Throttle(new RetryConditionHeaderValue(TimeSpan.FromMinutes(1)));
+                if (failure == "retry-after") return Throttle(new RetryConditionHeaderValue(TimeSpan.FromMinutes(1)));
+                if (failure == "no-header") return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
                 throw new HttpRequestException("Network unavailable");
             }
             var sequence = int.Parse(file);
@@ -293,7 +295,10 @@ public sealed class ZkillLiveTests
         });
         using var http = new HttpClient(handler);
         var feature = new KillfeedFeature(new ZkillKillFeed(new ZkillClient(http, time)), replay.Get<SettingsStore>(),
-            replay.Get<AlertBus>(), replay.Pilot, NullLogger<KillfeedFeature>.Instance, time);
+            replay.Get<AlertBus>(), replay.Pilot, NullLogger<KillfeedFeature>.Instance, time, eveKill: replay.EveKill)
+        {
+            WatchedRouteLegs = () => [new(0, null, ReplayEngine.Tama, null)]
+        };
         var seen = new List<long>();
         feature.KillSeen += kill => seen.Add(kill.KillmailId);
         Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
@@ -301,12 +306,17 @@ public sealed class ZkillLiveTests
         Assert.Equal(TimeSpan.FromSeconds(6), await feature.StepAsync(default));
         var before = feature.Diagnostics().R2z2;
         Assert.Equal("Live", before.State);
+        Assert.True(feature.CoversWatchedRoute([ReplayEngine.Tama], Now.AddSeconds(1), Now.AddSeconds(2)));
         Assert.Equal(["sequence", "100", "101"], handler.Requests.Select(r => r.Path));
 
         pause = true;
         time.Advance(TimeSpan.FromSeconds(6));
         Assert.Equal(TimeSpan.FromMinutes(1), await feature.StepAsync(default));
         Assert.Equal(before with { State = "Retrying" }, feature.Diagnostics().R2z2);
+        Assert.True(feature.FeedsDown());
+        Assert.False(feature.CoversWatchedRoute([ReplayEngine.Tama], Now.AddSeconds(1), Now.AddSeconds(2)));
+        await feature.StepRouteHistoryAsync(default);
+        Assert.True(feature.CoversWatchedRoute([ReplayEngine.Tama], Now.AddSeconds(1), Now.AddSeconds(2)));
         time.Advance(TimeSpan.FromMinutes(1));
         pause = false;
         published = 102;

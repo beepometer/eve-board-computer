@@ -82,12 +82,15 @@ public sealed partial class ThreatField
                 var losses = g.Select(k => new Loss(k)).ToList();
                 if (!retainEstablished || now - losses[0].Kill.Time <= TimeSpan.FromMinutes(CampWindowMinutes))
                     return ScoreGate(g.Key.SystemId, g.Key.Gate, losses, kills, now, retainEstablished);
-                var extended = ScoreGate(g.Key.SystemId, g.Key.Gate, losses, kills, now, retainEstablished: true);
-                if (extended.Established && extended.Probability >= 0.7
-                    && now - extended.LastKill < EstablishedCampFreshness) return extended;
                 var recent = losses.Where(loss => now - loss.Kill.Time <= TimeSpan.FromMinutes(CampWindowMinutes)).ToList();
-                return recent.Count == 0 ? null : ScoreGate(g.Key.SystemId, g.Key.Gate, recent, kills, now, retainEstablished);
+                var current = recent.Count == 0 ? null : ScoreGate(g.Key.SystemId, g.Key.Gate, recent, kills, now, retainEstablished);
+                if (Retained(current)) return current;
+                var extended = ScoreGate(g.Key.SystemId, g.Key.Gate, losses, kills, now, retainEstablished: true);
+                return Retained(extended) ? extended : current;
             }).OfType<Camp>().OrderByDescending(c => c.Probability).ToList();
+
+        bool Retained(Camp? camp) => camp is { Established: true, Probability: >= 0.7 }
+            && now - camp.LastKill < EstablishedCampFreshness;
     }
 
     private Camp ScoreGate(long system, long gate, List<Loss> losses, List<Kill> all, DateTime now, bool retainEstablished)
@@ -122,9 +125,14 @@ public sealed partial class ThreatField
         var lastAmbush = ambushes[^1];
         var elsewhere = victims < 2 ? null : all.LastOrDefault(k => k.SystemId != system && k.Time > lastAmbush.Kill.Time
             && k.Attackers.Any(a => a.CharacterId is { } id && lastAmbush.Pilots.Contains(id)));
-        var established = retainEstablished && victims >= 4 && !breaking && elsewhere is null
+        // Two separate traveller interceptions link a sustained camp when the same
+        // hunters stayed on this gate long enough to intercept another traveller.
+        var latestWasTraveller = travellers.Any(loss => loss.Kill.VictimId == lastAmbush.Kill.VictimId);
+        var established = retainEstablished && !breaking && elsewhere is null
             && interceptions.Any(earlier => lastAmbush.Kill.Time - earlier.Kill.Time >= TimeSpan.FromMinutes(10)
-                && SameHunters(lastAmbush, earlier));
+                && SameHunters(lastAmbush, earlier)
+                && (victims >= 4 || (latestWasTraveller && Traveller(earlier.Kill)
+                    && lastAmbush.Kill.Time - earlier.Kill.Time < TimeSpan.FromMinutes(30))));
         // For a sustained camp, measure the repeated interceptions at the time of its latest activity.
         var recentSince = established && now - lastAmbush.Kill.Time < EstablishedCampFreshness
             ? lastAmbush.Kill.Time : now;
