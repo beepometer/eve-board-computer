@@ -640,21 +640,24 @@ public sealed partial class RouteFeature
 
             var path = route.Systems.Skip(route.Index).ToList();
             var lockedExit = fix.ZarzakhLock?.ExitSystem;
-            // Look past the usual approach horizon while an upcoming low-sec entry is still avoidable.
             var beforeLowSec = Galaxy.IsHighSec(sde, path[0]) && !Galaxy.IsHighSec(sde, path[1]);
-            var approachingLowSec = Galaxy.IsHighSec(sde, path[0]) && path.Skip(1).Any(id => !Galaxy.IsHighSec(sde, id));
-            var horizon = fix.ConfirmedDocked(now) || approachingLowSec ? route.JumpsLeft : Math.Min(4, route.JumpsLeft);
             var bySide = incidents.Keys.ToLookup(signal => (signal.System, signal.Other));
             var chat = HostileGateIntel(pilot.CharacterId, now);
             CheckCampBrakeClear(fix, route, sde, now, alerts, bySide[(path[0], path[1])].Any() || bySide[(path[1], path[0])].Any()
                 || HasHostileGateIntel(chat, path[0], path[1]));
-            for (var crossing = 1; crossing <= horizon; crossing++)
+            for (var crossing = 1; crossing <= route.JumpsLeft; crossing++)
             {
                 var from = path[crossing - 1];
                 var to = path[crossing];
                 var signal = bySide[(from, to)].Concat(bySide[(to, from)])
                     .MaxBy(candidate => (!candidate.CynoOnly, candidate.At));
-                if (signal is null) continue;
+                if (signal is null)
+                {
+                    if (crossing == 1 && signals.Any(candidate => candidate.Rank == 3
+                        && ((candidate.System, candidate.Other) == (from, to) || (candidate.System, candidate.Other) == (to, from))))
+                        LogCampBrakeSkipped(route, fix, "camp evidence expired");
+                    continue;
+                }
 
                 var incident = incidents[signal];
                 var place = $"{SystemName(fix, signal.System)} / {SystemName(fix, signal.Other)} gate";
@@ -708,9 +711,13 @@ public sealed partial class RouteFeature
                 }
 
                 // A hold at the next crossing takes precedence over any later diversion.
-                if (crossing == 1 && reason != WaypointAccess && CanBrake(fix, now)
-                    && HasWaypointAccess(fix, route) && !BrakeAttempted(fix, route))
-                    return (null, new(_managedRouteId!.Value, fix, route, incident, warning, reason));
+                if (crossing == 1)
+                {
+                    if (reason != WaypointAccess && CanBrake(fix, now)
+                        && HasWaypointAccess(fix, route) && !BrakeAttempted(fix, route))
+                        return (null, new(_managedRouteId!.Value, fix, route, incident, warning, reason));
+                    LogCampBrakeSkipped(route, fix, BrakeAttempted(fix, route) ? "already attempted" : reason);
+                }
                 if (reason == AwaitingFork)
                     _routeWarning ??= warning with { Title = "Detour planned", Reason = reason };
                 else

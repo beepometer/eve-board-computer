@@ -1,0 +1,142 @@
+[
+  {
+    "Time": "2026-12-06T18:31:31Z",
+    "SystemId": 30002681,
+    "GateId": 50010883,
+    "VictimGroupId": 31,
+    "Victim": "Caldari Shuttle",
+    "Pod": false,
+    "Attackers": [
+      {
+        "CharacterId": 94857233,
+        "CorporationId": 98560834,
+        "AllianceId": 99010421,
+        "ShipGroupId": 963,
+        "Ship": "Loki",
+        "Smartbomb": false
+      }
+    ],
+    "Received": "2026-12-06T19:07:25.06272Z",
+    "KillmailId": 140388553,
+    "VictimId": 2119107128,
+    "VictimCorp": 98791332,
+    "VictimAlliance": 1354830081,
+    "VictimType": 672,
+    "HighSec": true,
+    "KnownCampers": false,
+    "EnrichedAt": null,
+    "Ganked": false
+  },
+  {
+    "Time": "2026-12-06T18:32:30Z",
+    "SystemId": 30002681,
+    "GateId": 50010883,
+    "VictimGroupId": 29,
+    "Victim": "Capsule",
+    "Pod": true,
+    "Attackers": [
+      {
+        "CharacterId": 94857233,
+        "CorporationId": 98560834,
+        "AllianceId": 99010421,
+        "ShipGroupId": 963,
+        "Ship": "Loki",
+        "Smartbomb": false
+      }
+    ],
+    "Received": "2026-12-06T19:07:25.062947Z",
+    "KillmailId": 140388568,
+    "VictimId": 2119107128,
+    "VictimCorp": 98791332,
+    "VictimAlliance": 1354830081,
+    "VictimType": 670,
+    "HighSec": true,
+    "KnownCampers": false,
+    "EnrichedAt": null,
+    "Ganked": false
+  },
+  {
+    "Time": "2026-12-06T18:52:30Z",
+    "SystemId": 30002681,
+    "GateId": 50010883,
+    "VictimGroupId": 29,
+    "Victim": "Capsule",
+    "Pod": true,
+    "Attackers": [
+      {
+        "CharacterId": 819004125,
+        "CorporationId": 98663472,
+        "AllianceId": 99002775,
+        "ShipGroupId": 420,
+        "Ship": "Thrasher",
+        "Smartbomb": false
+      }
+    ],
+    "Received": "2026-12-06T19:07:28.734081Z",
+    "KillmailId": 140388918,
+    "VictimId": 2124810657,
+    "VictimCorp": 98811833,
+    "VictimAlliance": null,
+    "VictimType": 670,
+    "HighSec": true,
+    "KnownCampers": false,
+    "EnrichedAt": null,
+    "Ganked": false
+  },
+  {
+    "Time": "2026-12-06T19:11:45Z",
+    "SystemId": 30002681,
+    "GateId": 50010883,
+    "VictimGroupId": 830,
+    "Victim": "Buzzard",
+    "Pod": false,
+    "Attackers": [
+      {
+        "CharacterId": 819004125,
+        "CorporationId": 98663472,
+        "AllianceId": 99002775,
+        "ShipGroupId": 420,
+        "Ship": "Thrasher",
+        "Smartbomb": false
+      }
+    ],
+    "Received": "2026-12-06T19:11:50.355299Z",
+    "KillmailId": 140389384,
+    "VictimId": 2121994138,
+    "VictimCorp": 98834856,
+    "VictimAlliance": null,
+    "VictimType": 11192,
+    "HighSec": true,
+    "KnownCampers": false,
+    "EnrichedAt": null,
+    "Ganked": false
+  },
+  {
+    "Time": "2026-12-06T19:11:52Z",
+    "SystemId": 30002681,
+    "GateId": 50010883,
+    "VictimGroupId": 29,
+    "Victim": "Capsule",
+    "Pod": true,
+    "Attackers": [
+      {
+        "CharacterId": 819004125,
+        "CorporationId": 98663472,
+        "AllianceId": 99002775,
+        "ShipGroupId": 420,
+        "Ship": "Thrasher",
+        "Smartbomb": false
+      }
+    ],
+    "Received": "2026-12-06T19:12:59.621985Z",
+    "KillmailId": 140389385,
+    "VictimId": 2121994138,
+    "VictimCorp": 98834856,
+    "VictimAlliance": null,
+    "VictimType": 670,
+    "HighSec": true,
+    "KnownCampers": true,
+    "EnrichedAt": null,
+    "Ganked": false
+  }
+]

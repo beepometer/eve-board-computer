@@ -112,8 +112,8 @@ public sealed class ZkillClient : IKillHistory
             var now = _time.GetUtcNow();
             if (_liveRetryAt > now) throw new ZkillBusyException(_liveBusyStatus, _liveRetryAt - now, file);
 
-            // Both R2Z2 files share the 15 requests/sec/IP limit.
-            var wait = _liveLast.AddMilliseconds(100) - now;
+            // Leave room under the shared 15 requests/sec/IP limit during catch-up.
+            var wait = _liveLast.AddMilliseconds(250) - now;
             if (wait > TimeSpan.Zero) await Task.Delay(wait, _time, ct);
             _liveLast = _time.GetUtcNow();
             var response = await _http.GetAsync($"https://r2z2.zkillboard.com/ephemeral/{file}.json", ct);

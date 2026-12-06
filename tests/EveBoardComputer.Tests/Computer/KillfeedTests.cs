@@ -10,6 +10,29 @@ namespace EveBoardComputer.Tests.Computer;
 
 public sealed class KillfeedTests
 {
+    [Fact]
+    public async Task ARunningR2z2ReaderRejoinsTheHeadAfterItsFrontierAgesOut()
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var feed = replay.Killfeed;
+        await feed.StepAsync(default);
+        replay.Feed.Publish(Kill(1, Start.AddSeconds(1)));
+        replay.Time.Advance(TimeSpan.FromHours(2));
+        var resumed = replay.Time.GetUtcNow().UtcDateTime;
+        replay.Feed.Publish(Kill(2, resumed.AddSeconds(-1)));
+
+        await feed.StepAsync(default);
+        Assert.Equal("Live", feed.Diagnostics().R2z2.State);
+        Assert.Equal(0, feed.KillsSeen);
+        Assert.False(feed.CoversWatchedRoute([ReplayEngine.Tama], resumed.AddMinutes(-45), resumed.AddSeconds(-45)));
+
+        replay.Time.Advance(TimeSpan.FromSeconds(1));
+        replay.Feed.Publish(Kill(3, replay.Time.GetUtcNow().UtcDateTime));
+        await feed.StepAsync(default);
+        Assert.Equal(3, Assert.Single(feed.Threats.Recent(resumed)).KillmailId);
+    }
+
     private static readonly DateTime Start = new(2026, 11, 29, 22, 0, 0, DateTimeKind.Utc);
 
     [Fact]

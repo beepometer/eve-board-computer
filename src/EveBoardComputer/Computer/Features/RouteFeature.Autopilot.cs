@@ -1,5 +1,6 @@
 using EveBoardComputer.Services;
 using EveBoardComputer.Sde;
+using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
 
@@ -62,6 +63,7 @@ public sealed partial class RouteFeature
         private AutopilotStop? _stop;
         private (Guid Grant, bool Engaged)? _autopilot;
         private CampBrakeWrite? _campBrake;
+        private (Guid Trip, int Crossing, string Reason, string Autopilot)? _lastBrakeSkip;
         private (Guid Trip, long System, DateTime At)? _visitedPin;
         private DateTime? _writingSince;
         private (Guid Trip, DateTime Start, DateTime Finished, string Reason)? _recentWrite;
@@ -143,6 +145,18 @@ public sealed partial class RouteFeature
         private bool BrakeAttempted(PilotFix fix, RouteWatch.State route)
             => _campBrake is { } brake && brake.OnApproach(fix, route);
 
+        private void LogCampBrakeSkipped(RouteWatch.State route, PilotFix fix, string reason)
+        {
+            var autopilot = AutopilotIs(fix, engaged: true) ? "engaged"
+                : AutopilotIs(fix, engaged: false) ? "disengaged" : "unknown";
+            var decision = (route.TripId, route.Index, reason, autopilot);
+            if (_lastBrakeSkip == decision) return;
+            _lastBrakeSkip = decision;
+            _owner._logger?.LogInformation(
+                "Camp brake skipped at {System} toward {NextSystem} ({Reason}). Autopilot {Autopilot}, brake enabled {BrakeEnabled}, waypoint access {WaypointAccess}.",
+                route.Here, route.Systems[route.Index + 1], reason, autopilot, _owner._settings.Current.CampBrake, HasWaypointAccess(fix, route));
+        }
+
         private async Task ApplyCampBrakeAsync(CampBrakeWrite brake, RerouteAlerts alerts, CancellationToken stop)
         {
             var pilot = brake.Position.Who!;
@@ -150,10 +164,14 @@ public sealed partial class RouteFeature
             lock (_routeGate)
             {
                 var fix = Fix;
-                if (!SameQueueContext(fix)) return;
-                if (brake.Warning.CynoOnly && !_owner._killfeed.CynoFallbackAvailable) return;
+                if (!SameQueueContext(fix) || brake.Warning.CynoOnly && !_owner._killfeed.CynoFallbackAvailable)
+                {
+                    LogCampBrakeSkipped(brake.Route, fix, "route or feed changed before the write");
+                    return;
+                }
                 if (!CanBrake(fix, Now) || brake.Warning.Expires <= Now)
                 {
+                    LogCampBrakeSkipped(brake.Route, fix, "autopilot or camp eligibility changed before the write");
                     MarkNotRerouted(brake.Warning, brake.Camp, brake.Reason, alerts);
                     return;
                 }
@@ -170,6 +188,9 @@ public sealed partial class RouteFeature
             {
                 var fix = Fix;
                 var complete = failure is null && sameGrant && StillCurrent(fix);
+                _owner._logger?.LogInformation(
+                    "Camp brake {Outcome} at {System} toward {NextSystem}. EVE acknowledged {Written} of {Total} waypoint writes.",
+                    complete ? "confirmed" : "unconfirmed", brake.Route.Here, brake.Next, failure?.Written ?? queue.Count, queue.Count);
                 if (!complete && (failure is null || failure.MayHaveChanged) && _managedRouteId == brake.RouteId
                     && _managedGrant == pilot.GrantId && Watch.Current?.TripId == brake.Route.TripId)
                 {

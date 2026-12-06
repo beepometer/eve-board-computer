@@ -25,7 +25,6 @@ public sealed partial class KillfeedFeature
     private readonly Source _eveKillSource = new();
     private KillFeedHead? _r2z2Head;
     private DateTime _r2z2HeadAt;
-    private bool _r2z2NeedsHead;
     private int _misses;
 
     private bool Listening => _settings.Current is { Enabled: true, Killfeed: true } && _pilot.Now.Near.Count > 0;
@@ -78,11 +77,16 @@ public sealed partial class KillfeedFeature
         if (!_settings.Current.ZkillR2z2 || !StartStep(_r2z2)) return TimeSpan.FromSeconds(10);
         try
         {
-            if (_r2z2.Cursor == 0 || _r2z2NeedsHead)
+            var cutoff = Now - ThreatField.Memory;
+            if (_r2z2.Cursor == 0 || !(_r2z2.From >= cutoff || _r2z2.LastHeadAt >= cutoff
+                || _r2z2.Through >= cutoff || _r2z2.SequenceThrough >= cutoff))
             {
                 var head = await ReadR2z2HeadAsync(stop);
-                ResetSource(_r2z2, head.FirstFile ?? head.Sequence + 1, Now);
-                _r2z2NeedsHead = false;
+                var next = head.FirstFile ?? head.Sequence + 1;
+                if (_r2z2.Cursor != 0)
+                    _logger.LogInformation("Killfeed: R2Z2 frontier aged out. Resuming at {Next} from {Previous}.", next, _r2z2.Cursor);
+                ResetSource(_r2z2, next, Now);
+                _misses = 0;
             }
 
             LiveKill? kill;
@@ -277,7 +281,11 @@ public sealed partial class KillfeedFeature
             source.State = "Retrying";
             BreakSequence(source);
             source.Backoff = DelayAfter(ex, source.Backoff);
-            _logger.LogWarning("Killfeed: {Source}: {Error}; retry in {Seconds:0}s", name, ex.Message, source.Backoff.TotalSeconds);
+            if (source == _r2z2 && ex is ZkillBusyException { Status: 429 } busy)
+                _logger.LogWarning("Killfeed: R2Z2: {Error} Cursor {Cursor}, last advertised {Head}, Retry-After {RetryAfter}. Retrying in {Seconds:0}s.",
+                    ex.Message, source.Cursor, _r2z2Head?.Sequence, busy.RetryAfter, source.Backoff.TotalSeconds);
+            else
+                _logger.LogWarning("Killfeed: {Source}: {Error}; retry in {Seconds:0}s", name, ex.Message, source.Backoff.TotalSeconds);
             return source.Backoff;
         }
     }

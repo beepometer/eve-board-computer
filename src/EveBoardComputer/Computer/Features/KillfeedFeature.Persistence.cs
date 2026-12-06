@@ -56,10 +56,6 @@ public sealed partial class KillfeedFeature
 
                 if (saved.History is { Groups: not null, Hours: not null }) _threats.RestoreHistory(saved.History, now);
                 Restore(_r2z2, saved.R2z2);
-                // Start at the current pointer when the last verified frontier is outside
-                // the board's evidence window.
-                var r2z2Through = new[] { _r2z2.SequenceThrough, _r2z2.Through, _r2z2.From }.Max();
-                _r2z2NeedsHead = _r2z2.Cursor > 0 && !(r2z2Through >= now - ThreatField.Memory);
                 Restore(_eveKillSource, saved.EveKill);
                 if (Guid.TryParseExact(saved.KillmailQueue, "N", out _)) _killmailQueue = saved.KillmailQueue;
                 _coverageStarted = saved.Started;
