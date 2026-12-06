@@ -43,7 +43,8 @@ public sealed partial class RouteFeature
     private sealed record Signal(long System, long Other, int Rank, DateTime At, DateTime? Observed,
         CynoAttribution? Attribution = null, bool CynoOnly = false, bool Established = false);
     private sealed record Evaluation(RouteWatch.State Route, SdeLite Map, List<Signal> Evidence,
-        int Crossing, long? LockedExit, bool AllowNextGate, RouteService.Diversion? Detour, HashSet<long> CandidateSystems);
+        int Crossing, long? LockedExit, bool AllowNextGate, int MaxExtraJumps, RouteService.Diversion? Detour, HashSet<long> CandidateSystems,
+        Dictionary<(long System, long Other), int> Gates);
     private sealed record DiversionWrite(Guid RouteId, PilotFix Position, RouteWatch.State Route, Signal Signal, RouteNotice Warning, Incident Incident,
         RouteService.Diversion Detour, int ForkDistance, bool AtPendingFork, bool NeedsHourlyKills, long HistoryRevision);
     internal sealed record RouteNotice(long PilotId, string Pilot, string Title, string? Place = null,
@@ -104,6 +105,7 @@ public sealed partial class RouteFeature
     internal const string NextGate = "NEXT GATE";
     internal const string NoSaferRoute = "NO SAFER ROUTE";
     internal const string DetourCoverage = "DETOUR COVERAGE";
+    internal const string DetourLimit = "DETOUR OVER LIMIT";
     internal const string AwaitingFork = "AWAITING FORK";
     internal const string AlreadyRerouted = "ALREADY REROUTED";
     internal const string AddsLowSec = "ADDS LOW-SEC";
@@ -639,6 +641,7 @@ public sealed partial class RouteFeature
             }
 
             var path = route.Systems.Skip(route.Index).ToList();
+            var maxExtraJumps = _owner._settings.Current.MaxDetourExtraJumps;
             var lockedExit = fix.ZarzakhLock?.ExitSystem;
             var beforeLowSec = Galaxy.IsHighSec(sde, path[0]) && !Galaxy.IsHighSec(sde, path[1]);
             var bySide = incidents.Keys.ToLookup(signal => (signal.System, signal.Other));
@@ -683,7 +686,8 @@ public sealed partial class RouteFeature
                     else if (incident.Failures >= MaxWriteFailures || now < incident.RetryAt)
                         reason = WaypointAccess;
                     else if (PlanDiversion(route, sde, path, [.. signals],
-                        chat, crossing, lockedExit, atFork || FreeToReroute(fix, now) || crossing == 1 || beforeLowSec) is not { } detour)
+                        chat, crossing, lockedExit, atFork || FreeToReroute(fix, now) || crossing == 1 || beforeLowSec, maxExtraJumps)
+                        is not { Detour: { } detour } plan)
                         reason = NoSaferRoute;
                     else if (SameQueue(fix, detour.Waypoints.Select(point => point.Id)))
                         reason = NoSaferRoute;
@@ -695,18 +699,44 @@ public sealed partial class RouteFeature
                     }
                     else
                     {
-                        var covered = HasCoverage(signal, route, detour, now);
-                        var canUseFallback = !covered && (allowHourlyLookup || HasHourlyActivity(hourly, signal.System, now))
-                            && CanCorroborate(signal, route, detour, chat, now);
-                        var fork = path.Zip(detour.Path).TakeWhile(pair => pair.First == pair.Second).Count() - 1;
-                        var waitingForFork = fork > 1 && !FreeToReroute(fix, now);
-                        // Keep tracking the fork while the history query is in flight.
-                        if (waitingForFork)
-                            _pendingFork = (route.TripId, signal.System, signal.Other, path[fork]);
-                        if ((covered || canUseFallback) && !waitingForFork)
-                            return (new(_managedRouteId!.Value, fix, route, signal, warning, incident,
-                                detour, fork, atFork, NeedsHourlyKills: !covered && allowHourlyLookup, historyRevision), null);
-                        reason = covered ? AwaitingFork : DetourCoverage;
+                        var covered = false;
+                        var canUseFallback = false;
+                        if (detour.ExtraJumps <= maxExtraJumps)
+                        {
+                            var alternative = CoveredDiversion(plan, path, signal, detour, now);
+                            if (alternative is not null)
+                            {
+                                detour = alternative;
+                                covered = true;
+                            }
+                            if ((!covered || detour.ExtraJumps > maxExtraJumps)
+                                && (allowHourlyLookup || HasHourlyActivity(hourly, signal.System, now))
+                                && CorroboratedDiversion(plan, path, signal, chat, now) is { } corroborated
+                                && corroborated.ExtraJumps <= maxExtraJumps)
+                            {
+                                detour = corroborated;
+                                canUseFallback = true;
+                                covered = false;
+                            }
+                        }
+
+                        if (detour.ExtraJumps > maxExtraJumps)
+                        {
+                            reason = DetourLimit;
+                            warning = warning with { ExtraJumps = detour.ExtraJumps };
+                        }
+                        else
+                        {
+                            var fork = path.Zip(detour.Path).TakeWhile(pair => pair.First == pair.Second).Count() - 1;
+                            var waitingForFork = fork > 1 && !FreeToReroute(fix, now);
+                            // Keep tracking the fork while the history query is in flight.
+                            if (waitingForFork)
+                                _pendingFork = (route.TripId, signal.System, signal.Other, path[fork]);
+                            if ((covered || canUseFallback) && !waitingForFork)
+                                return (new(_managedRouteId!.Value, fix, route, signal, warning, incident,
+                                    detour, fork, atFork, NeedsHourlyKills: canUseFallback && allowHourlyLookup, historyRevision), null);
+                            reason = covered ? AwaitingFork : DetourCoverage;
+                        }
                     }
                 }
 
@@ -793,6 +823,12 @@ public sealed partial class RouteFeature
             => signal.Observed is { } observed
                 && _owner.HasFeedCoverage(RerouteSystems(route, detour), signal.System, signal.At, observed, now);
 
+        private RouteService.Diversion? CoveredDiversion(Evaluation plan, List<long> path, Signal signal,
+            RouteService.Diversion detour, DateTime now)
+            => HasCoverage(signal, plan.Route, detour, now) ? detour
+                : signal.Observed is { } observed ? FindCoveredDiversion(plan, path,
+                    systems => _owner.HasFeedCoverage(systems, signal.System, signal.At, observed, now)) : null;
+
         private List<ChatIntelFeature.GateIntel> HostileGateIntel(long pilotId, DateTime now)
             => _owner._chat?.Gates(pilotId, now).Where(report => report.Hostile).ToList() ?? [];
 
@@ -806,9 +842,22 @@ public sealed partial class RouteFeature
         // Preserve continuous killmail history on both paths up to the short gap.
         private bool CanCorroborate(Signal signal, RouteWatch.State route, RouteService.Diversion detour,
             List<ChatIntelFeature.GateIntel> chat, DateTime now)
+            => Corroborates(signal, chat, now) && HasCorroboratedCoverage(RerouteSystems(route, detour), now);
+
+        private static bool Corroborates(Signal signal, List<ChatIntelFeature.GateIntel> chat, DateTime now)
             => signal.Observed is { } observed && signal.At <= observed && observed <= now
-                && chat.Any(report => report.System == signal.System && report.Other == signal.Other && now - report.At < CampFreshness)
-                && _owner._killfeed.CoversRoute(RerouteSystems(route, detour), now.AddMinutes(-45), now - CorroboratedGap, requireLiveSource: false);
+                && chat.Any(report => report.System == signal.System && report.Other == signal.Other && now - report.At < CampFreshness);
+
+        private bool HasCorroboratedCoverage(IEnumerable<long> systems, DateTime now)
+            => _owner._killfeed.CoversRoute(systems, now.AddMinutes(-45), now - CorroboratedGap, requireLiveSource: false);
+
+        private RouteService.Diversion? CorroboratedDiversion(Evaluation plan, List<long> path, Signal signal,
+            List<ChatIntelFeature.GateIntel> chat, DateTime now)
+        {
+            if (!Corroborates(signal, chat, now)) return null;
+            return HasCorroboratedCoverage(RerouteSystems(plan.Route, plan.Detour!), now) ? plan.Detour
+                : FindCoveredDiversion(plan, path, systems => HasCorroboratedCoverage(systems, now));
+        }
 
         private static bool HasHourlyActivity(EsiPage<List<SystemKills>>? hourly, long system, DateTime now)
             => hourly is { FreshUntil: { } until, ModifiedAt: { } asOf, Data: { } kills }
@@ -820,7 +869,8 @@ public sealed partial class RouteFeature
             lock (_routeGate)
             {
                 if (Watch.Current is not { } route || State(Fix, route) != "watching") return [];
-                return _evaluation is { } plan && plan.Route == route
+                return _evaluation is { Detour: { } detour } plan && plan.Route == route
+                    && detour.ExtraJumps <= _owner._settings.Current.MaxDetourExtraJumps
                     ? [.. route.Systems.Skip(route.Index), .. plan.CandidateSystems]
                     : route.Systems.Skip(route.Index).ToArray();
             }
@@ -830,10 +880,11 @@ public sealed partial class RouteFeature
         {
             lock (_routeGate)
             {
-                if (_routeWarning is not { Reason: DetourCoverage } warning || warning.Expires <= Now
+                if (_routeWarning is not { Reason: DetourCoverage or DetourLimit } warning || warning.Expires <= Now
                     || _warningRoute != Watch.Current || State(Fix, Watch.Current) != "watching"
                     || _evaluation is not { Detour: { } detour } plan || plan.Route != Watch.Current
-                    || plan.Crossing != warning.Crossing || _autoStopped || !_owner._settings.Current.AutoReroute) return [];
+                    || plan.Crossing != warning.Crossing || detour.ExtraJumps > _owner._settings.Current.MaxDetourExtraJumps
+                    || _autoStopped || !_owner._settings.Current.AutoReroute) return [];
                 return detour.Path.ToArray();
             }
         }
@@ -845,18 +896,30 @@ public sealed partial class RouteFeature
                     ? RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft).ToArray() : [];
         }
 
-        private RouteService.Diversion? PlanDiversion(RouteWatch.State route, SdeLite sde, List<long> path,
-            List<Signal> signals, List<ChatIntelFeature.GateIntel> chat, int crossing, long? lockedExit, bool allowNextGate)
+        private Evaluation PlanDiversion(RouteWatch.State route, SdeLite sde, List<long> path,
+            List<Signal> signals, List<ChatIntelFeature.GateIntel> chat, int crossing, long? lockedExit, bool allowNextGate, int maxExtraJumps)
         {
             signals.AddRange(chat.Select(report => new Signal(report.System, report.Other, 3, report.At, report.Observed)));
             if (_evaluation is { } previous && previous.Route == route && previous.Map == sde
                 && previous.Crossing == crossing && previous.LockedExit == lockedExit && previous.AllowNextGate == allowNextGate
-                && previous.Evidence.SequenceEqual(signals)) return previous.Detour;
+                && previous.MaxExtraJumps == maxExtraJumps && previous.Evidence.SequenceEqual(signals)) return previous;
             var gates = signals.GroupBy(s => (s.System, s.Other)).ToDictionary(g => g.Key, g => g.Max(s => s.Rank));
             var candidateSystems = new HashSet<long>();
-            var detour = RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit, candidateSystems, allowNextGate: allowNextGate);
-            _evaluation = new(route, sde, signals, crossing, lockedExit, allowNextGate, detour, candidateSystems);
-            return detour;
+            var detour = RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit, candidateSystems,
+                allowNextGate: allowNextGate, maxExtraJumps: maxExtraJumps);
+            return _evaluation = new(route, sde, signals, crossing, lockedExit, allowNextGate, maxExtraJumps, detour, candidateSystems, gates);
+        }
+
+        private RouteService.Diversion? FindCoveredDiversion(Evaluation plan, List<long> path, Func<IEnumerable<long>, bool> covers)
+        {
+            if (!covers(path)) return null;
+            var coverage = path.Distinct().ToDictionary(system => system, _ => true);
+            return RouteService.Divert(plan.Map, path, _waypoints!, plan.Gates, plan.Crossing, plan.LockedExit,
+                allowNextGate: plan.AllowNextGate, maxExtraJumps: plan.MaxExtraJumps, canEnter: system =>
+                {
+                    if (!coverage.TryGetValue(system, out var covered)) coverage[system] = covered = covers([system]);
+                    return covered;
+                });
         }
 
         private async Task ApplyDiversionAsync(DiversionWrite write, EsiPage<List<SystemKills>>? hourly, RerouteAlerts alerts, CancellationToken stop)
@@ -921,6 +984,7 @@ public sealed partial class RouteFeature
             {
                 var now = Now;
                 if (!IsCurrent(write, fix) || write.Warning.Expires is not { } expires || expires <= now
+                    || write.Detour.ExtraJumps > _owner._settings.Current.MaxDetourExtraJumps
                     || write.Signal.CynoOnly && !_owner._killfeed.CynoFallbackAvailable
                     || Blocker(fix, write.Route, write.Warning.Crossing!.Value, now, write.AtPendingFork) is not null) return false;
                 if (HasCoverage(write.Signal, write.Route, write.Detour, now)

@@ -38,7 +38,7 @@ public static class Galaxy
 
     /// <summary>The fewest jumps that stay within separate low-sec and null-sec limits.</summary>
     internal static List<long>? RouteWithinSecurity(SdeLite sde, long origin, long destination, long? zarzakhExitSystem,
-        IReadOnlySet<(long, long)> avoidJumps, SecurityCounts limit)
+        IReadOnlySet<(long, long)> avoidJumps, SecurityCounts limit, Func<long, bool>? canEnter = null)
     {
         var queue = new Queue<SecurityStep>();
         queue.Enqueue(new(origin, default, null));
@@ -58,7 +58,7 @@ public static class Galaxy
             {
                 if (avoidJumps.Contains((step.System, next)) || !sde.Systems.TryGetValue(next, out var system)) continue;
                 var counts = step.Counts.Enter(system.Security);
-                if (!counts.FitsWithin(limit)) continue;
+                if (!counts.FitsWithin(limit) || canEnter?.Invoke(next) == false) continue;
 
                 // An earlier visit took at most as many jumps. Keep this one only if it
                 // leaves more room in at least one security band.

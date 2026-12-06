@@ -2,6 +2,7 @@ using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
 using EveBoardComputer.WebUi;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -34,13 +35,16 @@ public sealed partial class RerouteTests
     }
 
     [SdeFact]
-    public async Task HekShowsMissingCoverageFiveJumpsOutAndWritesTheCoveredHighSecDetourAtTheFork()
+    public async Task HekWithCapFifteenShowsMissingCoverageAndWritesTheCoveredHighSecDetourAtTheFork()
     {
         var (sde, map) = await HekMap();
         using var flight = new Flight(start: HekDeparture, position: Dodixie, map: map, shortest: true, sde: sde);
         var engine = flight.Engine;
         var board = engine.Get<BoardComputer>();
         board.UseDemoData();
+        var configured = await ComputerTools.ComputerWrite(engine.Get<IBoardComputerView>(), sde, "configure", maxDetourExtraJumps: 15);
+        Assert.Contains("MaxDetourExtraJumps", configured);
+        Assert.Equal(15, board.Config.MaxDetourExtraJumps);
         await SetHekRoute(flight, map, HekTrip);
         await flight.Log("Autopilot engaged");
         AddDeltoleKills(flight);
@@ -76,6 +80,58 @@ public sealed partial class RerouteTests
         Assert.All(detour, system => Assert.True(Galaxy.IsHighSec(map, system)));
         Assert.DoesNotContain(detour.Zip(detour.Skip(1)), edge => edge is (Deltole, Colelie) or (Colelie, Deltole));
         Assert.Equal(13, WebUiEndpoints.StatusForPage(board).RouteControl?.ExtraJumps);
+    }
+
+    [SdeFact]
+    public async Task HekDefaultDetourCapKeepsTheRouteAndBrakesAtDeltole()
+    {
+        var (sde, map) = await HekMap();
+        var logger = new BrakeLogger();
+        using var flight = new Flight(start: HekDeparture, position: Dodixie, map: map, shortest: true, sde: sde, routeLogger: logger);
+        var engine = flight.Engine;
+        var board = engine.Get<BoardComputer>();
+        board.UseDemoData();
+        await SetHekRoute(flight, map, HekTrip);
+        var original = flight.Writes();
+        await flight.Log("Autopilot engaged");
+        AddDeltoleKills(flight);
+
+        engine.Time.SetUtcNow(HekDeparture.Date.AddHours(19).AddMinutes(17).AddSeconds(22));
+        flight.RefreshPosition();
+        engine.Pilot.MoveTo(HekTrip[1], () => 5, docked: false);
+        await flight.Check();
+        var remaining = HekTrip[1..];
+        var candidate = Assert.IsType<RouteService.Diversion>(RouteService.Divert(map, remaining, [new(Hek, Hek, "Hek")],
+            new Dictionary<(long, long), int> { [(Deltole, Colelie)] = 3 }, 4));
+        Assert.Equal(13, candidate.ExtraJumps);
+        var feed = engine.Killfeed;
+        var coverageSystems = feed.DetourCoverageSystems;
+        feed.DetourCoverageSystems = () => candidate.Path;
+        await feed.StepRouteHistoryAsync(default);
+        for (var i = 0; i < 3; i++) await feed.StepFarRouteHistoryAsync(default);
+        feed.DetourCoverageSystems = coverageSystems;
+        var camp = Assert.Single(feed.Threats.Camps(engine.Time.GetUtcNow().UtcDateTime),
+            c => c.SystemId == Deltole && map.GateDestinations.GetValueOrDefault(c.GateId) == Colelie);
+        Assert.True(flight.Route.HasFeedCoverage(remaining.Concat(candidate.Path).Distinct(), Deltole,
+            camp.LastKill, camp.Received!.Value, engine.Time.GetUtcNow().UtcDateTime));
+
+        flight.Accept(candidate.Waypoints.Count);
+        await flight.Check();
+        Assert.Equal(original, flight.Writes());
+        Assert.Equal("Detour +13 jumps, over limit.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
+
+        engine.Time.SetUtcNow(HekDeparture.Date.AddHours(19).AddMinutes(21).AddSeconds(53));
+        flight.RefreshPosition();
+        foreach (var system in HekTrip[2..5]) engine.Pilot.MoveTo(system, () => 5, docked: false);
+        flight.Accept(original.Length);
+        await flight.Check();
+        Assert.Equal(Deltole, flight.Route.Watch.Current!.Here);
+        Assert.Equal(HekTrip[4..], flight.Route.Watch.Current.Systems.Skip(flight.Route.Watch.Current.Index));
+        // The first pin was visited in Vylade, so the brake writes just the remaining queue.
+        Assert.Equal(original.Concat(original.Skip(1)), flight.Writes());
+        Assert.Single(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeStopped);
+        Assert.Contains(logger.Messages, message => message.Contains("Camp brake confirmed"));
+        Assert.True(flight.View()?.Warning?.Braked);
     }
 
     [SdeTheory]

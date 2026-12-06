@@ -20,7 +20,7 @@ internal sealed partial class RoutePage
         var links = Row(mission, back);
         links.Spacing = 0;
         links.VerticalAlignment = VerticalAlignment.Top;
-        return RouteHeading("Route", links, _auto, _brake);
+        return RouteHeading("Route", links, _auto, _detourLimit, _brake);
     }
 
     private void SeedHaulPreview(long? followed)

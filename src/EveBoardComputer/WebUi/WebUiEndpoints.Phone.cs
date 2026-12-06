@@ -165,9 +165,9 @@ internal static partial class WebUiEndpoints
         string? matchSystem = null, bool autopilotStopped = false)
     {
         if (reroute?.Warning is { AutopilotOn: true } resumed)
-            return Camp(resumed.CampSystem, resumed.Crossing, Hold("Autopilot on. Hold.", resumed.Reason), resumed.Attribution);
+            return Camp(resumed.CampSystem, resumed.Crossing, Hold("Autopilot on. Hold.", resumed), resumed.Attribution);
         if (reroute?.Warning is { Braked: true } brake)
-            return Camp(brake.CampSystem, brake.Crossing, Hold("Autopilot stopped. Hold.", brake.Reason), brake.Attribution);
+            return Camp(brake.CampSystem, brake.Crossing, Hold("Autopilot stopped. Hold.", brake), brake.Attribution);
         if (reroute?.Change is { Title: "Reroute failed" } failure)
             return Camp(failure.CampSystem, failure.Crossing, failure.Detail == "Waypoints restored"
                 ? "Route change failed. Previous route kept." : "Route change failed. Check your route in EVE.", failure.Attribution);
@@ -177,15 +177,15 @@ internal static partial class WebUiEndpoints
         {
             if (gates[i].State != "camp" && i + 1 != matchCrossing) continue;
             var warning = reroute?.Warning?.Crossing == i + 1 ? reroute.Warning : null;
-            return Camp(gates[i].System, i + 1, Instruction(i + 1, warning?.Reason),
+            return Camp(gates[i].System, i + 1, Instruction(i + 1, warning),
                 warning?.Attribution ?? gates[i].Evidence?.Attribution);
         }
         return matchSystem is null ? null : Camp(matchSystem, matchCrossing, Instruction(matchCrossing, null));
 
-        string? Instruction(int? crossing, string? reason)
+        string? Instruction(int? crossing, RouteFeature.RouteNotice? warning)
         {
-            if (crossing == 1) return Hold(autopilotStopped ? "Autopilot stopped. Hold." : "Hold before jumping.", reason);
-            return DetourReason(reason) ?? (reason switch
+            if (crossing == 1) return Hold(autopilotStopped ? "Autopilot stopped. Hold." : "Hold before jumping.", warning);
+            return DetourReason(warning) ?? (warning?.Reason switch
             {
                 RouteFeature.AwaitingFork => "Detour planned.",
                 RouteFeature.AlreadyRerouted => "Already rerouted.",
@@ -199,12 +199,13 @@ internal static partial class WebUiEndpoints
             });
         }
 
-        static string Hold(string instruction, string? reason)
-            => DetourReason(reason) is { } detail ? $"{instruction} {detail}" : instruction;
+        static string Hold(string instruction, RouteFeature.RouteNotice? warning)
+            => DetourReason(warning) is { } detail ? $"{instruction} {detail}" : instruction;
 
-        static string? DetourReason(string? reason) => reason switch
+        static string? DetourReason(RouteFeature.RouteNotice? warning) => warning?.Reason switch
         {
             RouteFeature.DetourCoverage => "Detour coverage missing.",
+            RouteFeature.DetourLimit when warning.ExtraJumps is { } extra => $"Detour +{extra} {(extra == 1 ? "jump" : "jumps")}, over limit.",
             RouteFeature.NoSaferRoute => "No safer detour.",
             RouteFeature.AddsLowSec => "Detour adds low-sec or null-sec.",
             _ => null

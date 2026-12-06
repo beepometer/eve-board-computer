@@ -80,12 +80,12 @@ public sealed partial class RerouteTests
     }
 
     [SdeTheory]
-    [InlineData(0, "21:04:13")]
-    [InlineData(1, "21:05:42")]
-    [InlineData(2, "21:06:37")]
-    [InlineData(3, "21:07:33")]
-    [InlineData(4, "21:08:25")]
-    public async Task TamaCampIsConsideredAtEachHighSecPosition(int index, string sampledAt)
+    [InlineData(0, "21:04:13", null)]
+    [InlineData(1, "21:05:42", null)]
+    [InlineData(2, "21:06:37", null)]
+    [InlineData(3, "21:07:33", 11)]
+    [InlineData(4, "21:08:25", null)]
+    public async Task TamaCampIsConsideredAtEachHighSecPosition(int index, string sampledAt, int? overLimit)
     {
         var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
             NullLogger<SdeService>.Instance);
@@ -110,6 +110,13 @@ public sealed partial class RerouteTests
 
         var warning = Assert.IsType<RouteFeature.RouteNotice>(flight.View()?.Warning);
         Assert.Equal(TamaTrip.Length - index - 1, warning.Crossing);
+        if (overLimit is { } extraJumps)
+        {
+            Assert.Equal(RouteFeature.DetourLimit, warning.Reason);
+            Assert.Equal(extraJumps, warning.ExtraJumps);
+            Assert.Equal(queue.Select(point => point.Id), flight.Writes());
+            return;
+        }
         Assert.Equal(RouteFeature.DetourCoverage, warning.Reason);
         await engine.Killfeed.StepFarRouteHistoryAsync(default);
         flight.Accept(10);
