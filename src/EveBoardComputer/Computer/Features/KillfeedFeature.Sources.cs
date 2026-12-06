@@ -36,7 +36,8 @@ public sealed partial class KillfeedFeature
         var loops = new[] { FollowAsync(StepAsync, run.Token), FollowAsync(StepEveKillLiveAsync, run.Token),
             FollowAsync(StepEveKillHeadAsync, run.Token),
             FollowAsync(StepKillmailStreamAsync, run.Token), FollowAsync(StepEveCynoAsync, run.Token),
-            FollowAsync(StepRouteHistoryAsync, run.Token), FollowAsync(StepBackfillAsync, run.Token),
+            FollowAsync(StepRouteHistoryAsync, run.Token), FollowAsync(StepFarRouteHistoryAsync, run.Token),
+            FollowAsync(StepBackfillAsync, run.Token),
             FollowAsync(StepCheckpointAsync, run.Token) };
         try
         {

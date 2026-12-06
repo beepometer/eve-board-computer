@@ -1370,13 +1370,18 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.CampAt(final, farGate);
         await test.Check();
         Assert.Null(test.View());
-        Assert.Equal(3, test.Route.PhoneRoute(test.Engine.Pilot.Now).View?.Checked.Length);
+        var board = test.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        var inFlight = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal(["no_kills", "no_kills", "no_kills", "no_kills", "camp"], inFlight.Route!.Gates.Select(gate => gate.State));
+        Assert.NotEqual(RouteFeature.CampAhead, inFlight.Cue?.Title);
+        Assert.DoesNotContain(inFlight.OtherCues ?? [], cue => cue.Title == RouteFeature.CampAhead);
 
         await test.Dock();
         await test.Check();
-        var board = test.Route.PhoneRoute(test.Engine.Pilot.Now).View!;
-        Assert.Equal([true, true, true, true, true], board.Checked);
-        Assert.Contains(board.Reports, report => report is { System: "Final", Kind: "likely_camp" });
+        var docked = test.Route.PhoneRoute(test.Engine.Pilot.Now).View!;
+        Assert.Equal([true, true, true, true, true], docked.Checked);
+        Assert.Contains(docked.Reports, report => report is { System: "Final", Kind: "likely_camp" });
         Assert.Equal(5, test.View()?.Warning?.Crossing);
         Assert.Equal(RouteFeature.NoSaferRoute, test.View()?.Warning?.Reason);
     }

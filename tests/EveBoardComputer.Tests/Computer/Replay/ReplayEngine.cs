@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -296,12 +297,13 @@ internal sealed class ScriptedEveKillFeed(TimeProvider time) : IEveKillFeed, IEv
     public int PageLimit { get; set; } = int.MaxValue;
     public TimeSpan ObservationLag { get; set; }
 
-    public List<(long[] Systems, DateTime From, DateTime Through)> RouteSearches { get; } = [];
+    public ConcurrentQueue<(long[] Systems, DateTime From, DateTime Through)> RouteSearches { get; } = new();
+    public Func<long[], CancellationToken, Task<IReadOnlyList<LiveKill>>>? RouteResults { get; set; }
 
     public Task<IReadOnlyList<LiveKill>> SearchAsync(long[] systems, DateTime from, DateTime through, CancellationToken ct)
     {
-        RouteSearches.Add((systems, from, through));
-        return Task.FromResult<IReadOnlyList<LiveKill>>([]);
+        RouteSearches.Enqueue((systems, from, through));
+        return RouteResults?.Invoke(systems, ct) ?? Task.FromResult<IReadOnlyList<LiveKill>>([]);
     }
 
     public void Publish(LiveKill kill) => _kills.Add(new(_kills.Count + 2, kill));
