@@ -24,6 +24,8 @@ internal sealed partial class RoutePage : IDisposable
     private readonly TextBox _origin, _destination;
     private readonly Button _check, _connect;
     private readonly CheckBox _auto, _brake;
+    private readonly NumericUpDown _maxDetour;
+    private readonly StackPanel _detourLimit;
     private readonly Border _launch;
     private readonly StackPanel _watch = Column(), _notices = Column(), _rules = Column(), _alts = Column(), _result = Column();
     private readonly Dictionary<StackPanel, string> _drawn = new();
@@ -47,12 +49,21 @@ internal sealed partial class RoutePage : IDisposable
             if (!_updating) _demoAutoChanged = true;
             Change(c => c.AutoReroute = value);
         });
+        _maxDetour = SettingsControls.Number("Max detour extra jumps", _data.Computer.Config.MaxDetourExtraJumps, 0, int.MaxValue, width: 58);
+        _maxDetour.FormatString = "+0";
+        _maxDetour.ValueChanged += (_, _) =>
+        {
+            if (_maxDetour.Value is { } value) Change(c => c.MaxDetourExtraJumps = (int)value);
+        };
+        _detourLimit = Row(Label("Max detour"), _maxDetour, Label("jumps"));
+        _detourLimit.Height = 32;
+        _detourLimit.Spacing = 5;
         _brake = Toggle("Camp brake", true, value => Change(c => c.CampBrake = value));
         StyleToggle(_auto);
         StyleToggle(_brake);
         var mission = Command("Mission", showMission);
         mission.Width = 81;
-        var header = draft.Options.Haul is null ? RouteHeading("Route", mission, _auto, _brake)
+        var header = draft.Options.Haul is null ? RouteHeading("Route", mission, _auto, _detourLimit, _brake)
             : HaulHeading(mission, backToHaul);
 
         _origin = RouteInput("Origin", 340, Back);
@@ -120,8 +131,9 @@ internal sealed partial class RoutePage : IDisposable
         _updating = true;
         _auto.IsChecked = computer.Config.AutoReroute && (_data.Sample != "route-confirm-auto-reroute-off" || _demoAutoChanged);
         _brake.IsChecked = computer.Config.CampBrake;
-        _auto.IsVisible = _brake.IsVisible = hasPilot;
-        _auto.IsEnabled = _brake.IsEnabled = !_busy;
+        _maxDetour.Value = computer.Config.MaxDetourExtraJumps;
+        _auto.IsVisible = _detourLimit.IsVisible = _brake.IsVisible = hasPilot;
+        _auto.IsEnabled = _detourLimit.IsEnabled = _brake.IsEnabled = !_busy;
         _origin.Text = _draft.Origin ?? (_data.Demo ? _sample?.Origin : Fix.SystemName) ?? "";
         _destination.Text = _draft.Destination;
         _updating = false;

@@ -504,6 +504,30 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         Assert.Equal("Waypoints restored", test.View()?.Change?.Detail);
     }
 
+    [Fact]
+    public async Task LoweringTheDetourLimitDuringAWriteRestoresThePreviousQueue()
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+        test.Accept(2);
+        var (entered, release) = test.HoldResponse(request => request.Method == HttpMethod.Post);
+        var check = test.Check();
+        try
+        {
+            await entered.WaitAsync(TimeSpan.FromSeconds(5));
+            test.Engine.Get<SettingsStore>().Update(config => config.MaxDetourExtraJumps = 0);
+        }
+        finally { release(); }
+        await check.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal([Station, Bypass, Station], test.Writes());
+        Assert.All(test.Clears(), clear => Assert.True(clear));
+        Assert.Equal([Start, Next, Camp, End], test.Route.Watch.Current!.Systems);
+        Assert.Equal("Waypoints restored", test.View()?.Change?.Detail);
+    }
+
     private const string CampFileVariable = "EVEBC_ROUTE_CAMP_FILE";
 
 #if DEBUG
@@ -661,6 +685,40 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
             new Dictionary<(long, long), int> { [(Next, Camp)] = 3, [(Bypass, Rejoin)] = 3 }, 2));
         Assert.Null(RouteService.Divert(map, path, [new(Station, End, "Station")],
             new Dictionary<(long, long), int> { [(Start, Next)] = 3 }, 1));
+    }
+
+    [Fact]
+    public async Task RerouteTakesTheShortestCoveredDetourOnlyWithinTheLimit()
+    {
+        const long Link = 18, Exit = 19;
+        var map = Map();
+        map.Systems[Link] = new("Link", 0.5, 1, 1);
+        map.Systems[Exit] = new("Exit", 0.5, 1, 1);
+        map.Gates[Spare].Add(Link);
+        map.Gates[Link] = [Spare, Exit];
+        map.Gates[Exit] = [Link, End];
+        map.Gates[End].Add(Exit);
+        using var flight = new Flight(map: map);
+        var settings = flight.Engine.Get<SettingsStore>();
+        settings.Update(config => config.MaxDetourExtraJumps = 1);
+        await flight.Set(Station, End);
+        await flight.CampAt(Camp, ArrivalGate, catchUp: false);
+        var feed = flight.Engine.Killfeed;
+        feed.DetourCoverageSystems = () => [Spare, Link, Exit];
+        await feed.StepRouteHistoryAsync(default);
+        await feed.StepFarRouteHistoryAsync(default);
+        flight.Accept(2);
+        await flight.Check();
+        Assert.Equal([Station], flight.Writes());
+        Assert.Equal(RouteFeature.DetourLimit, flight.View()?.Warning?.Reason);
+        Assert.Equal(2, flight.View()?.Warning?.ExtraJumps);
+
+        settings.Update(config => config.MaxDetourExtraJumps = 2);
+        await flight.Check();
+
+        Assert.Equal([Start, Next, Spare, Link, Exit, End], flight.Route.Watch.Current!.Systems);
+        Assert.Equal(2, flight.View()?.Change?.ExtraJumps);
+        Assert.Equal([Station, Link, Station], flight.Writes());
     }
 
     [Fact]

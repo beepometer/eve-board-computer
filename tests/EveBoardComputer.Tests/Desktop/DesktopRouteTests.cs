@@ -143,6 +143,11 @@ public sealed class DesktopRouteTests
         {
             Assert.True(Button(window, "Watch only").IsEnabled);
             Assert.True(Toggle(window, "Auto reroute").IsChecked);
+            var maxDetour = Assert.Single(Visible<NumericUpDown>(window), number =>
+                AutomationProperties.GetName(number) == "Max detour extra jumps");
+            Assert.Equal(10, maxDetour.Value);
+            maxDetour.Value = 15;
+            Assert.Equal(15, board.Config.MaxDetourExtraJumps);
             Click(window, "Set destination & watch");
 
             Assert.Contains("Detour · 7 jumps", Labels(window));
@@ -170,7 +175,7 @@ public sealed class DesktopRouteTests
                 Visible<Button>(window).Take(7).Select(AutomationProperties.GetName).Select(name => name!.Split(',')[0]));
             Click(Assert.Single(Visible<Button>(window), b => AutomationProperties.GetName(b) == "Route" && b.Width != 112));
             Assert.Contains("Huola · Demo Pilot", Labels(window));
-            Assert.Empty(Visible<TextBox>(window));
+            Assert.DoesNotContain(Visible<TextBox>(window), box => AutomationProperties.GetName(box) is "Origin" or "Destination");
             Click(window, "Plan route");
             Assert.Equal("Huola", Input(window, "Destination").Text);
             Click(window, "Mission");
@@ -198,11 +203,11 @@ public sealed class DesktopRouteTests
             Assert.Contains("2 jumps · Watch only", Labels(window));
             Assert.Contains("01", Labels(window));
             Assert.Contains("02", Labels(window));
-            Assert.Empty(Visible<TextBox>(window));
+            Assert.DoesNotContain(Visible<TextBox>(window), box => AutomationProperties.GetName(box) is "Origin" or "Destination");
             Click(window, "Plan route");
             Assert.Equal("Rens", Input(window, "Destination").Text);
             Click(window, "Hide planner");
-            Assert.Empty(Visible<TextBox>(window));
+            Assert.DoesNotContain(Visible<TextBox>(window), box => AutomationProperties.GetName(box) is "Origin" or "Destination");
         });
 
     [Fact]

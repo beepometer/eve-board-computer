@@ -112,6 +112,7 @@ public sealed class ComputerConfig
     public bool EveCynoCamps { get; set; } = true;
     public bool WarningLeadTime { get; set; }
     public bool AutoReroute { get; set; } = true;
+    public int MaxDetourExtraJumps { get; set; } = 10;
     public bool CampBrake { get; set; } = true;
     public int AutopilotReminderSeconds { get; set; } = 120;
     public HashSet<long> ShortestRoutePilots { get; set; } = [];

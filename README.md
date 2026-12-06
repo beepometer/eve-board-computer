@@ -77,7 +77,7 @@ To check a download, compare its SHA-256 with the `.sha256` file next to it on t
 On a route the board set, a fresh camp report ahead of you does one of two things:
 
 - **Camp brake:** if the camp is on your next gate and there is no way around, the board stops autopilot before you jump and tells you to hold. It cues you to go again once the warning clears and kill reports cover both sides of the gate.
-- **Auto reroute:** if there is a detour that is covered by kill reports as well as your route and adds no low-sec or null-sec jumps, the board sets it as your waypoints.
+- **Auto reroute** sets a covered detour that adds no low-sec or null-sec jumps and stays within **Max detour** on the **Route** page (10 extra jumps by default, measured from your current system).
 
 Either way autopilot stops, because EVE disengages it whenever waypoints change. The board tells you when that happens and reminds you to re-engage. You decide when to go; the board never undocks, jumps or warps for you. Both switches are on the **Route** page.
 

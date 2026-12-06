@@ -396,7 +396,7 @@ internal static class RouteService
     internal static List<long>? Detour(SdeLite sde, IReadOnlyList<long> shortest,
         IReadOnlyDictionary<(long System, long Other), int> gates, long? zarzakhExit,
         IReadOnlyList<List<long>>? attempted = null, IReadOnlySet<(long, long)>? excluded = null,
-        Galaxy.SecurityCounts? securityLimit = null)
+        Galaxy.SecurityCounts? securityLimit = null, Func<long, bool>? canEnter = null)
     {
         var edges = shortest.Zip(shortest.Skip(1)).ToList();
         var worst = edges.Select(edge => Math.Max(gates.GetValueOrDefault(edge), gates.GetValueOrDefault((edge.Second, edge.First))))
@@ -439,14 +439,15 @@ internal static class RouteService
 
         List<long>? Find(long origin, long? exit, HashSet<(long, long)> blocked, Galaxy.SecurityCounts? limit)
             => limit is { } counts
-                ? Galaxy.RouteWithinSecurity(sde, origin, shortest[^1], exit, blocked, counts)
+                ? Galaxy.RouteWithinSecurity(sde, origin, shortest[^1], exit, blocked, counts, canEnter)
                 : Galaxy.Route(sde, origin, shortest[^1], zarzakhExitSystem: exit, avoidJumps: blocked);
     }
 
     /// <summary>Divert around a crossing while keeping the ordered destinations the pilot set.</summary>
     internal static Diversion? Divert(SdeLite sde, IReadOnlyList<long> path, IReadOnlyList<Destination> waypoints,
         IReadOnlyDictionary<(long System, long Other), int> gates, int crossing, long? zarzakhExit = null,
-        HashSet<long>? candidateSystems = null, bool allowNextGate = false)
+        HashSet<long>? candidateSystems = null, bool allowNextGate = false, Func<long, bool>? canEnter = null,
+        int maxExtraJumps = int.MaxValue)
     {
         var fixedHops = allowNextGate ? 0 : 1;
         if (crossing <= fixedHops || crossing >= path.Count || fixedHops == 1 && path[1] == Galaxy.Zarzakh) return null;
@@ -473,15 +474,16 @@ internal static class RouteService
         var segmentSecurity = Galaxy.CountSecurity(sde, segment.Skip(1));
         var campInHighSec = Galaxy.IsHighSec(sde, dangerous.Item1) && Galaxy.IsHighSec(sde, dangerous.Item2);
         if (!campInHighSec && segmentSecurity != default && Galaxy.IsHighSec(sde, segment[0])
-            && Galaxy.IsHighSec(sde, segment[^1]) && FindDiversion(new Galaxy.SecurityCounts()) is { } highSec)
+            && Galaxy.IsHighSec(sde, segment[^1]) && FindDiversion(new Galaxy.SecurityCounts()) is { } highSec
+            && highSec.ExtraJumps <= maxExtraJumps)
             return highSec;
-        return FindDiversion(segmentSecurity) ?? FindDiversion(securityLimit: null);
+        return FindDiversion(segmentSecurity) ?? (canEnter is null ? FindDiversion(securityLimit: null) : null);
 
         Diversion? FindDiversion(Galaxy.SecurityCounts? securityLimit)
         {
             var attempted = new List<List<long>>();
             while (attempted.Count < DetourCandidateLimit
-                && Detour(sde, segment, gates, start == 0 ? zarzakhExit : null, attempted, excluded, securityLimit) is { } detour)
+                && Detour(sde, segment, gates, start == 0 ? zarzakhExit : null, attempted, excluded, securityLimit, canEnter) is { } detour)
             {
                 attempted.Add(detour);
                 List<long> candidate = [.. path.Take(start), .. detour, .. path.Skip(end + 1)];

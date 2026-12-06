@@ -148,7 +148,7 @@ public sealed class SettingsStore : IDisposable
     public static readonly string[] ClaudeKeys =
     [
         "Radius", "IntelChannels", "Killfeed", "ChatIntel", "CombatAlerts",
-        "SystemReports", "Watchers", "Character", "CampBrake",
+        "SystemReports", "Watchers", "Character", "CampBrake", "MaxDetourExtraJumps",
         "ContractSource", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds",
         "_events", "_redlistAdd", "_redlistRemove"
     ];
@@ -218,6 +218,7 @@ public sealed class SettingsStore : IDisposable
     public static void Normalize(ComputerConfig c)
     {
         c.Radius = Math.Clamp(c.Radius, 0, 30);
+        c.MaxDetourExtraJumps = Math.Max(0, c.MaxDetourExtraJumps);
         c.AutopilotReminderSeconds = Math.Clamp(c.AutopilotReminderSeconds, 120, 600);
         c.Volume = double.IsFinite(c.Volume) ? Math.Clamp(c.Volume, 0, 1) : 0.8;
         c.SpeechVoice = KokoroVoice.Normalize(c.SpeechVoice);
