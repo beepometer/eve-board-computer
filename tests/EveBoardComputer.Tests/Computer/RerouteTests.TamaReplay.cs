@@ -53,7 +53,8 @@ public sealed partial class RerouteTests
         Assert.False(flight.Writes().SequenceEqual(candidate.Waypoints.Select(point => point.Id)));
 
         await feed.StepRouteHistoryAsync(default);
-        Assert.Equal(TamaTrip, Assert.Single(engine.EveKill.RouteSearches).Systems);
+        await feed.StepFarRouteHistoryAsync(default);
+        Assert.Equal(TamaTrip, engine.EveKill.RouteSearches.SelectMany(search => search.Systems));
         Assert.True(flight.Route.HasFeedCoverage(TamaTrip, Tama, camp.LastKill, camp.Received!.Value, TamaDeparture));
         Assert.False(flight.Route.HasFeedCoverage(TamaTrip.Concat(candidate.Path).Distinct(), Tama,
             camp.LastKill, camp.Received.Value, TamaDeparture));
@@ -63,8 +64,8 @@ public sealed partial class RerouteTests
         Assert.Equal(RouteFeature.DetourCoverage, warning.Reason);
         Assert.Equal(originalQueue.Select(point => point.Id), flight.Writes());
 
-        await feed.StepRouteHistoryAsync(default);
-        var query = Assert.Single(engine.EveKill.RouteSearches.Skip(1));
+        await feed.StepFarRouteHistoryAsync(default);
+        var query = Assert.Single(engine.EveKill.RouteSearches.Skip(2));
         Assert.Equal(candidate.Path.Except(TamaTrip), query.Systems);
         Assert.Equal(TamaDeparture.AddMinutes(-45), query.From);
         Assert.Equal(TamaDeparture, query.Through);
@@ -104,12 +105,13 @@ public sealed partial class RerouteTests
         foreach (var kill in TamaKills().Where(k => k.Received <= now))
             engine.Killfeed.Threats.Add(kill);
         await engine.Killfeed.StepRouteHistoryAsync(default);
+        await engine.Killfeed.StepFarRouteHistoryAsync(default);
         await flight.Check();
 
         var warning = Assert.IsType<RouteFeature.RouteNotice>(flight.View()?.Warning);
         Assert.Equal(TamaTrip.Length - index - 1, warning.Crossing);
         Assert.Equal(RouteFeature.DetourCoverage, warning.Reason);
-        await engine.Killfeed.StepRouteHistoryAsync(default);
+        await engine.Killfeed.StepFarRouteHistoryAsync(default);
         flight.Accept(10);
         await flight.Check();
 

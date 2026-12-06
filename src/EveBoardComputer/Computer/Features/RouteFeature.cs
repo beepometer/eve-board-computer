@@ -104,7 +104,7 @@ public sealed partial class RouteFeature : IBoardFeature
     public object Apply(RouteRequest request) => RouteFor(_pilot.Now).Apply(request);
     public object Status() => Status(_pilot.Now);
     internal object Status(PilotFix fix) => RouteFor(fix).Status();
-    internal WatchedRoute? View(PilotFix fix, int? phoneHorizon = null) => RouteFor(fix).View(fix, phoneHorizon);
+    internal WatchedRoute? View(PilotFix fix) => RouteFor(fix).View(fix);
     internal PhoneWatch PhoneRoute(PilotFix fix, WatchMatch? match = null) => RouteFor(fix).PhoneRoute(fix, match);
     internal bool IsCoverageWarningCurrent(PilotFix fix, AlertDelivery delivery) => RouteFor(fix).IsCoverageWarningCurrent(fix, delivery);
 
@@ -147,13 +147,14 @@ public sealed partial class RouteFeature : IBoardFeature
         internal string? WaypointStop { get; init; }
         internal string Title => DestinationSystem ?? Destination;
         internal bool[] Checked { get; init; } = [];
-        internal bool CoverageMissing => State == "watching" && Checked.Take(3).Any(covered => !covered);
+        internal bool CoverageMissing => State == "watching" && Checked.Take(ImmediateCoverageCrossings).Any(covered => !covered);
     }
 
     internal const string NotWatching = "Not watching";
     internal const string NoCoverage = "No coverage";
     internal const string WatchEnded = "route.watch_ended";
     internal const string CoverageLost = "route.coverage_lost";
+    internal const int ImmediateCoverageCrossings = 3;
     private static readonly TimeSpan CoverageVoiceDelay = TimeSpan.FromSeconds(10);
 
     internal sealed record GateCrossing(string System, string State, bool Checked = false, GateReport? Report = null);
@@ -182,7 +183,7 @@ public sealed partial class RouteFeature : IBoardFeature
     }
 
     internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, int? WatchCrossing, string? WatchSystem, RouteControl? Control,
-        bool AutopilotOff, bool ResumeAutopilot);
+        bool AutopilotOff, bool ResumeAutopilot, int CueHorizon);
     internal sealed record RouteControl(long PilotId, string Pilot, string Destination, Guid? StopRouteId, bool Stopped,
         int? ExtraJumps = null);
 
@@ -423,9 +424,10 @@ public sealed partial class RouteFeature : IBoardFeature
                 var brakeCleared = _campBrake is { Succeeded: true, Cleared: true, Resumed: false } brake
                     && brake.OnApproach(fix, current) && HasBrakeCoverage(brake, now);
                 var reroute = RerouteViewLocked(fix);
-                var horizon = Math.Max(4, Math.Max(crossing ?? 0, reroute?.Warning?.Crossing ?? 0));
-                return new(View(fix, phoneHorizon: horizon), reroute, crossing, system,
-                    PhoneRouteControl(fix), autopilotOff, StopOnRoute(fix, current) || brakeCleared);
+                var cueHorizon = fix.ConfirmedDocked(now) ? current?.JumpsLeft ?? 0
+                    : Math.Max(4, Math.Max(crossing ?? 0, reroute?.Warning?.Crossing ?? 0));
+                return new(View(fix, phone: true), reroute, crossing, system,
+                    PhoneRouteControl(fix), autopilotOff, StopOnRoute(fix, current) || brakeCleared, cueHorizon);
             }
         }
 
@@ -441,7 +443,7 @@ public sealed partial class RouteFeature : IBoardFeature
             }
         }
 
-        internal WatchedRoute? View(PilotFix fix, int? phoneHorizon = null, int desktopHorizon = 3)
+        internal WatchedRoute? View(PilotFix fix, bool phone = false, int desktopHorizon = ImmediateCoverageCrossings)
         {
             lock (_routeGate)
             {
@@ -458,12 +460,12 @@ public sealed partial class RouteFeature : IBoardFeature
                         };
                 var sde = fix.Sde;
                 var watching = state == "watching" && sde is not null;
-                var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : 3;
+                var horizon = phone ? route.JumpsLeft : desktopHorizon;
                 return new(WatchedDestination(fix, route), state,
                     watching ? route.JumpsLeft : null,
-                    watching ? RouteWatch.Ahead(route, phoneHorizon is not null ? route.JumpsLeft : desktopHorizon)
+                    watching ? RouteWatch.Ahead(route, horizon)
                         .Select(l => SystemName(fix, l.System)).ToList() : [],
-                    watching ? Evidence(route, fix, sde!, now, phoneHorizon is { } preview ? Math.Max(horizon, preview) : desktopHorizon) : [],
+                    watching ? Evidence(route, fix, sde!, now, horizon) : [],
                     _failure, IsWatchOnly(route), DestinationId(route))
                 {
                     WatchId = route.TripId,
@@ -471,10 +473,10 @@ public sealed partial class RouteFeature : IBoardFeature
                     WaypointStop = WaypointStopNote(fix, route, now),
                     Stops = Stops(route),
                     AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
-                    SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
+                    SetBy = phone && route.AttributionSource == WriteSource.Manual
                         ? "You" : WriteReceipt.AssistantActor(route.AttributionSource, route.SetBy),
                     Passed = route.Index,
-                    Checked = watching ? CheckedCrossings(route, phoneHorizon is not null ? horizon : desktopHorizon, now) : []
+                    Checked = watching ? CheckedCrossings(route, horizon, now) : []
                 };
             }
         }

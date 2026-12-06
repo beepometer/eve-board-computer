@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Desktop;
 using EveBoardComputer.Services;
@@ -7,6 +8,9 @@ using EveBoardComputer.Tests.Computer.Replay;
 using EveBoardComputer.WebUi;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using LiveKill = EveBoardComputer.Models.LiveKill;
+using LiveKillEsi = EveBoardComputer.Models.LiveKillEsi;
+using ZkillMeta = EveBoardComputer.Models.ZkillMeta;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -35,13 +39,17 @@ public sealed class RouteColdStartTests
             Assert.Equal("/api/killmails/search", request.RequestUri.AbsolutePath);
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var query = body.RootElement;
-            Assert.Equal(Systems.Order(), query.GetProperty("system_ids").EnumerateArray().Select(id => id.GetInt64()).Order());
+            Assert.Equal(Systems[..4], query.GetProperty("system_ids").EnumerateArray().Select(id => id.GetInt64()));
             requests.Add((query.GetProperty("from").GetDateTime(), query.GetProperty("to").GetDateTime(),
                 query.TryGetProperty("after", out var after) && after.ValueKind != JsonValueKind.Null ? after.GetInt64() : null));
             if (requests.Count == 1) return Json(Fixture("eve-kill-route-first.json"), Start.AddSeconds(59));
             secondPageRequested.SetResult();
             await releaseSecondPage.Task.WaitAsync(ct);
-            return Json(Fixture("eve-kill-route-last.json"), Start.AddSeconds(61));
+            var page = JsonNode.Parse(Fixture("eve-kill-route-last.json"))!;
+            var rows = page["data"]!.AsArray();
+            foreach (var row in rows.Where(row => row!["solar_system_id"]!.GetValue<long>() == Systems[^1]).ToArray())
+                rows.Remove(row);
+            return Json(page.ToJsonString(), Start.AddSeconds(61));
         });
 
         using var replay = MakeRoute(builder =>
@@ -73,7 +81,7 @@ public sealed class RouteColdStartTests
             }
             Assert.All(RouteFeature.NextCrossings(view), crossing => Assert.Equal("no_kills", crossing.State));
             Assert.Equal([(Start.AddMinutes(-45), Start, null), (Start.AddMinutes(-45), Start, (long?)140363458)], requests);
-            Assert.Equal(9, feed.KillsSeen);
+            Assert.Equal(8, feed.KillsSeen);
             Assert.Equal(r2z2Down ? "Retrying" : "Live", feed.Diagnostics().R2z2.State);
         }
         finally
@@ -81,6 +89,82 @@ public sealed class RouteColdStartTests
             await polling.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading);
         }
+    }
+
+    [Fact]
+    public async Task InFlightPhoneShowsCoverageAndKillEvidenceBeyondTheNextThree()
+    {
+        using var replay = MakeRoute();
+        replay.Pilot.SetWho(new(1234, "Test Pilot", "", [], Start));
+        replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(Systems[0], () => Systems.Length, docked: false);
+        Arm(replay);
+        await replay.Killfeed.StepRouteHistoryAsync(default);
+        await replay.Killfeed.StepFarRouteHistoryAsync(default);
+
+        var board = replay.Get<BoardComputer>();
+        board.UseDemoData();
+        var quiet = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal("space", quiet.Position);
+        var gates = quiet.Route!.Gates;
+        Assert.Equal(Names.Skip(1), gates.Select(gate => gate.System));
+        Assert.All(gates, gate =>
+        {
+            Assert.Equal("no_kills", gate.State);
+            Assert.True(gate.Checked);
+        });
+
+        replay.Killfeed.ProcessKill(new LiveKill
+        {
+            KillmailId = 123,
+            Esi = new LiveKillEsi
+            {
+                SolarSystemId = Systems[^1], KillmailTime = Start, Victim = new(),
+                Attackers = [new() { CharacterId = 456 }]
+            },
+            Zkb = new ZkillMeta { LocationId = 50007876 }
+        }, notify: false);
+
+        var reported = WebUiEndpoints.StatusForPage(board).Route!.Gates[^1];
+        Assert.Equal("kill", reported.State);
+        Assert.Equal("arrival", reported.Evidence?.Side);
+    }
+
+    [Fact]
+    public async Task RouteHistoryKeepsTheNextThreeCrossingsAheadOfSlowFarHistory()
+    {
+        using var replay = MakeRoute();
+        var systems = Enumerable.Range(1, 20).Select(id => 30_000_000L + id).ToArray();
+        var index = 0;
+        var feed = replay.Killfeed;
+        feed.WatchedRouteLegs = () => RouteWatch.TravelLegs(systems, index, systems.Length - index - 1);
+        var farResult = new TaskCompletionSource<IReadOnlyList<LiveKill>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        replay.EveKill.RouteResults = (batch, _) => batch.Length == 15 ? farResult.Task : Task.FromResult<IReadOnlyList<LiveKill>>([]);
+
+        await feed.StepFarRouteHistoryAsync(default);
+        Assert.Empty(replay.EveKill.RouteSearches);
+        await feed.StepRouteHistoryAsync(default);
+        Assert.Equal(systems[..4], Assert.Single(replay.EveKill.RouteSearches).Systems);
+        var far = feed.StepFarRouteHistoryAsync(default);
+        try
+        {
+            Assert.Equal(systems[4..19], replay.EveKill.RouteSearches.Last().Systems);
+            Assert.False(far.IsCompleted);
+
+            index = 1;
+            replay.Time.Advance(TimeSpan.FromSeconds(31));
+            await feed.StepRouteHistoryAsync(default);
+            Assert.Equal(systems[1..5], replay.EveKill.RouteSearches.Last().Systems);
+            Assert.False(far.IsCompleted);
+        }
+        finally
+        {
+            farResult.SetResult([]);
+            await far;
+        }
+        await feed.StepFarRouteHistoryAsync(default);
+        Assert.Equal(systems[^1], replay.EveKill.RouteSearches.Last().Systems[0]);
+        Assert.True(feed.CoversWatchedRoute(systems[1..], Start.AddSeconds(31).AddMinutes(-45), Start.AddSeconds(-14)));
     }
 
     [Fact]

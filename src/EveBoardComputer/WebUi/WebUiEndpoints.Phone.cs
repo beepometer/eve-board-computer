@@ -78,11 +78,20 @@ internal static partial class WebUiEndpoints
         => fix.Who is { } pilot && computer.AlertsMutedUntil is null
             ? computer.Feature<AssistantWatches>()?.CurrentAlert(pilot.CharacterId, phone: true)?.LastMatch : null;
 
-    private static Route? PhoneRoute(RouteFeature.PhoneWatch? watched)
-        => watched?.View is { State: not "arrived" } view
-            ? new(view.Title, view.State, view.JumpsLeft, NextGates(view,
-                watched.Reroute?.Warning is { Crossing: not null, Reason: not null } warning ? warning : null),
-                view.Passed, watched.ResumeAutopilot, view.WaypointStop) : null;
+    private static Route? PhoneRoute(RouteFeature.PhoneWatch? watched, bool cueOnly = false)
+    {
+        if (watched?.View is not { State: not "arrived" } view) return null;
+        if (cueOnly)
+            view = view with
+            {
+                // A departure report at the edge of the scan belongs to the following crossing.
+                Ahead = view.Ahead.Take(watched.CueHorizon + 1).ToList(),
+                Reports = view.Reports.Where(report => report.Jumps <= watched.CueHorizon).ToList()
+            };
+        return new(view.Title, view.State, view.JumpsLeft, NextGates(view,
+            watched.Reroute?.Warning is { Crossing: not null, Reason: not null } warning ? warning : null),
+            view.Passed, watched.ResumeAutopilot, view.WaypointStop);
+    }
 
     internal static Cue[] PilotCues(BoardComputer computer, PilotFix followed, Route? route,
         RouteFeature.RerouteState? reroute, RouteFeature? routes, IReadOnlyList<PilotFix> others,
@@ -110,7 +119,8 @@ internal static partial class WebUiEndpoints
             if (position != "offline") Add(CombatBanner(computer.CombatCues(fix)));
             if (Unavailable(true, true, position) is not null) return;
 
-            var camp = RouteCue(state, path, watch?.WatchCrossing, watch?.WatchSystem, watch?.ResumeAutopilot == true);
+            var cueRoute = path?.Gates.Count > watch?.CueHorizon ? PhoneRoute(watch, cueOnly: true) : path;
+            var camp = RouteCue(state, cueRoute, watch?.WatchCrossing, watch?.WatchSystem, watch?.ResumeAutopilot == true);
             Add(camp);
             if (path?.State == "watching")
                 Add(DetourCue(state, camp is null && path.WaypointStop is null
