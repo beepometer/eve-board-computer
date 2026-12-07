@@ -37,6 +37,68 @@ public sealed class ZkillLiveTests
     }
 
     [Fact]
+    public async Task FreshR2z2FrontierKeepsPublicationCoverageDuringAQuietFeed()
+    {
+        using var replay = new ReplayEngine(Now, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.SetOnline(true);
+        var time = replay.Time;
+        var advertised = 100;
+        var fresh = true;
+        var handler = new Handler(time, file =>
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            if (file == "sequence") return Json($$"""{"sequence":{{advertised}}}""");
+            if (file == "100") return Json(JsonSerializer.Serialize(new LiveKill
+            {
+                KillmailId = 100,
+                Esi = new() { KillmailTime = Now, SolarSystemId = ReplayEngine.Tama }
+            }));
+            return new HttpResponseMessage(HttpStatusCode.NotFound)
+            {
+                Headers = { CacheControl = new() { NoStore = fresh }, Date = fresh ? time.GetUtcNow() : Now }
+            };
+        });
+        using var http = new HttpClient(handler);
+        var feed = new KillfeedFeature(new ZkillKillFeed(new ZkillClient(http, time)), replay.Get<SettingsStore>(),
+            replay.Get<AlertBus>(), replay.Pilot, NullLogger<KillfeedFeature>.Instance, time);
+        var start = Now.AddSeconds(1);
+        Assert.Equal(TimeSpan.Zero, await feed.StepAsync(default));
+        for (var i = 0; i < 12; i++)
+        {
+            time.Advance(TimeSpan.FromSeconds(6));
+            await feed.StepAsync(default);
+        }
+
+        var through = time.GetUtcNow().UtcDateTime;
+        Assert.Equal("Live", feed.Diagnostics().R2z2.State);
+        Assert.Equal(through, feed.RouteCoveredThrough(ReplayEngine.Tama, start));
+        Assert.Null(feed.CoveredThrough(ReplayEngine.Tama, start));
+        Assert.Equal(1, feed.KillsSeen);
+
+        fresh = false;
+        time.Advance(TimeSpan.FromSeconds(6));
+        await feed.StepAsync(default);
+        Assert.Equal(through, feed.RouteCoveredThrough(ReplayEngine.Tama, start));
+
+        // Once the pointer advertises the absent file, the 404 no longer confirms the frontier.
+        advertised = 101;
+        fresh = true;
+        for (var i = 0; i < 10 && feed.Diagnostics().R2z2.State == "Live"; i++)
+        {
+            through = feed.RouteCoveredThrough(ReplayEngine.Tama, start)!.Value;
+            time.Advance(TimeSpan.FromSeconds(6));
+            await feed.StepAsync(default);
+        }
+        Assert.Equal("Catching up", feed.Diagnostics().R2z2.State);
+        Assert.Equal(through, feed.RouteCoveredThrough(ReplayEngine.Tama, start));
+        time.Advance(KillfeedFeature.Freshness);
+        await feed.StepAsync(default);
+        Assert.False(feed.CoversRoute([ReplayEngine.Tama], start, time.GetUtcNow().UtcDateTime - KillfeedFeature.Freshness,
+            requireLiveSource: false));
+    }
+
+    [Fact]
     public async Task SameRecentUrlSharesTheFetchWhenOneCallerCancels()
     {
         var time = new FakeTimeProvider(Now);
@@ -196,7 +258,7 @@ public sealed class ZkillLiveTests
             time.Advance(TimeSpan.FromMilliseconds(209));
             Assert.Equal(requestCount, handler.Requests.Count);
             time.Advance(TimeSpan.FromMilliseconds(1));
-            Assert.NotNull(await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.NotNull((await pending.WaitAsync(TimeSpan.FromSeconds(5))).Kill);
         }
         Assert.All(handler.Requests.Zip(handler.Requests.Skip(1)),
             pair => Assert.True(pair.Second.At - pair.First.At >= TimeSpan.FromMilliseconds(250)));

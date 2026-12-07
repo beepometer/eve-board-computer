@@ -21,8 +21,8 @@ public interface IKillFeed
     /// <summary>A recent advertised sequence and any provider-guaranteed kill-time watermark.</summary>
     Task<KillFeedHead> LiveSequenceAsync(CancellationToken ct);
 
-    /// <summary>The kill at a sequence number, or null when it does not exist yet. Throws <see cref="ZkillBusyException"/> when told to back off.</summary>
-    Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct);
+    /// <summary>The numbered kill or a timestamped observation that the file is absent. Throws <see cref="ZkillBusyException"/> when told to back off.</summary>
+    Task<KillFeedRead> LiveKillAsync(long sequence, CancellationToken ct);
 }
 
 public interface IEveKillFeed
@@ -51,6 +51,7 @@ public sealed record KillFeedHead(long Sequence, DateTime? CompleteThrough = nul
     // R2Z2 advertises an existing file to consume, before the end of the feed.
     internal long? FirstFile { get; init; }
 }
+public readonly record struct KillFeedRead(LiveKill? Kill, DateTime? AbsentAt = null);
 public sealed record EveKillEntry(long Sequence, LiveKill? Kill);
 public sealed record EveKillPage(long Head, IReadOnlyList<EveKillEntry> Entries, DateTime? CompleteThrough = null)
 {
@@ -107,7 +108,7 @@ public sealed class ZkillKillFeed(ZkillClient zkill) : IKillFeed
         return new(sequence) { FirstFile = sequence };
     }
 
-    public Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct) => zkill.LiveKillAsync(sequence, ct);
+    public Task<KillFeedRead> LiveKillAsync(long sequence, CancellationToken ct) => zkill.LiveKillAsync(sequence, ct);
 }
 
 /// <summary>The EVE client's log folders (Chatlogs in UTF-16 with a header naming the channel, Gamelogs in UTF-8).</summary>
