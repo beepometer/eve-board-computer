@@ -9,6 +9,7 @@ public sealed record AlertDelivery(string Incident, int Stage, string Title, lon
     DateTime? Deadline = null, long? FromSystem = null, long? NextSystem = null, string? Source = null)
 {
     internal bool VoiceOnly { get; init; }
+    internal CancellationToken Resolved { get; init; }
     internal bool Live => Deadline is null;
-    internal bool Fresh(DateTime now) => Observed <= now && now < Expires;
+    internal bool Fresh(DateTime now) => Observed <= now && now < Expires && !Resolved.IsCancellationRequested;
 }

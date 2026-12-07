@@ -72,7 +72,8 @@ internal sealed record ShipProjection(string? Warning, string? Evidence, string 
             fight.Outcome, $"{EveTime.Stamp(fight.At)} UTC", fight.Outcome == "Ship lost" ? "bad" : null)]));
         var cue = muted is null ? alert?.Delivery : null;
         return new(muted is { } until ? $"Muted until {EveTime.Clock(until)} UTC" : cue?.Title,
-            cue is null ? null : string.Join(" · ", new[] { cue.Pilot, cue.Source, cue.Place, EveTime.Age(cue.Observed, now) }.OfType<string>()),
+            cue is null ? null : alert?.RuleId == RouteFeature.AutopilotWaiting ? alert.Text
+                : string.Join(" · ", new[] { cue.Pilot, cue.Source, cue.Place, EveTime.Age(cue.Observed, now) }.OfType<string>()),
             position, hull ?? "—", system is null ? "—" : string.Join(" · ", new[] { system,
                 security is { } sec ? Galaxy.DisplaySecurity(sec) : null, online ? null : "Last known" }.OfType<string>()), cards.ToArray());
     }

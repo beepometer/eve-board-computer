@@ -77,7 +77,7 @@ h1, h2, p { margin: 0; }
   overflow-wrap: anywhere;
 }
 .cue.tackle, .cue.fire { --accent: var(--red); background: #21100d; }
-.cue.camp, .cue.charges { --accent: var(--amber); background: #1b160c; }
+.cue.camp, .cue.charges, .cue.waiting { --accent: var(--amber); background: #1b160c; }
 .cue.detour { --accent: var(--green); background: #0d1910; }
 .cue-head { justify-content: flex-start; gap: 10px; color: var(--accent); }
 .cue h1, .cue h2 { text-transform: uppercase; line-height: 1.08; font-weight: 800; }

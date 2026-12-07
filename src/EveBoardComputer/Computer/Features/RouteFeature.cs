@@ -261,6 +261,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 _destination = _failure = _ended = _endedReason = null;
                 _announceWatchEnd = false;
                 _arrival = null;
+                ClearAutopilotDialog();
                 _unwatchedDestination = null;
                 ForgetWaypoints();
             }
@@ -722,6 +723,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 if (change != RouteWatch.Change.None)
                 {
                     _stop = null;
+                    ClearAutopilotDialog();
                     if (previous?.Here != Watch.Current?.Here) _visitedPin = null;
                     AlignWaypoints(previous, Watch.Current);
                 }

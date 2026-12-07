@@ -93,7 +93,8 @@ internal static partial class WebUiEndpoints
         if (!computer.Config.Enabled) return [];
 
         var cues = new List<Cue>();
-        var charge = computer.LiveAlerts.FirstOrDefault(alert => alert.RuleId == GameLogFeature.UndockChargeWarning)?.Delivery;
+        var alerts = computer.LiveAlerts.ToArray();
+        var charge = alerts.FirstOrDefault(alert => alert.RuleId == GameLogFeature.UndockChargeWarning)?.Delivery;
         AddPilotCues(followed, route, reroute, watched, showPilot: false);
         foreach (var fix in others)
         {
@@ -116,6 +117,9 @@ internal static partial class WebUiEndpoints
                 computer.Config.AutoReroute, watch?.DetourAdvisory, watch?.View?.WatchOnly == true,
                 watch?.BrakeStatus ?? RouteFeature.CampBrakeStatus.Manual);
             Add(camp);
+            if (camp is null && alerts.Any(alert => alert.RuleId == RouteFeature.AutopilotWaiting
+                && alert.CharacterId == pilot.CharacterId))
+                Add(new(RouteFeature.AutopilotWaitingTitle, RouteFeature.AutopilotWaitingText));
             if (path?.State == "watching")
                 Add(DetourCue(state, camp is null && path.WaypointStop is null
                     && watch is { } autopilot && (autopilot.AutopilotOff || autopilot.ResumeAutopilot)));
@@ -141,8 +145,8 @@ internal static partial class WebUiEndpoints
     // Stable ordering keeps the followed pilot first among equally urgent cues.
     internal static Cue[] OrderCues(IEnumerable<Cue> cues) => cues.OrderBy(cue => cue.Title switch
     {
-        "Tackled" => 0, "Under fire" => 1, RouteFeature.CampAhead => 2, RouteFeature.DetourSet => 3,
-        "No charges" => 4, RouteFeature.ArrivalTitle => 5, _ => 6
+        "Tackled" => 0, "Under fire" => 1, RouteFeature.CampAhead => 2, RouteFeature.AutopilotWaitingTitle => 3,
+        RouteFeature.DetourSet => 4, "No charges" => 5, RouteFeature.ArrivalTitle => 6, _ => 7
     }).ToArray();
 
     internal static Cue? CombatBanner(IReadOnlyList<FightState.CombatCue> calls)

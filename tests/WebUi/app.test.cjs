@@ -320,6 +320,17 @@ test("all six headings render in server priority order, with alt pilot names in 
   assert.equal(ui.element("#flight").hidden, true);
 });
 
+test("autopilot waiting shows the confirmation cue until the server clears it", async () => {
+  const ui = board(flight, event);
+  await settled();
+  ui.click("Close");
+  const waiting = { Title: "Autopilot waiting", Text: "Confirm in EVE." };
+  ui.status({ ...flight, Cue: waiting });
+  assert.equal(ui.element("#flight").textContent, "Autopilot waitingConfirm in EVE.");
+  ui.status({ ...flight, Cue: null });
+  assert.equal(ui.element("#flight").hidden, true);
+});
+
 test("an HTTPS phone opts in and out explicitly and restores the confirmed subscription", async () => {
   const key = "BA"; // Test push manager accepts a sample byte.
   const endpoint = "https://fcm.googleapis.com/fcm/send/demo";
