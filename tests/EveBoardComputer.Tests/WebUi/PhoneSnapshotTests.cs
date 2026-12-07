@@ -76,6 +76,23 @@ public sealed class PhoneSnapshotTests
             third => Assert.Equal("camp", third.State));
     }
 
+    [Fact]
+    public void SingleSmartbombPodCampExplainsTheKillInPhoneEvidence()
+    {
+        var field = new ThreatField();
+        field.Add(new(Now, ReplayEngine.Tama, ReplayEngine.TamaNourvukaikenGate, ThreatField.CapsuleGroup,
+            "Capsule", true, [new(91, null, null, 27, "Rokh", true)]) { VictimId = 92, HighSec = false });
+        var camp = RouteCamp.Assess(Assert.Single(field.CampsForRoute(Now)), Now);
+        var report = GateReport.FromCamp(camp, new(1, ReplayEngine.Nourvukaiken, ReplayEngine.Tama, null), ReplayEngine.Sde());
+        var gate = WebUiEndpoints.NextGates(Route(report))[0];
+        Assert.Equal("likely_camp", gate.Evidence?.Kind);
+        Assert.Equal(1, gate.Evidence?.Kills);
+
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(gate, WebUiEndpoints.Json));
+        Assert.True(json.RootElement.GetProperty("Evidence").TryGetProperty("KillDetail", out var detail));
+        Assert.Equal("Smartbombed pod", detail.GetString());
+    }
+
     [Theory]
     [InlineData("intel_report", "camp")]
     [InlineData("possible_camp", "camp")]

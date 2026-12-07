@@ -241,6 +241,19 @@ test("only problem gates have rows and kill details expand between the strip and
   assert.equal(popover.hidden, true);
 });
 
+test("a single smartbomb pod camp shows what happened, when and on which side", async () => {
+  const ui = board(flight, event);
+  await settled();
+  ui.click("Close");
+  ui.status({ ...flight, Route: { Destination: "Sakht", JumpsLeft: 1, Gates: [
+    { System: "Van", State: "camp", Evidence: { Kind: "likely_camp", At: at, Side: "arrival", Kills: 1,
+      KillDetail: "Smartbombed pod" } }
+  ] } });
+  const row = ui.find("#route", node => node.attributes.class === "gate");
+  assert.match(row.textContent, /Smartbombed pod, .*, far side of the gate\./);
+  assert.ok(ui.find("#route", node => node.attributes.datetime === at));
+});
+
 test("clear and unchecked routes have no headline, even when autopilot needs re-engaging", async () => {
   const ui = board(flight, event);
   await settled();
