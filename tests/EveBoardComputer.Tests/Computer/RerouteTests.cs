@@ -987,7 +987,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task ItReroutesOnlyOncePerIncidentAcrossAppSetRoutes()
+    public async Task ANewTripCanRerouteAroundTheSameCampAfterAStop()
     {
         using var test = new Flight();
         await test.Cover();
@@ -995,10 +995,37 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.CampAt(Camp, ArrivalGate);
         test.Accept(2);
         await test.Check();
+        var trip = test.Route.Watch.Current!.TripId;
+        await test.Stop(test.RouteId());
+
+        await test.Set(Station, End);
+        Assert.NotEqual(trip, test.Route.Watch.Current!.TripId);
+        test.Accept(2);
+        await test.Check();
+
+        Assert.Equal([Station, Bypass, Station, Station, Bypass, Station], test.Writes());
+        Assert.Equal(2, test.Engine.Alerts.All.Count(alert => alert.RuleId == RouteFeature.RerouteResult));
+    }
+
+    [Fact]
+    public async Task ItReroutesOnlyOncePerCampOnTheSameTrip()
+    {
+        using var test = new Flight();
+        await test.Cover();
         await test.Set(Station, End);
         await test.CampAt(Camp, ArrivalGate);
+        test.Accept(2);
         await test.Check();
-        Assert.Equal(4, test.Writes().Length);
+        var trip = test.Route.Watch.Current!.TripId;
+
+        test.Accept(3);
+        await test.Route.ApplyAsync(new RouteRequest(Camp, WaypointId: Camp, AddWaypoint: true, First: true), PilotId, default);
+        Assert.Equal(trip, test.Route.Watch.Current!.TripId);
+        var writes = test.Writes();
+        await test.Check();
+
+        Assert.Equal(RouteFeature.AlreadyRerouted, test.View()?.Warning?.Reason);
+        Assert.Equal(writes, test.Writes());
         Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.RerouteResult);
     }
 
@@ -1840,7 +1867,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task RerouteRetriesAreBoundedPerIncident()
+    public async Task RerouteRetriesAreBoundedPerTripAndResetForANewTrip()
     {
         using var test = new Flight();
         await test.Cover();
@@ -1856,6 +1883,13 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
 
         Assert.Equal([Station, Bypass, Bypass, Bypass], test.Writes());
         Assert.Equal("WAYPOINT ACCESS", test.View()?.Warning?.Reason);
+
+        await test.Set(End, End);
+        test.Accept(2);
+        await test.Check();
+
+        Assert.Equal([Station, Bypass, Bypass, Bypass, End, Bypass, End], test.Writes());
+        Assert.Equal("Rerouted", test.View()?.Change?.Title);
     }
 
     [Fact]
