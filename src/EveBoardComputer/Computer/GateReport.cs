@@ -33,6 +33,7 @@ internal sealed record GateReport(string System, string Gate, int Jumps, string 
     internal bool IndicatesCamp => ActionableCamp || Kind is "possible_camp" or "intel_report";
     internal int? Kills { get; init; }
     internal int? SpanMinutes { get; init; }
+    internal string? KillDetail { get; init; }
     public Services.CynoAttribution? Attribution { get; init; }
 
     internal static GateReport FromCamp(RouteCamp verdict, RouteWatch.Leg leg, SdeLite sde)
@@ -42,8 +43,13 @@ internal sealed record GateReport(string System, string Gate, int Jumps, string 
             leg.Side(sde, camp.GateId)!, verdict.Kind,
             camp.LastKill, camp.Received, CampSource(camp), camp.Reasons,
             camp.Elsewhere is { } id ? sde.Systems.GetValueOrDefault(id)?.Name : null, camp.ElsewhereAt)
-            { Kills = camp.ObservedKills, SpanMinutes = !camp.CynoOnly && camp.ObservedKills > 1 ? camp.SpanMinutes : null,
-                Attribution = camp.Cyno };
+        {
+            Kills = camp.ObservedKills,
+            SpanMinutes = !camp.CynoOnly && camp.ObservedKills > 1 ? camp.SpanMinutes : null,
+            KillDetail = verdict.IsCamp && camp.ObservedKills == 1 && camp.Smartbombs
+                ? (camp.Pods == 1 ? "Smartbombed pod" : "Smartbomb kill") : null,
+            Attribution = camp.Cyno
+        };
     }
 
     internal static string CampSource(ThreatField.Camp camp) => camp.CynoOnly ? "EVE-CYNO"
