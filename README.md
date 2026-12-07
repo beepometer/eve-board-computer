@@ -114,7 +114,7 @@ Keep your phone next to the keyboard as a second screen.
 
 - When nothing needs you, it shows only your route: destination, jumps left, and a strip of the gates ahead. Gates with kills or a camp are marked, with one line saying what was reported.
 - **Tackled** and **Under fire** say who has you, with a countdown when your hull or capacitor is about to run out.
-- **Camp ahead** says where the camp is and what to do. **Detour set** says how many jumps the way around adds; **Stop reroutes** keeps that route and turns off further detours for the trip.
+- **Camp ahead** says where the camp is and what to do. **Detour set** shows the change in jump count or **same length** until you rejoin the original route, reach the last detour waypoint if the rejoin is unknown, or end the trip. **Stop reroutes** keeps the current waypoints and turns off further detours for the trip.
 
 Pair under **Settings → Phone**: scan the QR code and enter the PIN. The phone needs to be on the same network as the computer, or on your [Tailscale](https://tailscale.com) network if you want it to work from anywhere.
 

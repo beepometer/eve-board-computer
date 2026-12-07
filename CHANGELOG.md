@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Auto reroute adds at most 10 jumps by default. Adjust **Max detour** on the Route page.
+- **Detour set** clears when the detour is behind the pilot or the trip ends.
 - Saved EVE logins use `tokens.json` in the data folder on macOS and Linux, with owner-only `0600` file and `0700` folder permissions. Windows uses `tokens.bin`, encrypted for the current user with DPAPI. [Data folders](docs/configuration.md#where-the-files-are)
 - When macOS starts the board with the display asleep, the engine starts immediately and waits for a display before opening the window and menu-bar icon. If the display becomes unavailable during window setup, the engine keeps running in the background.
 

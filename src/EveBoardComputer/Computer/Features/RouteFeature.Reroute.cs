@@ -157,6 +157,7 @@ public sealed partial class RouteFeature
         private RouteNotice? _avoidedCamp;
         private RouteNotice? _routeChange;
         private DateTime _changeUntil;
+        private (IReadOnlyList<long> Path, int Index)? _detourEnd;
         private Evaluation? _evaluation;
         private Evaluation? _advisoryEvaluation;
         private (RouteWatch.State Route, bool FreeToReroute, RouteNotice Notice)? _detourAdvisory;
@@ -173,6 +174,7 @@ public sealed partial class RouteFeature
             _visitedPin = null;
             _autoStopped = _stopSaved = false;
             _routeWarning = _routeChange = _avoidedCamp = _restoredWarning = null;
+            _detourEnd = null;
             _warningRoute = null;
             _evaluation = _advisoryEvaluation = null;
             _detourAdvisory = null;
@@ -483,7 +485,11 @@ public sealed partial class RouteFeature
 
         internal RerouteState? RerouteView(PilotFix fix)
         {
-            lock (_routeGate) return RerouteViewLocked(fix);
+            lock (_routeGate)
+            {
+                FollowMovesForRead(Now, fix);
+                return RerouteViewLocked(fix);
+            }
         }
 
         private RerouteState? RerouteViewLocked(PilotFix fix, IReadOnlyList<GateReport>? reports = null)
@@ -822,7 +828,7 @@ public sealed partial class RouteFeature
             }
             if (detour is null) return extraJumps is null ? NoSaferRoute : CommittedGate;
             if (detour.WithinSecurityLimit) return null;
-            var detail = WithSecurity($"Detour {detour.ExtraJumps:+0;-0;+0}", detour.Security);
+            var detail = WithSecurity($"Detour {RouteService.DetourLength(detour.ExtraJumps, includeUnit: false)}", detour.Security);
             warning = warning with { Detail = $"{warning.Detail} · {detail}" };
             return AddsLowSec;
         }
@@ -1016,6 +1022,7 @@ public sealed partial class RouteFeature
                 {
                     SetPinnedWatch(write.Detour.Path, write.Detour.Waypoints, write.Route.SetBy,
                         write.Route.AttributionSource, write.Route.TripId);
+                    _detourEnd = (write.Detour.Path, DetourEndIndex(write.Route, write.Detour));
                     WroteWaypoints(started, $"{DetourSet} around {write.Warning.CampSystem}.");
                     _pendingFork = null;
                     write.Incident.Attempted = true;
@@ -1026,7 +1033,7 @@ public sealed partial class RouteFeature
                     {
                         Title = "Rerouted",
                         Place = $"Avoided {write.Warning.Place}",
-                        Detail = WithSecurity(JumpCost(write.Detour.ExtraJumps),
+                        Detail = WithSecurity(RouteService.DetourLength(write.Detour.ExtraJumps),
                             write.Detour.Security - write.Detour.PreviousSecurity, signed: true),
                         Expires = null,
                         ExtraJumps = write.Detour.ExtraJumps,
@@ -1102,9 +1109,38 @@ public sealed partial class RouteFeature
                 }
                 alerts.Add(() => Announce(notice, RerouteResult));
             }
+        }
 
-            static string JumpCost(int extra)
-                => $"{extra:+0;-0;+0} {(Math.Abs(extra) == 1 ? "jump" : "jumps")}";
+        private static int DetourEndIndex(RouteWatch.State original, RouteService.Diversion detour)
+        {
+            // The detour rejoins at the start of the shared tail. A shared destination alone has no onward leg.
+            var last = detour.Path.Count - 1;
+            var rejoin = last;
+            var before = original.Systems.Count - 1;
+            while (rejoin > 0 && before > original.Index && detour.Path[rejoin - 1] == original.Systems[before - 1])
+            {
+                rejoin--;
+                before--;
+            }
+            if (rejoin < last) return rejoin;
+
+            var lastPin = detour.Waypoints.FindLastIndex(point => point.Via);
+            return lastPin >= 0 && RouteWatch.WaypointIndices(detour.Path,
+                detour.Waypoints.Select(point => point.SystemId!.Value).ToArray()) is { } stops ? stops[lastPin] : last;
+        }
+
+        private void FinishDetour(RouteWatch.State? route)
+        {
+            if (_detourEnd is not { } end) return;
+            if (route is { } current)
+            {
+                var ahead = ReferenceEquals(current.Systems, end.Path) ? current.Index < end.Index
+                    : current.Systems.Skip(current.Index + 1).Contains(end.Path[end.Index]);
+                if (ahead) return;
+            }
+            _detourEnd = null;
+            _avoidedCamp = null;
+            if (_routeChange is { Title: "Rerouted" }) _routeChange = null;
         }
 
         private static string WithSecurity(string detail, Galaxy.SecurityCounts counts, bool signed = false)

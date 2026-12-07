@@ -16,6 +16,74 @@ public sealed partial class RerouteTests
         [Dodixie, 30002655, 30002634, 30002641, Deltole, Colelie, 30002048, 30002049, Hek];
     private static readonly DateTime HekDeparture = new(2026, 12, 6, 19, 15, 5, DateTimeKind.Utc);
 
+    [SdeFact]
+    public async Task TorrinosDetourCueLastsUntilRejoiningAtPerimeter()
+    {
+        var (sde, map) = await HekMap();
+        var date = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+        var reroutedAt = date.Add(TimeSpan.Parse("19:32:50"));
+        (string At, string System)[] jumps =
+        [
+            ("19:35:10", "Ibura"), ("19:36:17", "Yoma"), ("19:37:47", "Isinokka"), ("19:39:19", "Oipo"),
+            ("19:41:32", "Haajinen"), ("19:43:09", "Piak"), ("19:44:50", "Elonaya"), ("19:57:45", "Litiura"),
+            ("19:59:13", "Uemisaisen"), ("20:00:50", "Isanamo"), ("20:02:18", "Alikara"), ("20:03:58", "New Caldari"),
+            ("20:05:28", "Niyabainen"), ("20:06:56", "Perimeter"), ("20:08:33", "Iyen-Oursta")
+        ];
+        string[] rest = ["Faurent", "Ambeke", "Crielere", "Rancer", "Miroitem", "Otou", "Hek"];
+        long SystemId(string name) => map.SystemByName[name];
+        string[] originalSystems = ["Torrinos", .. jumps.Take(10).Select(jump => jump.System), "Sobaseki", "Jita",
+            .. jumps.Skip(13).Select(jump => jump.System), .. rest];
+        var original = originalSystems.Select(SystemId).ToArray();
+        var detour = jumps.Select(jump => jump.System).Prepend("Torrinos").Concat(rest).Select(SystemId).ToArray();
+        using var flight = new Flight(start: reroutedAt, position: original[0], map: map, shortest: true, sde: sde);
+        var engine = flight.Engine;
+        var board = engine.Get<BoardComputer>();
+        board.UseDemoData();
+        await SetHekRoute(flight, map, original);
+        await flight.Log("Autopilot disabled");
+
+        // The phone recording contains the route and camp cue. Supply camp kills and coverage through fake feeds.
+        var jita = SystemId("Jita");
+        var perimeter = SystemId("Perimeter");
+        var campGate = map.GatePositions[perimeter].Single(gate => map.GateDestinations[gate.Id] == jita).Id;
+        await flight.CampAt(perimeter, campGate);
+        engine.Killfeed.DetourCoverageSystems = () => detour;
+        await engine.Killfeed.StepRouteHistoryAsync(default);
+        for (var i = 0; i < 3; i++) await engine.Killfeed.StepFarRouteHistoryAsync(default);
+        flight.Accept(RouteService.PinWaypoints(map, [.. detour], [new(Hek, Hek, "Hek")], null)!.Count);
+        await flight.Check();
+
+        Assert.Equal(detour, flight.Route.Watch.Current!.Systems);
+        var writes = flight.Writes();
+        var routeId = flight.RouteId();
+        AssertActiveDetour();
+        foreach (var (at, system) in jumps)
+        {
+            engine.Time.SetUtcNow(date.Add(TimeSpan.Parse(at)));
+            flight.RefreshPosition();
+            engine.Pilot.MoveTo(SystemId(system), () => 5, docked: false);
+            flight.Route.Step();
+            if (system is "Perimeter" or "Iyen-Oursta")
+            {
+                Assert.Null(flight.View()?.Change);
+                var status = WebUiEndpoints.StatusForPage(board);
+                Assert.NotEqual(RouteFeature.DetourSet, status.Cue?.Title);
+                Assert.Null(status.RouteControl);
+                Assert.Equal("watching", status.Route?.State);
+            }
+            else AssertActiveDetour();
+        }
+        Assert.Equal(writes, flight.Writes());
+
+        void AssertActiveDetour()
+        {
+            Assert.Equal(routeId, flight.View()?.Change?.StopRouteId);
+            var status = WebUiEndpoints.StatusForPage(board);
+            Assert.Equal((RouteFeature.DetourSet, "Around Perimeter, +1 jump."), (status.Cue?.Title, status.Cue?.Text));
+            Assert.Equal(routeId, status.RouteControl?.StopRouteId);
+        }
+    }
+
     [SdeTheory]
     [InlineData(2, true, 19)]
     [InlineData(2, false, 26)]

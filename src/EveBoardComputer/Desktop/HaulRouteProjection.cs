@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services;
 
 namespace EveBoardComputer.Desktop;
 
@@ -11,7 +12,7 @@ internal sealed record HaulRouteProjection(string Item, string Hubs, string Load
         var fresh = trip.Fresh(now);
         var baseline = route?.Preview.For(route.Preference);
         var jumpDelta = baseline?.DetourExtraJumps;
-        var detail = jumpDelta is { } extra ? $"{extra:+#,0;-#,0;0} jumps"
+        var detail = jumpDelta is { } extra ? RouteService.DetourLength(extra)
             : baseline is { Complete: true, Worst.At: not null } ? "No detour" : null;
         var detour = baseline is { Detour: null, DetourExtraJumps: not null } ? "Detour · Unverified" : "Detour";
         var evidence = route?.Option.Worst is { } worst ? RouteGate.Build(worst, now) : null;
