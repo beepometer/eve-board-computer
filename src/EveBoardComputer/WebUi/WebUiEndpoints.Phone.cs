@@ -189,11 +189,14 @@ internal static partial class WebUiEndpoints
 
         string? Instruction(int? crossing, RouteFeature.RouteNotice? warning, string? kind)
         {
+            var actionable = GateReport.IsActionable(kind);
+            var nextCamp = crossing == 1 && actionable;
             var reason = Reason(warning);
-            if (reason is null && autoReroute && warning?.Reason != RouteFeature.NextGate)
-                reason = watchOnly ? "Watch only." : GateReport.IsActionable(kind) || warning is not null
+            if (reason is null && autoReroute && warning?.Reason != RouteFeature.NextGate
+                && (!nextCamp || brakeStatus != RouteFeature.CampBrakeStatus.Pending))
+                reason = watchOnly ? "Watch only." : actionable || warning is not null
                     ? "Checking detour." : "Camp unconfirmed.";
-            if (crossing != 1 || !GateReport.IsActionable(kind)) return reason;
+            if (!nextCamp) return reason;
             var hold = brakeStatus switch
             {
                 RouteFeature.CampBrakeStatus.Pending => "Checking camp response.",

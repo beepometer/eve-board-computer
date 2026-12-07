@@ -47,7 +47,7 @@ public sealed partial class RouteFeature
     }
     private sealed record Evaluation(RouteWatch.State Route, SdeLite Map, List<Signal> Evidence,
         int Crossing, long? LockedExit, bool AllowNextGate, int MaxExtraJumps, RouteService.Diversion? Detour, HashSet<long> CandidateSystems,
-        Dictionary<(long System, long Other), int> Gates, bool RequiresNextGateChange);
+        Dictionary<(long System, long Other), int> Gates, int? ExtraJumpsWithNextGateChange);
     private sealed record DiversionWrite(Guid RouteId, PilotFix Position, RouteWatch.State Route, Signal Signal, RouteNotice Warning, Incident Incident,
         RouteService.Diversion Detour, int ForkDistance, bool AtPendingFork, bool NeedsHourlyKills, long HistoryRevision);
     internal sealed record RouteNotice(long PilotId, string Pilot, string Title, string? Place = null,
@@ -695,31 +695,23 @@ public sealed partial class RouteFeature
                         reason = WaypointAccess;
                     else if (PlanDiversion(route, sde, path, [.. signals], chat, crossing, lockedExit,
                         atFork || FreeToReroute(fix, now) || crossing == 1 || beforeLowSec, maxExtraJumps, ref _evaluation)
-                        is not { Detour: { } detour } plan)
-                        reason = _evaluation!.RequiresNextGateChange ? CommittedGate : NoSaferRoute;
-                    else if (DetourBlocker(fix, plan, ref warning) is { } blocked)
+                        is var plan && DetourBlocker(fix, plan, ref warning) is { } blocked)
                         reason = blocked;
                     else
                     {
-                        var covered = false;
+                        var detour = plan.Detour!;
+                        var alternative = CoveredDiversion(plan, path, signal, detour, now);
+                        var covered = alternative is not null;
+                        detour = alternative ?? detour;
                         var canUseFallback = false;
-                        if (detour.ExtraJumps <= maxExtraJumps)
+                        if ((!covered || detour.ExtraJumps > maxExtraJumps)
+                            && (allowHourlyLookup || HasHourlyActivity(hourly, signal.System, now))
+                            && CorroboratedDiversion(plan, path, signal, chat, now) is { } corroborated
+                            && corroborated.ExtraJumps <= maxExtraJumps)
                         {
-                            var alternative = CoveredDiversion(plan, path, signal, detour, now);
-                            if (alternative is not null)
-                            {
-                                detour = alternative;
-                                covered = true;
-                            }
-                            if ((!covered || detour.ExtraJumps > maxExtraJumps)
-                                && (allowHourlyLookup || HasHourlyActivity(hourly, signal.System, now))
-                                && CorroboratedDiversion(plan, path, signal, chat, now) is { } corroborated
-                                && corroborated.ExtraJumps <= maxExtraJumps)
-                            {
-                                detour = corroborated;
-                                canUseFallback = true;
-                                covered = false;
-                            }
+                            detour = corroborated;
+                            canUseFallback = true;
+                            covered = false;
                         }
 
                         if (detour.ExtraJumps > maxExtraJumps)
@@ -808,11 +800,6 @@ public sealed partial class RouteFeature
                     var plan = PlanDiversion(route, sde, path, [.. signals], chat, crossing, fix.ZarzakhLock?.ExitSystem,
                         free || crossing == 1 || beforeLowSec, limit, ref _advisoryEvaluation);
                     reason = DetourBlocker(fix, plan, ref notice);
-                    if (reason is null && plan.Detour is { } detour && detour.ExtraJumps > limit)
-                    {
-                        reason = DetourLimit;
-                        notice = notice with { ExtraJumps = detour.ExtraJumps };
-                    }
                 }
                 _detourAdvisory = (route, free, notice with { Reason = reason ?? UnconfirmedCamp });
                 return;
@@ -825,8 +812,15 @@ public sealed partial class RouteFeature
 
         private string? DetourBlocker(PilotFix fix, Evaluation plan, ref RouteNotice warning)
         {
-            if (plan.Detour is not { } detour) return plan.RequiresNextGateChange ? CommittedGate : NoSaferRoute;
-            if (SameQueue(fix, detour.Waypoints.Select(point => point.Id))) return NoSaferRoute;
+            var detour = plan.Detour;
+            if (detour is not null && SameQueue(fix, detour.Waypoints.Select(point => point.Id))) return NoSaferRoute;
+            var extraJumps = detour?.ExtraJumps ?? plan.ExtraJumpsWithNextGateChange;
+            if (extraJumps > plan.MaxExtraJumps)
+            {
+                warning = warning with { ExtraJumps = extraJumps };
+                return DetourLimit;
+            }
+            if (detour is null) return extraJumps is null ? NoSaferRoute : CommittedGate;
             if (detour.WithinSecurityLimit) return null;
             var detail = WithSecurity($"Detour {detour.ExtraJumps:+0;-0;+0}", detour.Security);
             warning = warning with { Detail = $"{warning.Detail} · {detail}" };
@@ -958,7 +952,7 @@ public sealed partial class RouteFeature
             {
                 if (_routeWarning is not { Reason: DetourCoverage or DetourLimit } warning || warning.Expires <= Now
                     || _warningRoute != Watch.Current || State(Fix, Watch.Current) != "watching"
-                    || _evaluation is not { Detour: { } detour } plan || plan.Route != Watch.Current
+                    || _evaluation is not { Detour: { WithinSecurityLimit: true } detour } plan || plan.Route != Watch.Current
                     || plan.Crossing != warning.Crossing || detour.ExtraJumps > _owner._settings.Current.MaxDetourExtraJumps
                     || _autoStopped || !_owner._settings.Current.AutoReroute) return [];
                 return detour.Path.ToArray();
@@ -984,11 +978,12 @@ public sealed partial class RouteFeature
             var candidateSystems = new HashSet<long>();
             var detour = RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit, candidateSystems,
                 allowNextGate: allowNextGate, maxExtraJumps: maxExtraJumps);
-            var requiresNextGateChange = detour is null && !allowNextGate && crossing > 1
-                && RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit,
-                    allowNextGate: true, maxExtraJumps: maxExtraJumps) is { WithinSecurityLimit: true };
+            var uncommitted = detour is null && !allowNextGate && crossing > 1
+                ? RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit,
+                    allowNextGate: true, maxExtraJumps: maxExtraJumps)
+                : null;
             return cached = new(route, sde, signals, crossing, lockedExit, allowNextGate, maxExtraJumps, detour, candidateSystems, gates,
-                requiresNextGateChange);
+                uncommitted is { WithinSecurityLimit: true } ? uncommitted.ExtraJumps : null);
         }
 
         private RouteService.Diversion? FindCoveredDiversion(Evaluation plan, List<long> path, Func<IEnumerable<long>, bool> covers)

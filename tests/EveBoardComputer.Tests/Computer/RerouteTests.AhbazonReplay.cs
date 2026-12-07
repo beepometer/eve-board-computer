@@ -114,10 +114,17 @@ public sealed partial class RerouteTests
             (WebUiEndpoints.StatusForPage(board).System, WebUiEndpoints.StatusForPage(board).Position,
                 WebUiEndpoints.StatusForPage(board).Cue?.Instruction));
         await ReplayCampStep(flight, map, AhbazonDeparture, kills, "21:49:30", next: AhbazonTrip[2]);
-        Assert.Equal("Detour requires changing the next gate.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
+        Assert.Equal("Detour +15 jumps, over limit.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
         await ReplayCampStep(flight, map, AhbazonDeparture, kills, "21:50:04", refresh: false);
         Assert.False(flight.Engine.Pilot.Now.HasPositionEvidence(board.UtcNow));
+        Assert.Equal("Detour +15 jumps, over limit.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
+
+        var queue = flight.Writes();
+        board.Settings.Update(config => config.MaxDetourExtraJumps = 15);
+        flight.RefreshPosition();
+        await flight.Check();
         Assert.Equal("Detour requires changing the next gate.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
+        Assert.Equal(queue, flight.Writes());
     }
 
     [SdeTheory]
