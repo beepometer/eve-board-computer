@@ -145,7 +145,7 @@ public sealed partial class RouteFeature
     private sealed partial class PilotRoute
     {
         private readonly SemaphoreSlim _waypointWrites = new(1);
-        private readonly Dictionary<(long A, long B), Incident> _campIncidents = [];
+        private readonly Dictionary<(Guid Trip, long A, long B), Incident> _campIncidents = [];
         private List<RouteService.Destination>? _waypoints;
         private Guid? _managedRouteId;
         private Guid? _managedGrant;
@@ -648,7 +648,7 @@ public sealed partial class RouteFeature
             var incidents = new Dictionary<Signal, Incident>();
             foreach (var signal in signals.Where(signal => signal.Actionable))
             {
-                var key = (Math.Min(signal.System, signal.Other), Math.Max(signal.System, signal.Other));
+                var key = (route.TripId, Math.Min(signal.System, signal.Other), Math.Max(signal.System, signal.Other));
                 if (!_campIncidents.TryGetValue(key, out var incident)) _campIncidents[key] = incident = new();
                 if (signal.Until > incident.Until) incident.Until = signal.Until;
                 incidents[signal] = incident;

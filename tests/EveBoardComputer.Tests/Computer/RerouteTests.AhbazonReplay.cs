@@ -17,6 +17,60 @@ public sealed partial class RerouteTests
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Computer", "Replay", fixture)))!;
 
     [SdeFact]
+    public async Task AhbazonReplayExplainsTheAmarrDetourLimitAfterStoppingTheManarqDetour()
+    {
+        var (sde, map) = await HekMap();
+        var start = new DateTime(2026, 12, 7, 9, 58, 24, DateTimeKind.Utc);
+        using var flight = new Flight(start: start.AddMinutes(-ThreatField.CampWindowMinutes),
+            position: Hykkota, map: map, sde: sde);
+        var board = flight.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        await flight.Cover();
+        await flight.Dock();
+        await SetShortRoute("Manarq");
+        var manarqTrip = flight.Route.Watch.Current!.TripId;
+        await flight.CampAt(Ahbazon, 50016551);
+        flight.Accept(14);
+        await flight.Check();
+
+        var detour = flight.Route.Watch.Current;
+        var phone = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal(("Detour set", "Around Ahbazon, +6 jumps."), (phone.Cue?.Title, phone.Cue?.Text));
+
+        flight.Engine.Time.SetUtcNow(start.AddSeconds(28));
+        var detourWrites = flight.Writes();
+        await flight.Stop(phone.RouteControl!.StopRouteId!.Value);
+        Assert.Same(detour, flight.Route.Watch.Current);
+        Assert.Equal(detourWrites, flight.Writes());
+        Assert.Null(WebUiEndpoints.StatusForPage(board).Cue);
+
+        flight.Engine.Time.SetUtcNow(start.AddSeconds(62));
+        flight.RefreshPosition();
+        flight.Engine.Pilot.MoveTo(Hykkota, () => flight.Engine.Pilot.Now.Radius, docked: true);
+        await SetShortRoute("Amarr");
+        Assert.NotEqual(manarqTrip, flight.Route.Watch.Current!.TripId);
+        Assert.False(flight.Route.View(flight.Engine.Pilot.Now)!.AutoRerouteStopped);
+        var amarrWrites = flight.Writes();
+        await flight.Check();
+
+        var cue = WebUiEndpoints.StatusForPage(board).Cue;
+        Assert.Equal(("Camp ahead", "Ahbazon, next gate", "Hold before jumping. Detour +17 jumps, over limit."),
+            (cue?.Title, cue?.Text, cue?.Instruction));
+        Assert.Equal(amarrWrites, flight.Writes());
+
+        async Task SetShortRoute(string name)
+        {
+            var destination = map.SystemByName[name];
+            var path = Galaxy.Route(map, Hykkota, destination)!;
+            var pins = RouteService.PinWaypoints(map, path, [new(destination, destination, name)], null)!;
+            flight.Accept(pins.Count);
+            await flight.Route.ApplyAsync(new RouteRequest(destination, Systems: path, WaypointId: destination,
+                AllowInsecureRoute: true), PilotId, default);
+            Assert.Equal(Ahbazon, flight.Route.Watch.Current!.Systems[1]);
+        }
+    }
+
+    [SdeFact]
     public async Task AhbazonReplayBrakesOnEntryToHykkotaBeforeTheLaterKillReport()
     {
         var (sde, map) = await HekMap();
