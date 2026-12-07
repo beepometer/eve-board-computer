@@ -93,15 +93,21 @@ public sealed class ZkillClient : IKillHistory
         return sequence;
     }
 
-    /// <summary>R2Z2 live feed: one killmail by sequence, or null if it does not exist yet.</summary>
-    public async Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct)
+    /// <summary>R2Z2 live feed: one killmail by sequence or an observation of its absence.</summary>
+    public async Task<KillFeedRead> LiveKillAsync(long sequence, CancellationToken ct)
     {
         using var response = await GetLiveAsync(sequence.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
-            return null;
+        {
+            var now = _time.GetUtcNow();
+            var observed = response.Headers.CacheControl?.NoStore == true && response.Headers.Age.GetValueOrDefault() == TimeSpan.Zero
+                && response.Headers.Date is { } date ? (date < now ? date : now).UtcDateTime : (DateTime?)null;
+            return new(null, observed);
+        }
         response.EnsureSuccessStatusCode();
-        return await JsonSerializer.DeserializeAsync<LiveKill>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)
+        var kill = await JsonSerializer.DeserializeAsync<LiveKill>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)
             ?? throw new JsonException("Missing R2Z2 killmail.");
+        return new(kill);
     }
 
     private async Task<HttpResponseMessage> GetLiveAsync(string file, CancellationToken ct)

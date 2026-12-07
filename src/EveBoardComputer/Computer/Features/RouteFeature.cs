@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Threading.Channels;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
+using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
 
@@ -228,6 +229,7 @@ public sealed partial class RouteFeature : IBoardFeature
         private string? _endedReason;
         private bool _announceWatchEnd;
         private (Guid Trip, DateTime MissingSince, string? Incident)? _coverageWarning;
+        private (Guid Trip, string? Gap)? _wholeRouteCoverage;
         private Arrival? _arrival;
 
         private sealed record Arrival(Guid Trip, Guid Grant, long System, DateTime At)
@@ -508,10 +510,35 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             var from = now.AddMinutes(-ThreatField.CampWindowMinutes);
             var through = now - KillfeedFeature.Freshness;
-            // Coverage stays valid during catch-up while the recorded window is fresh.
-            var covered = route.Systems.Skip(route.Index).Take(horizon + 1)
-                .Select(system => _owner._killfeed.RouteCoveredThrough(system, from) >= through).ToArray();
-            return covered.Zip(covered.Skip(1), (start, end) => start && end).ToArray();
+            var systems = route.Systems.Skip(route.Index).Take(horizon + 1).ToArray();
+            var ends = _owner._killfeed.RouteCoverageThrough(systems, from, out var listeningBlocker);
+            var crossings = ends.Zip(ends.Skip(1), (start, end) => start >= through && end >= through).ToArray();
+            if (horizon >= route.JumpsLeft)
+                TrackWholeRouteCoverage(route, now, crossings, ends, listeningBlocker);
+            return crossings;
+        }
+
+        private void TrackWholeRouteCoverage(RouteWatch.State route, DateTime now, bool[] crossings, DateTime?[] windowEnds,
+            string? listeningBlocker)
+        {
+            if (_owner._logger is not { } logger || !logger.IsEnabled(LogLevel.Information)) return;
+            var available = crossings.Any(covered => covered);
+            var previous = _wholeRouteCoverage;
+            if (previous is { } tracked && tracked.Trip == route.TripId && available == (tracked.Gap is null)) return;
+
+            string? gap = null;
+            if (!available)
+            {
+                var missing = windowEnds.Count(end => end is null);
+                var stale = windowEnds.Count(end => end < now - KillfeedFeature.Freshness);
+                gap = listeningBlocker ?? $"no checked crossings ({stale} stale system windows, {missing} history gaps)";
+            }
+            _wholeRouteCoverage = (route.TripId, gap);
+            if (previous is not { } before || before.Trip != route.TripId) return;
+
+            logger.LogInformation("Whole-route coverage {Transition} at {System} ({Reason}). {Sources}",
+                available ? "returned" : "lost", route.Here, gap ?? $"after {before.Gap}",
+                _owner._killfeed.DescribeCoverageSources(now));
         }
 
         private List<GateReport> Evidence(RouteWatch.State route, PilotFix fix, SdeLite sde, DateTime now, int horizon)
@@ -575,7 +602,9 @@ public sealed partial class RouteFeature : IBoardFeature
                 _restoredWarning = null;
                 route = Watch.Current;
                 if (State(fix, route) != "watching") route = null;
-                coverageWarning = CheckCoverageWarning(fix, route, now);
+                var missing = route is not null && CheckedCrossings(route, route.JumpsLeft, now)
+                    .Take(ImmediateCoverageCrossings).Any(covered => !covered);
+                coverageWarning = CheckCoverageWarning(fix, route, now, missing);
                 arrival = PrepareArrival(fix, now);
                 endedReason = _announceWatchEnd ? _endedReason : null;
                 _announceWatchEnd = false;
@@ -594,9 +623,9 @@ public sealed partial class RouteFeature : IBoardFeature
             if (route is not null && fix.Sde is { } sde) CheckGates(fix, route, sde, now);
         }
 
-        private AlertDelivery? CheckCoverageWarning(PilotFix fix, RouteWatch.State? route, DateTime now)
+        private AlertDelivery? CheckCoverageWarning(PilotFix fix, RouteWatch.State? route, DateTime now, bool missing)
         {
-            if (route is null || CheckedCrossings(route, 3, now).All(covered => covered))
+            if (route is null || !missing)
             {
                 _coverageWarning = null;
                 return null;

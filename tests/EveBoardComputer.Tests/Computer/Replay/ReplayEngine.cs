@@ -268,6 +268,7 @@ internal sealed class ScriptedKillFeed(TimeProvider time) : IKillFeed
     public void Publish(LiveKill kill) { lock (_kills) _kills.Add(kill); }
 
     public bool HasWatermark { get; set; } = true;
+    public bool FreshFrontier { get; set; }
     public int HeadBatchSize { get; set; } = 1;
 
     public Task<KillFeedHead> LiveSequenceAsync(CancellationToken ct)
@@ -276,13 +277,14 @@ internal sealed class ScriptedKillFeed(TimeProvider time) : IKillFeed
             HasWatermark ? time.GetUtcNow().UtcDateTime : null));
     }
 
-    public Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct)
+    public Task<KillFeedRead> LiveKillAsync(long sequence, CancellationToken ct)
     {
         lock (_kills)
         {
             if (BackingOff) throw new EveBoardComputer.Services.ZkillBusyException(429, TimeSpan.FromMinutes(1));
             var i = sequence - First - 1;
-            return Task.FromResult(i >= ExpiredEntries && i < _kills.Count ? _kills[(int)i] : null);
+            if (i >= ExpiredEntries && i < _kills.Count) return Task.FromResult(new KillFeedRead(_kills[(int)i]));
+            return Task.FromResult(new KillFeedRead(null, FreshFrontier && i == _kills.Count ? time.GetUtcNow().UtcDateTime : null));
         }
     }
 }

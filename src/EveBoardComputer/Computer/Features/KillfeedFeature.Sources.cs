@@ -27,7 +27,14 @@ public sealed partial class KillfeedFeature
     private DateTime _r2z2HeadAt;
     private int _misses;
 
-    private bool Listening => _settings.Current is { Enabled: true, Killfeed: true } && _pilot.Now.Near.Count > 0;
+    private bool Listening => ListeningBlocker is null;
+
+    private string? ListeningBlocker => _settings.Current switch
+    {
+        { Enabled: false } => "computer disabled",
+        { Killfeed: false } => "killfeed disabled",
+        _ => _pilot.Now.Near.Count == 0 ? "pilot area unavailable" : null
+    };
 
     public async Task RunAsync(CancellationToken stop)
     {
@@ -89,16 +96,16 @@ public sealed partial class KillfeedFeature
                 _misses = 0;
             }
 
-            LiveKill? kill;
-            try { kill = await _feed.LiveKillAsync(_r2z2.Cursor, stop); }
+            KillFeedRead read;
+            try { read = await _feed.LiveKillAsync(_r2z2.Cursor, stop); }
             catch (JsonException ex)
             {
                 SkipR2z2(ex.Message, _r2z2.Cursor + 1);
                 return TimeSpan.Zero;
             }
 
-            if (kill is null)
-                return await CheckR2z2FrontierAsync(stop);
+            if (read.Kill is not { } kill)
+                return await CheckR2z2FrontierAsync(read.AbsentAt, stop);
 
             if (!Valid(kill))
             {
@@ -137,7 +144,7 @@ public sealed partial class KillfeedFeature
         return _r2z2Head = head;
     }
 
-    private async Task<TimeSpan> CheckR2z2FrontierAsync(CancellationToken stop)
+    private async Task<TimeSpan> CheckR2z2FrontierAsync(DateTime? absentAt, CancellationToken stop)
     {
         var online = _pilot.Now.Online;
         var wait = TimeSpan.FromSeconds(online ? 6 : 30);
@@ -163,9 +170,9 @@ public sealed partial class KillfeedFeature
         else
         {
             _misses = 0;
-            // The coarse R2Z2 pointer can trail the cursor. A 404 can release the
-            // pending, processed prefix, but cannot add a new observation to it.
-            ReachedHead(_r2z2, head.Sequence == _r2z2.Cursor - 1 ? head.CompleteThrough : null);
+            // A fresh 404 on the next file confirms the publication frontier.
+            // The coarse starting pointer can rule out a frontier but cannot timestamp it.
+            ReachedHead(_r2z2, head.Sequence == _r2z2.Cursor - 1 ? head.CompleteThrough : null, absentAt);
         }
         return wait;
     }
@@ -251,10 +258,11 @@ public sealed partial class KillfeedFeature
             source.Backoff = TimeSpan.Zero;
             var progress = NoteSequenceContact(source);
             var throughSequence = progress.Pending;
-            // EVE-KILL's exact head can confirm a quiet publication interval once this
-            // segment has processed entries. A stale snapshot or R2Z2 pointer cannot.
-            if (throughSequence is null && source.SequenceThrough >= progress.From
-                && emptySnapshotAt is { } observed && observed >= now - Freshness && observed <= now)
+            // A fresh frontier observation extends a publication window once this
+            // segment has processed entries. It says nothing about kill times.
+            if ((throughSequence is not null || source.SequenceThrough >= progress.From)
+                && emptySnapshotAt is { } observed && observed >= now - Freshness && observed <= now
+                && (throughSequence is null || observed > throughSequence))
                 throughSequence = observed;
             if (throughSequence is { } processed && processed >= progress.From
                 && (source.SequenceThrough is null || processed > source.SequenceThrough))
@@ -262,7 +270,7 @@ public sealed partial class KillfeedFeature
                 source.SequenceThrough = processed;
                 source.Progress = progress with { Pending = null };
                 AddWindow(_sequenceWindows, new(progress.From, processed));
-                if (progress.Pending is not null) _checkpointRevision++;
+                _checkpointRevision++;
             }
 
             if (completeThrough is not { } through || through > now || through <= source.Through

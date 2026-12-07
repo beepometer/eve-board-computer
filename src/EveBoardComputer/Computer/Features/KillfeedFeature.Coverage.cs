@@ -23,6 +23,7 @@ public sealed partial class KillfeedFeature
     private TimeSpan _historyBackoff;
     private DateTime _historyNextFetch;
     private string _historyState = "Ready";
+    private DateTime? _historyCheckedAt;
 
     // This callback takes the route lock, so call it outside the coverage lock.
     internal Func<IEnumerable<long>>? BackfillRouteSystems { get; set; }
@@ -37,17 +38,44 @@ public sealed partial class KillfeedFeature
         lock (_coverageGate)
             return new(Health(_r2z2, ArrivalSource.R2z2, _settings.Current.ZkillR2z2, Freshness),
                 Health(_eveKillSource, ArrivalSource.EveKillPoll, PollEnabled, Freshness),
-                Listening && _settings.Current.ZkillR2z2 ? Now < _historyNextFetch ? "Retrying" : _historyState : "Off",
+                BackfillState(Now),
                 Health(_eveKillPush, ArrivalSource.EveKillSse, SseEnabled, Freshness),
                 Health(_killmailStreamSource, ArrivalSource.KillmailStream, KillmailStreamEnabled, LongPollFreshness));
 
         SourceHealth Health(Source source, ArrivalSource transport, bool enabled, TimeSpan fresh)
+            => new(SourceState(source, enabled, fresh), source.Through, Arrivals(transport));
+    }
+
+    private string SourceState(Source source, bool enabled, TimeSpan fresh)
+        => !enabled || _settings.Current is not { Enabled: true, Killfeed: true } ? "Off"
+            : !Listening ? "Waiting"
+            : source.State == "Live" && !Current(source, fresh) ? "Catching up" : source.State;
+
+    private string BackfillState(DateTime now)
+        => Listening && _settings.Current.ZkillR2z2 ? now < _historyNextFetch ? "Retrying" : _historyState : "Off";
+
+    internal string DescribeCoverageSources(DateTime now)
+    {
+        lock (_coverageGate)
+            return $"R2Z2 {Describe(_r2z2, _settings.Current.ZkillR2z2, Freshness, _r2z2.LastHeadAt)}"
+                + $" (next {_r2z2.Cursor}, advertised {_r2z2Head?.Sequence}, pending {Age(_r2z2.Progress?.Pending)}), "
+                + $"EVE-KILL SSE {Describe(_eveKillPush, SseEnabled, Freshness, _sseContactAt)}, "
+                + $"EVE-KILL poll {Describe(_eveKillSource, PollEnabled, Freshness, _eveKillSource.LastHeadAt)}, "
+                + $"killmail.stream {Describe(_killmailStreamSource, KillmailStreamEnabled, LongPollFreshness, _killmailStreamSource.LastHeadAt)}, "
+                + $"zKillboard backfill {BackfillState(now)} (check {Age(_historyCheckedAt)}), "
+                + $"EVE-KILL history near {DescribeHistory(_nearRouteHistory)}, far {DescribeHistory(_farRouteHistory)}";
+
+        string Describe(Source source, bool enabled, TimeSpan fresh, DateTime? contact)
         {
-            var state = !enabled || !_settings.Current.Enabled || !_settings.Current.Killfeed ? "Off"
-                : !Listening ? "Waiting"
-                : source.State == "Live" && !Current(source, fresh) ? "Catching up" : source.State;
-            return new(state, source.Through, Arrivals(transport));
+            var state = SourceState(source, enabled, fresh);
+            var through = source.Through > source.SequenceThrough ? source.Through : source.SequenceThrough ?? source.Through;
+            return $"{state} (contact {Age(contact)}, coverage {Age(through)})";
         }
+
+        string DescribeHistory(RouteHistoryPass pass)
+            => $"{(RouteHistoryConfigured && _eveKill is IEveKillRouteHistory ? pass.State : "Off")} (check {Age(pass.CheckedAt)})";
+
+        string Age(DateTime? at) => at is { } value && value != default ? $"{Math.Max(0, (now - value).TotalSeconds):0}s" : "–";
     }
 
     internal bool FeedsDown()
@@ -109,12 +137,25 @@ public sealed partial class KillfeedFeature
 
     internal DateTime? RouteCoveredThrough(long system, DateTime from) => CoveredThrough(system, from, includeSequences: true);
 
+    internal DateTime?[] RouteCoverageThrough(long[] systems, DateTime from, out string? listeningBlocker)
+    {
+        lock (_coverageGate)
+        {
+            listeningBlocker = ListeningBlocker;
+            return listeningBlocker is null ? systems.Select(system => WindowThrough(system, from, includeSequences: true)).ToArray()
+                : new DateTime?[systems.Length];
+        }
+    }
+
     private DateTime? CoveredThrough(long system, DateTime from, bool includeSequences)
     {
         if (!Listening) return null;
         lock (_coverageGate)
-            return Coverage(system, includeSequences).FirstOrDefault(window => window.From <= from && window.Through >= from)?.Through;
+            return WindowThrough(system, from, includeSequences);
     }
+
+    private DateTime? WindowThrough(long system, DateTime from, bool includeSequences)
+        => Coverage(system, includeSequences).FirstOrDefault(window => window.From <= from && window.Through >= from)?.Through;
 
     internal bool Covers(IEnumerable<long> systems, DateTime from, DateTime through, bool requireLiveSource = true)
         => Covers(systems, from, through, requireLiveSource, includeSequences: false);
@@ -225,8 +266,10 @@ public sealed partial class KillfeedFeature
             lock (_coverageGate)
             {
                 _historyBackoff = TimeSpan.Zero;
+                _historyCheckedAt = Now;
+                _historyState = kills is null ? "Pending" : "Ready";
                 if (kills is null)
-                    _historyRetry[constellation] = Now.AddMinutes(1);
+                    _historyRetry[constellation] = _historyCheckedAt.Value.AddMinutes(1);
             }
             return TimeSpan.FromSeconds(1);
         }
@@ -235,8 +278,9 @@ public sealed partial class KillfeedFeature
             lock (_coverageGate)
             {
                 _historyState = "Retrying";
+                _historyCheckedAt = Now;
                 _historyBackoff = DelayAfter(ex, _historyBackoff);
-                _historyNextFetch = Now + _historyBackoff;
+                _historyNextFetch = _historyCheckedAt.Value + _historyBackoff;
                 _logger.LogWarning("Killfeed: zKillboard backfill: {Error}; retry in {Seconds:0}s", ex.Message, _historyBackoff.TotalSeconds);
                 return _historyBackoff < TimeSpan.FromSeconds(10) ? _historyBackoff : TimeSpan.FromSeconds(10);
             }

@@ -1693,6 +1693,70 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task CampBrakeStillAppliesDuringWholeRouteCoverageLoss()
+    {
+        var log = new BrakeLogger();
+        using var flight = new Flight(routeLogger: log);
+        var engine = flight.Engine;
+        await flight.Cover();
+        await flight.Set(Station, End);
+        await flight.Log("Autopilot engaged");
+        flight.Route.Step();
+
+        engine.Time.Advance(KillfeedFeature.Freshness + TimeSpan.FromSeconds(1));
+        flight.RefreshPosition();
+        flight.Route.Step();
+        flight.Route.Step();
+        Assert.All(flight.Route.View(engine.Pilot.Now, wholeRoute: true)!.Checked, covered => Assert.False(covered));
+        var lost = Assert.Single(log.Messages, line => line.Contains("Whole-route coverage lost"));
+        Assert.Contains("4 stale system windows", lost);
+        foreach (var source in new[] { "R2Z2", "EVE-KILL SSE", "EVE-KILL poll", "killmail.stream", "zKillboard backfill", "EVE-KILL history" })
+            Assert.Contains(source, lost);
+
+        await flight.CampAt(Next, ReverseCommittedGate, catchUp: false);
+        Assert.Contains(flight.Route.View(engine.Pilot.Now)!.Reports, report => report.Kind == "likely_camp");
+        flight.Accept(1);
+        await flight.Check();
+        Assert.Equal([Station, Station], flight.Writes());
+        Assert.True(flight.View()?.Warning?.Braked);
+        Assert.Single(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeStopped);
+        Assert.DoesNotContain(engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+
+        await engine.Killfeed.StepAsync(default);
+        flight.Route.Step();
+        flight.Route.Step();
+        var returned = Assert.Single(log.Messages, line => line.Contains("Whole-route coverage returned"));
+        Assert.Contains("R2Z2 Live (contact 0s, coverage 0s)", returned);
+        Assert.Contains("4 stale system windows", returned);
+    }
+
+    [Fact]
+    public async Task QuietR2z2FrontierAllowsCoveredDetour()
+    {
+        using var flight = new Flight();
+        var engine = flight.Engine;
+        engine.Feed.HasWatermark = false;
+        engine.Feed.FreshFrontier = true;
+        await engine.Killfeed.StepAsync(default);
+        engine.Feed.Publish(new LiveKill
+        {
+            KillmailId = 100,
+            Esi = new() { KillmailTime = Now, SolarSystemId = ReplayEngine.Jita }
+        });
+        await engine.Killfeed.StepAsync(default);
+        await flight.Cover();
+        await flight.Set(Station, End);
+        await flight.CampAt(Camp, ArrivalGate);
+
+        flight.Accept(2);
+        await flight.Check();
+
+        Assert.Equal([Station, Bypass, Station], flight.Writes());
+        Assert.Equal("Rerouted", flight.View()?.Change?.Title);
+        Assert.Null(engine.Killfeed.CoveredThrough(Camp, Now));
+    }
+
+    [Fact]
     public async Task BlindManagedWatchKeepsTheRouteAndWarnsOnPhoneDesktopAndVoice()
     {
         using var test = new Flight();
