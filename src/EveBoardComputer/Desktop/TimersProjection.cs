@@ -138,7 +138,8 @@ internal sealed record TimerEventProjection(string Title, string Meta, string? T
         var delivery = alert.Delivery;
         var time = delivery?.Deadline ?? delivery?.Observed ?? alert.Time;
         var text = delivery?.Deadline is null
-            ? (FightCallText.Live(alert.RuleId) ? delivery?.Source : null) ?? TrustFeature.InboxText(alert) : null;
+            ? (FightCallText.Live(alert.RuleId) || alert.RuleId == RouteFeature.AutopilotWaiting ? delivery?.Source : null)
+                ?? TrustFeature.InboxText(alert) : null;
         return new(delivery?.Title ?? TimersProjection.EventKind(alert),
             TimersProjection.Join([delivery?.Pilot, delivery?.Place, EveTime.Stamp(time)]),
             text != delivery?.Title ? text : null, TimersProjection.KillLink(alert),

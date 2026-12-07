@@ -137,7 +137,7 @@ public sealed class BoardComputer : BackgroundService
     internal IEnumerable<Alert> LiveAlerts => _bus.LiveAlerts().Where(CanInterrupt);
 
     internal Alert? LiveAlert => LiveAlerts
-        .MaxBy(alert => (alert.Delivery!.NextSystem is null, alert.Delivery.Stage, alert.Time));
+        .MaxBy(alert => (alert.RuleId != RouteFeature.AutopilotWaiting, alert.Delivery!.NextSystem is null, alert.Delivery.Stage, alert.Time));
 
     internal bool CanInterrupt(Alert alert)
     {
@@ -146,6 +146,8 @@ public sealed class BoardComputer : BackgroundService
         if (delivery.PilotId != fix.Who?.CharacterId) return false;
         if (alert.RuleId == RouteFeature.AutopilotStopped)
             return Feature<RouteFeature>()?.IsStopCurrent(delivery) == true;
+        if (alert.RuleId == RouteFeature.AutopilotWaiting)
+            return Feature<RouteFeature>()?.IsAutopilotWaitingCurrent(fix, delivery) == true;
         if (alert.RuleId is RouteFeature.CampBrakeStopped or RouteFeature.CampBrakeResumed or RouteFeature.CampBrakeClear)
             return Feature<RouteFeature>()?.IsCampBrakeCurrent(delivery) == true;
         if (alert.RuleId == RouteFeature.CoverageLost)

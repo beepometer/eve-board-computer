@@ -22,6 +22,7 @@ public sealed partial class PilotSession
         internal DateTime? DockedAt { get; init; }
         internal DateTime? AutopilotAt { get; init; }
         internal bool WaypointReached { get; init; }
+        internal DateTime? QuestionAt { get; init; }
     }
 
     /// <summary>One finished (or running) session.</summary>
@@ -120,6 +121,12 @@ public sealed partial class PilotSession
             events.AddRange(End(LastLine));
         LastLine = time;
         if (_start is not null) _lines++;
+
+        if (category.Equals("question", StringComparison.OrdinalIgnoreCase))
+        {
+            if (text.Length > 0) events.Add(new("question", text) { QuestionAt = time });
+            return events;
+        }
 
         if (Undock().Match(text) is { Success: true } u)
         {

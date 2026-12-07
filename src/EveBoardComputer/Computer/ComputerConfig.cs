@@ -17,6 +17,7 @@ public sealed class EventRule
         ("kill", "Nearby kills"),
         ("intel", "Intel reports"),
         ("system", "Jump reports"),
+        (RouteFeature.AutopilotWaiting, RouteFeature.AutopilotWaitingTitle),
         ("notification", "Wars and notifications"),
         ("session", "Session reports"),
         ("briefing", "Undock briefing"),

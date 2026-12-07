@@ -223,6 +223,9 @@ public sealed partial class GameLogFeature : IBoardFeature
             _routes?.ResetAutopilot(characterId, forgetState: e.Kind != "jumped");
         switch (e.Kind)
         {
+            case "question" when fix.Who is not null && e.QuestionAt is { } questionAt:
+                _routes?.ObserveAutopilotQuestion(characterId, e.Text, questionAt);
+                break;
             case "jumped" or "undocked" when (followed || fix.Who is not null) && e.Move is { } move && fix.Sde is { } sde:
                 if (sde.SystemByName.TryGetValue(move.To, out var systemId))
                 {

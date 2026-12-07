@@ -48,6 +48,7 @@ Most settings have a switch under **Settings**. These are set in the file, or by
 | `RedList` | `[]` | Pilot names that are always flagged in Local scans. An Assistant can edit it with `eve_redlist`. |
 | `IntelExpiryMinutes` | `15` | How long a report from an intel channel counts. |
 | `AutopilotReminderSeconds` | `20` | Seconds before the board repeats its reminder to re-engage autopilot (5–120). |
+| `Events` | `{}` | Per-event overrides. Use `route.autopilot_waiting` for **Autopilot waiting**, or pass `events="route.autopilot_waiting=off"` to `eve_computer_write` to turn it off. |
 | `MaxDetourExtraJumps` | `10` | Extra jumps Auto reroute may add to the remaining route. Set **Route → Max detour** or pass `maxDetourExtraJumps` to `eve_computer_write`. |
 | `WebUiPort` | `8790` | Port of the phone board. |
 
