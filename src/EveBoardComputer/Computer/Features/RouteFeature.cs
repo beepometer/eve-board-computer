@@ -457,8 +457,10 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             lock (_routeGate)
             {
+                FollowMovesForRead(Now, fix);
                 if (fix.Who is not { } pilot || _managedRouteId is not { } id || Watch.Current is not { JumpsLeft: > 0 } route
-                    || !_autoStopped && (!OwnsWaypoints(fix) || _avoidedCamp is null && _routeChange?.StopRouteId != id)) return null;
+                    || !_stopSaved && (_avoidedCamp is null && _routeChange?.StopRouteId != id
+                        || !_autoStopped && !OwnsWaypoints(fix))) return null;
                 var extraJumps = _routeChange is { StopRouteId: { } changedId } change && changedId == id ? change.ExtraJumps : null;
                 return new(pilot.CharacterId, pilot.Name, _destination ?? SystemName(fix, route.Destinations[^1]),
                     _stopSaved ? null : id, _stopSaved, extraJumps);
@@ -764,6 +766,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 if (Watch.Current is null) _ended = "off_route";
                 LeadTime?.Prune(now, Watch.Current);
             }
+            FinishDetour(Watch.Current);
             if (saved && original != Watch.Current) SaveRoute(fix.Who?.CharacterId);
         }
 

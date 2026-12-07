@@ -230,7 +230,7 @@ internal static partial class WebUiEndpoints
         static string? DetourReason(RouteFeature.RouteNotice? warning) => warning?.Reason switch
         {
             RouteFeature.DetourCoverage => "Detour coverage missing.",
-            RouteFeature.DetourLimit when warning.ExtraJumps is { } extra => $"Detour +{extra} {(extra == 1 ? "jump" : "jumps")}, over limit.",
+            RouteFeature.DetourLimit when warning.ExtraJumps is { } extra => $"Detour {RouteService.DetourLength(extra)}, over limit.",
             RouteFeature.NoSaferRoute => "No safer detour.",
             RouteFeature.CommittedGate => "Detour requires changing the next gate.",
             RouteFeature.AddsLowSec => "Detour adds low-sec or null-sec.",
@@ -249,8 +249,8 @@ internal static partial class WebUiEndpoints
     internal static Cue? DetourCue(RouteFeature.RerouteState? reroute, bool autopilotOff)
     {
         if (reroute?.Change is not { Title: "Rerouted" } change) return null;
-        var jumps = change.ExtraJumps is { } n ? $", {n:+0;-0;0} {(Math.Abs(n) == 1 ? "jump" : "jumps")}" : "";
-        return new(RouteFeature.DetourSet, $"Around {change.CampSystem}{jumps}.",
+        var length = change.ExtraJumps is { } extra ? $", {RouteService.DetourLength(extra)}" : "";
+        return new(RouteFeature.DetourSet, $"Around {change.CampSystem}{length}.",
             autopilotOff ? "Re-engage autopilot." : null, Attribution: change.Attribution);
     }
 

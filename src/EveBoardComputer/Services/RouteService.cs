@@ -19,6 +19,14 @@ internal static class RouteService
     {
         internal bool WithinSecurityLimit => Security.FitsWithin(PreviousSecurity);
     }
+
+    internal static string DetourLength(int extraJumps, bool includeUnit = true)
+    {
+        if (extraJumps == 0) return "same length";
+        var delta = $"{extraJumps:+0;-0}";
+        return includeUnit ? $"{delta} {(extraJumps is -1 or 1 ? "jump" : "jumps")}" : delta;
+    }
+
     internal sealed record Stop(string Name, double Security, bool Checked, DateTime? Observed = null, bool Pending = false);
     private sealed record Observation(bool Complete, DateTime? Cutoff, List<ThreatField.Kill> Kills, List<long> Untimed);
     private const int SystemCheckLimit = 20;

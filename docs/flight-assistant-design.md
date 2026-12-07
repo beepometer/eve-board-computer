@@ -15,7 +15,7 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 ## Phone board
 
 - The route shows the destination, jumps left and a progress strip. Green marks checked crossings without reported kills. Grey outlines mark unchecked crossings. Amber marks camp or kill evidence. Tap a striped segment for kill details.
-- **Camp ahead** gives the crossing, distance and what to do. **Detour set** shows what the board avoided, the extra jumps and when to re-engage autopilot. **Stop reroutes** keeps the current waypoints and turns off further reroutes for that route. Route decisions and recovery details appear on the desktop **Route** page and in the event.
+- **Camp ahead** gives the crossing, distance and what to do. **Detour set** shows what the board avoided, the change in jump count or **same length**, and when to re-engage autopilot. The cue stays after camp evidence expires and clears when the pilot rejoins the original route, reaches the last detour waypoint if the rejoin is unknown, or ends the trip. **Stop reroutes** keeps the current waypoints and turns off further reroutes for that route. Route decisions and recovery details appear on the desktop **Route** page and in the event.
 - **No charges** names the empty module. **Not watching** gives the reason the board cannot watch. Fresh combat alerts can still appear when the pilot’s position is uncertain. Alerts from alts carry the character’s name. An ordinary autopilot stop appears under the route header.
 
 ## During the fight

@@ -8,6 +8,65 @@ namespace EveBoardComputer.Tests.Computer;
 
 public sealed partial class RerouteTests
 {
+    [Fact]
+    public async Task EqualLengthDetourShowsSameLengthOnPhoneAndDesktop()
+    {
+        var map = Map();
+        map.Systems[Camp] = map.Systems[Camp] with { Name = "Tama" };
+        map.Gates[Bypass].Add(End);
+        map.Gates[End].Add(Bypass);
+        using var flight = new Flight(map: map, shortest: true);
+        await flight.Cover();
+        flight.Accept(2);
+        await flight.Route.ApplyAsync(new RouteRequest(End, Systems: [Start, Next, Camp, End], WaypointId: Station),
+            PilotId, default);
+        await flight.CampAt(Camp, ArrivalGate);
+        flight.Accept(2);
+        await flight.Check();
+
+        var board = flight.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        var phone = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal(0, phone.RouteControl?.ExtraJumps);
+        Assert.Equal("Around Tama, same length.", phone.Cue?.Text);
+        var state = flight.View();
+        var change = Assert.IsType<RouteFeature.RouteNotice>(state?.Change);
+        Assert.Equal("same length", change.Detail);
+        Assert.Equal("same length", Assert.Single(RerouteCard.Build(state)).Detail);
+        Assert.Contains("same length", BoardNotice.From(change).NativeBody);
+        Assert.Contains("same length", Assert.Single(flight.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.RerouteResult).Text);
+    }
+
+    [Fact]
+    public async Task DetourCueOutlastsCampEvidenceAndEndsAtTheLastPinWithoutACommonLeg()
+    {
+        using var flight = new Flight();
+        await flight.Cover();
+        await flight.Set(Station, End);
+        await flight.CampAt(Camp, ArrivalGate);
+        flight.Accept(2);
+        await flight.Check();
+
+        var board = flight.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        var routeId = flight.RouteId();
+        Assert.Equal([Station, Bypass, Station], flight.Writes());
+        flight.Engine.Time.Advance(ThreatField.Memory.Add(TimeSpan.FromSeconds(1)));
+        flight.RefreshPosition();
+        flight.Engine.Pilot.MoveTo(Next, () => 5, docked: false);
+        await flight.Check();
+        Assert.Empty(flight.Engine.Killfeed.Threats.CampsForRoute(board.UtcNow));
+        var before = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal(RouteFeature.DetourSet, before.Cue?.Title);
+        Assert.Equal(routeId, before.RouteControl?.StopRouteId);
+
+        flight.Engine.Pilot.MoveTo(Bypass, () => 5, docked: false);
+        var after = WebUiEndpoints.StatusForPage(board);
+        Assert.Equal(2, after.Route?.JumpsLeft);
+        Assert.NotEqual(RouteFeature.DetourSet, after.Cue?.Title);
+        Assert.Null(after.RouteControl);
+    }
+
     private static readonly DateTime AmarrCampSeen = new(2026, 12, 6, 20, 38, 32, DateTimeKind.Utc);
 
     [SdeFact]
