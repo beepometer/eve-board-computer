@@ -506,13 +506,12 @@ public sealed partial class RouteFeature : IBoardFeature
 
         private bool[] CheckedCrossings(RouteWatch.State route, int horizon, DateTime now)
         {
-            var systems = route.Systems.Skip(route.Index).Take(horizon + 1).ToArray();
             var from = now.AddMinutes(-ThreatField.CampWindowMinutes);
             var through = now - KillfeedFeature.Freshness;
-            if (_owner._killfeed.CoversWatchedRoute(systems, from, through))
-                return Enumerable.Repeat(true, systems.Length - 1).ToArray();
-
-            return systems.Zip(systems.Skip(1), (start, end) => _owner._killfeed.CoversWatchedRoute([start, end], from, through)).ToArray();
+            // Coverage stays valid during catch-up while the recorded window is fresh.
+            var covered = route.Systems.Skip(route.Index).Take(horizon + 1)
+                .Select(system => _owner._killfeed.RouteCoveredThrough(system, from) >= through).ToArray();
+            return covered.Zip(covered.Skip(1), (start, end) => start && end).ToArray();
         }
 
         private List<GateReport> Evidence(RouteWatch.State route, PilotFix fix, SdeLite sde, DateTime now, int horizon)
