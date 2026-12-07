@@ -131,6 +131,79 @@ public sealed class RouteColdStartTests
     }
 
     [Fact]
+    public async Task RouteStripKeepsBackfilledCoverageWhileR2z2CatchesUp()
+    {
+        const long farConstellation = 20000413;
+        using var replay = MakeRoute(start: Start.AddMinutes(-6), farConstellation: farConstellation);
+        var feed = replay.Killfeed;
+        replay.Feed.HasWatermark = false;
+        replay.EveKill.RouteResults = (_, _) => throw new UpstreamUnavailableException("EVE-KILL", "Feed returned 530.", 530);
+        replay.History.Kills = area => area == farConstellation ? [] : null;
+        for (var i = 0; i < 12; i++)
+        {
+            await feed.StepAsync(default);
+            replay.Time.Advance(TimeSpan.FromSeconds(30));
+        }
+        Publish(1);
+        await feed.StepAsync(default);
+        await feed.StepAsync(default);
+
+        replay.Pilot.SetWho(new(1234, "Test Pilot", "", [], Start));
+        replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(Systems[0], () => Systems.Length, docked: false);
+        Arm(replay);
+        var board = replay.Get<BoardComputer>();
+        board.UseDemoData();
+
+        Assert.Equal(TimeSpan.FromMinutes(1), await feed.StepRouteHistoryAsync(default));
+        await feed.StepFarRouteHistoryAsync(default);
+        Assert.Equal(Systems[..4], Assert.Single(replay.EveKill.RouteSearches).Systems);
+        await feed.StepBackfillAsync(default);
+        await feed.StepBackfillAsync(default);
+        Assert.Equal([20000412, farConstellation], replay.History.Requests.Select(request => request.Constellation));
+        AssertPartialCoverage();
+
+        // The head advertises a new file before the next numbered read can see it.
+        replay.Time.Advance(TimeSpan.FromSeconds(6));
+        Publish(2);
+        replay.Feed.ExpiredEntries = 2;
+        await feed.StepAsync(default);
+        Assert.Equal("Catching up", feed.Diagnostics().R2z2.State);
+        AssertPartialCoverage();
+
+        replay.Time.Advance(TimeSpan.FromSeconds(6));
+        replay.Feed.ExpiredEntries = 0;
+        await feed.StepAsync(default);
+        await feed.StepAsync(default);
+        Assert.Equal("Live", feed.Diagnostics().R2z2.State);
+        replay.Time.Advance(KillfeedFeature.Freshness - TimeSpan.FromSeconds(12));
+        replay.Pilot.MoveTo(Systems[0], () => Systems.Length, docked: false);
+        AssertPartialCoverage();
+        replay.Time.Advance(TimeSpan.FromSeconds(1));
+        var expired = WebUiEndpoints.StatusForPage(board).Route!.Gates;
+        Assert.Equal(Names.Skip(1), expired.Select(gate => gate.System));
+        Assert.All(expired, gate =>
+        {
+            Assert.Equal("unreported", gate.State);
+            Assert.False(gate.Checked);
+        });
+
+        void AssertPartialCoverage()
+        {
+            var gates = WebUiEndpoints.StatusForPage(board).Route!.Gates;
+            Assert.Equal(Names.Skip(1), gates.Select(gate => gate.System));
+            Assert.Equal([false, false, false, false, true, true, true], gates.Select(gate => gate.Checked));
+            Assert.Equal(gates.Select(gate => gate.Checked ? "no_kills" : "unreported"), gates.Select(gate => gate.State));
+        }
+
+        void Publish(long id) => replay.Feed.Publish(new LiveKill
+        {
+            KillmailId = id,
+            Esi = new LiveKillEsi { SolarSystemId = ReplayEngine.Jita, KillmailTime = replay.Time.GetUtcNow().UtcDateTime }
+        });
+    }
+
+    [Fact]
     public async Task RouteHistoryKeepsTheNextThreeCrossingsAheadOfSlowFarHistory()
     {
         using var replay = MakeRoute();
@@ -214,13 +287,13 @@ public sealed class RouteColdStartTests
     }
 
     private static ReplayEngine MakeRoute(Action<Microsoft.Extensions.Hosting.IHostApplicationBuilder>? configure = null,
-        DateTime? start = null)
+        DateTime? start = null, long farConstellation = 20000412)
     {
         var replay = new ReplayEngine(start ?? Start, new ComputerConfig { EveKillSse = false }, configure: configure);
         var map = new EveBoardComputer.Sde.SdeLite();
         for (var i = 0; i < Systems.Length; i++)
         {
-            map.Systems[Systems[i]] = new(Names[i], i <= 2 ? .3 : .9, 10000032, 20000412);
+            map.Systems[Systems[i]] = new(Names[i], i <= 2 ? .3 : .9, 10000032, i < 4 ? 20000412 : farConstellation);
             map.Gates[Systems[i]] = [];
             if (i > 0) map.Gates[Systems[i]].Add(Systems[i - 1]);
             if (i < Systems.Length - 1) map.Gates[Systems[i]].Add(Systems[i + 1]);
