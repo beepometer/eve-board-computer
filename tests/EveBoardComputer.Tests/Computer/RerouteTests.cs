@@ -1104,7 +1104,7 @@ public sealed partial class RerouteTests(ITestOutputHelper output)
         await test.CampAt(Next, ReverseCommittedGate);
         var campAt = engine.Time.GetUtcNow();
         test.Accept(2);
-        Assert.Equal("Checking camp response. Checking detour.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
+        Assert.Equal("Checking camp response.", WebUiEndpoints.StatusForPage(board).Cue?.Instruction);
 
         var (entered, release) = test.HoldResponse(r => r.RequestUri!.Query.Contains("clear_other_waypoints=true"));
         var check = test.Check();
