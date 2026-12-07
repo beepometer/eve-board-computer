@@ -12,7 +12,7 @@ internal static partial class WebUiEndpoints
         CynoAttribution? Attribution = null);
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record GateEvidence(string Kind, string? Source, string Gate, string System, DateTime? At,
-        string Side, int? Kills = null, int? SpanMinutes = null, CynoAttribution? Attribution = null);
+        string Side, int? Kills = null, int? SpanMinutes = null, CynoAttribution? Attribution = null, string? KillDetail = null);
     internal sealed record Gate(string System, string State, bool Checked = false, GateEvidence? Evidence = null);
     internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
         int Passed = 0, bool AutopilotOff = false, string? WaypointStop = null);
@@ -267,7 +267,7 @@ internal static partial class WebUiEndpoints
         }).ToArray();
 
         static GateEvidence Evidence(GateReport report) => new(report.Kind, report.Source, report.Gate, report.System,
-            report.At, report.Side, report.Kills, report.SpanMinutes, report.Attribution);
+            report.At, report.Side, report.Kills, report.SpanMinutes, report.Attribution, report.KillDetail);
     }
 
     internal static PhoneEvent Event(Alert alert)

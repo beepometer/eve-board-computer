@@ -314,13 +314,13 @@ function timeAgo(at) {
 function gateSentence(gate) {
   const evidence = gate.Evidence;
   if (!evidence) return gate.State === "kill" ? "Kill reported at this gate." : "Camp reported at this gate.";
-  const { Kind, Kills, SpanMinutes, At, Side, Source } = evidence;
+  const { Kind, Kills, SpanMinutes, At, Side, Source, KillDetail } = evidence;
   const side = Side === "arrival" ? "far side of the gate" : "this side of the gate";
   const when = At ? timeAgo(At) : null;
   if (Kind === "intel_report")
     return [Source ? "Reported in " + Source : "Reported", when ? [" ", when] : null, ", ", side, "."].flat();
   if (Kills > 0) {
-    const count = Kills + (Kills === 1 ? " observed kill" : " observed kills");
+    const count = KillDetail ?? Kills + (Kills === 1 ? " observed kill" : " observed kills");
     const span = SpanMinutes == null ? "" : SpanMinutes === 0 ? " in under 1 min" : ` in ${SpanMinutes} min`;
     return [count + span, when ? [Kills === 1 ? ", " : ", last ", when] : null, ", ", side, "."].flat();
   }
