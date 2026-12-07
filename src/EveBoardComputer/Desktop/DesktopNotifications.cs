@@ -32,6 +32,9 @@ internal sealed class DesktopNotifications : IDisposable
     private void Interrupt(Alert alert) => Dispatcher.UIThread.Post(() =>
     {
         if (!Enabled || !_computer.CanInterrupt(alert)) return;
+        if (alert.RuleId == RouteFeature.AutopilotWaiting
+            && (_computer.LiveAlerts.Any(live => live.Delivery?.Title == RouteFeature.CampAhead)
+                || _computer.Feature<AssistantWatches>()?.CurrentAlert(alert.Delivery!.PilotId, phone: false) is not null)) return;
         var (title, detail) = Text(alert, _computer.UtcNow);
         Present(new(title, detail, "Open", Event: alert));
     });
@@ -72,7 +75,7 @@ internal sealed class DesktopNotifications : IDisposable
         var duration = notice.Route?.Expires is { } expires ? expires - _computer.UtcNow
             : TimeSpan.FromSeconds(notice.Route is null ? 5 : 15);
         if (duration <= TimeSpan.Zero) return;
-        using var timer = CancellationTokenSource.CreateLinkedTokenSource(_life.Token);
+        using var timer = CancellationTokenSource.CreateLinkedTokenSource(_life.Token, notice.Event?.Delivery?.Resolved ?? default);
         timer.CancelAfter(duration);
         if (notice.Route is not null)
         {
@@ -119,6 +122,7 @@ internal sealed class DesktopNotifications : IDisposable
     internal static (string Title, string Detail) Text(Alert alert, DateTime now)
     {
         var cue = alert.Delivery!;
+        if (alert.RuleId == RouteFeature.AutopilotWaiting) return (cue.Title, alert.Text);
         var detail = string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Source,
             cue.Deadline is { } due ? $"{EveTime.Stamp(due)} UTC" : EveTime.Age(cue.Observed, now) }.OfType<string>());
         return (cue.Title, detail);

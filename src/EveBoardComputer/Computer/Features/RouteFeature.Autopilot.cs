@@ -7,6 +7,9 @@ namespace EveBoardComputer.Computer;
 public sealed partial class RouteFeature
 {
     internal const string AutopilotStopped = "route.autopilot_stopped";
+    internal const string AutopilotWaiting = "route.autopilot_waiting";
+    internal const string AutopilotWaitingTitle = "Autopilot waiting";
+    internal const string AutopilotWaitingText = "Confirm in EVE.";
     internal const string HoldBeforeJump = "route.hold";
     internal const string CampBrakeStopped = "route.camp_brake";
     internal const string CampBrakeResumed = "route.camp_brake_resumed";
@@ -20,17 +23,24 @@ public sealed partial class RouteFeature
     internal bool ObserveAutopilot(long pilotId, bool engaged, bool waypointReached, DateTime at)
         => RouteFor(pilotId).ObserveAutopilot(engaged, waypointReached, at);
 
+    internal void ObserveAutopilotQuestion(long pilotId, string question, DateTime at)
+        => RouteFor(pilotId).ObserveAutopilotQuestion(question, at);
+
     internal void ResetAutopilot(long pilotId, bool forgetState = true)
     {
         if (_routes.TryGetValue(pilotId, out var route)) route.ResetAutopilot(forgetState);
     }
 
     internal bool IsStopCurrent(AlertDelivery delivery) => RouteFor(delivery.PilotId).IsStopCurrent(delivery);
+    internal bool IsAutopilotWaitingCurrent(PilotFix fix, AlertDelivery delivery)
+        => RouteFor(fix).IsAutopilotWaitingCurrent(fix, delivery);
     internal bool IsCampBrakeCurrent(AlertDelivery delivery) => RouteFor(delivery.PilotId).IsCampBrakeCurrent(delivery);
 
     private sealed partial class PilotRoute
     {
         private static readonly TimeSpan CampReminderInterval = TimeSpan.FromSeconds(20);
+        private static readonly TimeSpan AutopilotLogFreshness = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan AutopilotWaitingLifetime = TimeSpan.FromMinutes(15);
         private const int MaxCampStopAlerts = 4;
         private sealed record AutopilotStop(Guid? Trip, Guid Grant, long System, DateTime At, bool AtPin)
         {
@@ -63,7 +73,10 @@ public sealed partial class RouteFeature
                     && route.Systems[route.Index + 1] == Next;
         }
 
+        private sealed record AutopilotDialog(Guid Trip, int Crossing, AlertDelivery Delivery, CancellationTokenSource Resolved);
+
         private AutopilotStop? _stop;
+        private AutopilotDialog? _dialog;
         private (Guid Grant, bool Engaged)? _autopilot;
         private CampBrakeWrite? _campBrake;
         private (Guid Trip, int Crossing, string Reason, string Autopilot)? _lastBrakeSkip;
@@ -78,6 +91,56 @@ public sealed partial class RouteFeature
                 if (forgetState) _autopilot = null;
                 _recentWrite = null;
                 _stop = null;
+                ClearAutopilotDialog();
+            }
+        }
+
+        private void ClearAutopilotDialog()
+        {
+            _dialog?.Resolved.Cancel();
+            _dialog = null;
+        }
+
+        internal void ObserveAutopilotQuestion(string question, DateTime at)
+        {
+            AlertDelivery delivery;
+            lock (_routeGate)
+            {
+                var fix = Fix;
+                var now = Now;
+                if (fix.Who is not { } pilot || !fix.HasTravelPosition(now) || !AutopilotIs(fix, engaged: true)
+                    || at > now || now - at > AutopilotLogFreshness || fix.ConfirmedDocked(now)) return;
+                FollowMoves(now, fix);
+                var route = Watch.Current;
+                if (route is not { JumpsLeft: > 0 } || State(fix, route) != "watching" || at < route.SetAt.AddSeconds(-1)) return;
+                if (_dialog is { } pending && pending.Trip == route.TripId && pending.Crossing == route.Index
+                    && pending.Delivery.Source == question) return;
+
+                ClearAutopilotDialog();
+                var until = at + AutopilotWaitingLifetime;
+                var resolved = new CancellationTokenSource();
+                delivery = new($"autopilot-dialog:{Guid.NewGuid():N}", 1, AutopilotWaitingTitle,
+                    pilot.CharacterId, pilot.Name, fix.SystemName, at, until, until,
+                    FromSystem: route.Here, NextSystem: route.Systems[route.Index + 1], Source: question)
+                    { Resolved = resolved.Token };
+                _dialog = new(route.TripId, route.Index, delivery, resolved);
+            }
+            _owner._alerts.Raise(2, "route", AutopilotWaitingText, $"{AutopilotWaitingTitle}. {AutopilotWaitingText}",
+                facts: new(AutopilotWaiting, SystemId: delivery.FromSystem), delivery: delivery);
+        }
+
+        internal bool IsAutopilotWaitingCurrent(PilotFix fix, AlertDelivery delivery)
+        {
+            lock (_routeGate)
+            {
+                var now = Now;
+                return _dialog is { } dialog && dialog.Delivery == delivery && !fix.ConfirmedDocked(now) && AutopilotIs(fix, engaged: true)
+                    && Watch.Current is { JumpsLeft: > 0 } route && route.TripId == dialog.Trip && route.Index == dialog.Crossing
+                    && route.Systems[route.Index + 1] == delivery.NextSystem && State(fix, route) == "watching"
+                    && fix.HasTravelPosition(now) && fix.Sde is { } sde
+                    && !Evidence(route, fix, sde, now, route.JumpsLeft)
+                        .Any(report => report.IndicatesCamp && report.Crossing > 0 && report.Crossing <= route.JumpsLeft)
+                    && RerouteViewLocked(fix)?.Change?.Title != "Reroute failed";
             }
         }
 
@@ -92,7 +155,8 @@ public sealed partial class RouteFeature
                 FollowMoves(now, fix);
                 var route = Watch.Current;
                 watching = WatchingAutopilot(fix, route);
-                if (fix.Who is not { } pilot || at > now || now - at > TimeSpan.FromSeconds(15))
+                if (_dialog is { } dialog && at >= dialog.Delivery.Observed && at <= now) ClearAutopilotDialog();
+                if (fix.Who is not { } pilot || at > now || now - at > AutopilotLogFreshness)
                     return watching;
                 _autopilot = (pilot.GrantId, engaged);
                 if (engaged)

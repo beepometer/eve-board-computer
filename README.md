@@ -71,6 +71,7 @@ To check a download, compare its SHA-256 with the `.sha256` file next to it on t
 - **Before your first autopilot trip**, turn off **Disable Autopilot at each Waypoint** in EVE's autopilot settings. The board sets a few waypoints along the route to keep the game on the checked path, and with that setting on EVE stops autopilot at each one.
 - Reports from your intel channels count too. Set the channels and system aliases in **Settings → Alerts → Intel channels**.
 - Warnings appear on the board, as a desktop notification, on your phone, and spoken if you turn on **Speak urgent alerts**.
+- **Autopilot waiting** asks you to confirm a dialog in EVE. It clears when autopilot moves again or switches off, or when you jump or dock. **Camp ahead** takes priority.
 
 ### Camps on autopilot
 

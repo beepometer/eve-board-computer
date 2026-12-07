@@ -126,6 +126,7 @@ function connectEvents() {
 
 const bannerStyles = new Map([
   ["Tackled", "tackle"], ["Under fire", "fire"], ["Camp ahead", "camp"],
+  ["Autopilot waiting", "waiting"],
   ["Detour set", "detour"], ["Arrived", "detour"], ["No charges", "charges"], ["Not watching", "unavailable"]
 ]);
 const routeState = {

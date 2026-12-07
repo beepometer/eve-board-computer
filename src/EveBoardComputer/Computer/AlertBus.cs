@@ -14,7 +14,8 @@ public sealed class AlertBus
     private readonly object _lock = new();
     private readonly Dictionary<(long? CharacterId, string Key), DateTime> _cooldowns = new();
     private readonly Dictionary<string, (Alert Alert, DateTime Until)> _incidents = [];
-    private readonly Dictionary<long, Alert> _live = [];
+    // A dialog can stay open through other alerts for the same pilot.
+    private readonly Dictionary<(long Pilot, bool AutopilotWaiting), Alert> _live = [];
     private DateTime _pruneAt;
 
     private readonly TimeProvider _time;
@@ -75,8 +76,10 @@ public sealed class AlertBus
         AlertFacts? facts = null, AlertDelivery? delivery = null, bool useFollowedPilot = true)
     {
         var characterId = facts?.CharacterId ?? delivery?.PilotId ?? (useFollowedPilot ? _pilot?.Now.Who?.CharacterId : null);
+        var ruleId = facts?.RuleId ?? kind;
+        var autopilotWaiting = ruleId == RouteFeature.AutopilotWaiting;
         var config = _settings.Current;
-        config.Events.TryGetValue(kind, out var rule);
+        var rule = config.Events.GetValueOrDefault(ruleId) ?? config.Events.GetValueOrDefault(kind);
         if (rule?.Enabled == false) return null;
         priority = rule?.Priority ?? priority;
 
@@ -126,18 +129,19 @@ public sealed class AlertBus
                 var spoken = interrupt && config.Voice && config.Volume > 0 && rule?.Speak != false;
                 var said = speech ?? text;
                 if (Wording is { } wording)
-                    Deliver("wording", kind, () => said = wording(facts?.RuleId ?? kind, facts?.Confidence, said));
+                    Deliver("wording", kind, () => said = wording(ruleId, facts?.Confidence, said));
                 alert = new Alert(now, priority, kind, text, url,
-                    facts?.RuleId ?? kind, facts?.Confidence, facts?.SystemId, facts?.Subject,
+                    ruleId, facts?.Confidence, facts?.SystemId, facts?.Subject,
                     facts?.Payload is { } payload ? JsonSerializer.SerializeToElement(payload, AlertJournal.LineJson) : null,
                     said != text ? said : null, spoken, delivery is null ? null : Guid.NewGuid(), delivery) { CharacterId = characterId };
                 Deliver("journal", kind, () => _journal.Append(alert));
                 if (delivery is not null)
                     _incidents[delivery.Incident] = (alert, delivery.IncidentUntil);
                 if (interrupt && delivery is { VoiceOnly: false } live
-                    && (_live.GetValueOrDefault(live.PilotId)?.Delivery is not { NextSystem: null } combat || !combat.Fresh(now)
+                    && (autopilotWaiting || _live.GetValueOrDefault((live.PilotId, false))?.Delivery is not { NextSystem: null } combat
+                        || !combat.Fresh(now)
                         || live.NextSystem is null && live.Stage >= combat.Stage))
-                    _live[live.PilotId] = alert;
+                    _live[(live.PilotId, autopilotWaiting)] = alert;
             }
         }
 
@@ -149,7 +153,8 @@ public sealed class AlertBus
         if (alert.Spoken)
             Deliver("speech", kind, () => _speech.Enqueue(new SpeechArbiter.Item(alert.Speech ?? text, 2, kind, alert.Delivery!.Observed)
             {
-                Expires = alert.Delivery.Expires,
+                Expires = autopilotWaiting
+                    ? alert.Delivery.Observed + SpeechArbiter.UrgentLife : alert.Delivery.Expires,
                 IsCurrent = (alert.Delivery.VoiceOnly || alert.Delivery.NextSystem is not null || alert.RuleId == RouteFeature.AutopilotStopped)
                     && CanDispatchAlert is { } check ? () => check(alert) : null,
                 IsCurrentAtPlayback = kind == "combat" && CanDispatchAlert is { } checkCombat ? () => checkCombat(alert) : null
