@@ -2,8 +2,33 @@
 
 ## Unreleased
 
-- Auto reroute adds at most 10 jumps by default. Adjust **Max detour** on the Route page.
-- **Detour set** clears when the detour is behind the pilot or the trip ends.
+## 1.1.1 — 2026-12-09
+
+Fixes from three days of live autopilot flights through low-sec and null-sec.
+
+### Camps and the brake
+- **One camp verdict.** The banner, the gate strip, voice, the detour planner and the camp brake now agree on what counts as a camp.
+- A camp stays a camp while kills keep landing on its gate, and ends 35 minutes after the last one.
+- The camp warning survives undocking, and says why when no detour is possible. The reason no longer flickers.
+- On the phone, a camp called from a single kill says what it was: **Smartbombed pod** or **Smartbomb kill**.
+
+### Auto reroute
+- Auto reroute plans against the whole route and takes a covered high-sec detour around a camp far ahead.
+- A detour adds at most 10 jumps by default. Adjust **Max detour** on the Route page.
+- **Detour set** clears when the detour is behind the pilot or the trip ends. A detour of equal length says **same length**.
+- A reroute attempt for a camp counts only for its own trip, so the next trip past the same gate is rerouted again.
+
+### Route watch
+- Gates are checked within seconds of setting a route, and every gate left on the route is checked, not only the next few.
+- Checked gates stay checked while a kill feed is slow or down. The board says **Not watching** only when no feed covers the route.
+- **Autopilot waiting · Confirm in EVE** when autopilot stops on an EVE confirmation window.
+- **Arrived** when the trip ends in space.
+- The kill feed no longer restarts in a loop after a dropped connection.
+
+### Phone
+- Six banners in plain sentences.
+
+### macOS and Linux
 - Saved EVE logins use `tokens.json` in the data folder on macOS and Linux, with owner-only `0600` file and `0700` folder permissions. Windows uses `tokens.bin`, encrypted for the current user with DPAPI. [Data folders](docs/configuration.md#where-the-files-are)
 - When macOS starts the board with the display asleep, the engine starts immediately and waits for a display before opening the window and menu-bar icon. If the display becomes unavailable during window setup, the engine keeps running in the background.
 

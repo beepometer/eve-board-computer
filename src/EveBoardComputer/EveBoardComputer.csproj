@@ -8,7 +8,7 @@
     <RootNamespace>EveBoardComputer</RootNamespace>
     <AssemblyName>eve-board-computer</AssemblyName>
     <Product>EVE Board Computer</Product>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Authors>beepometer</Authors>
     <Description>Live intel, combat alerts and a phone dashboard for EVE Online, with optional MCP integration.</Description>
     <ImplicitUsings>enable</ImplicitUsings>
