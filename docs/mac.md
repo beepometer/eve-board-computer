@@ -45,6 +45,6 @@ dotnet src/EveBoardComputer/bin/Debug/net10.0/eve-board-computer.dll --desktop
 To build the signed release ZIP, install the Xcode Command Line Tools and use the same packaging script as release CI. Use `osx-x64` for an Intel build.
 
 ```sh
-bash .github/scripts/Package-Unix.sh osx-arm64 1.1.0 /tmp/eve-board-packages
+bash .github/scripts/Package-Unix.sh osx-arm64 1.1.1 /tmp/eve-board-packages
 python3 .github/scripts/Smoke-Package.py --archive /tmp/eve-board-packages/eve-board-computer-osx-arm64.zip
 ```
